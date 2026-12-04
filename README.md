@@ -147,6 +147,40 @@ quantity is then checked on 10000 fresh samples. It matches the critical ratio q
 the textbook solution. `frontier` traces the best mean profit for each level of a risk measure
 such as `std(profit)`. See [docs/optimization.md](docs/optimization.md).
 
+## Schedule risk
+
+```python
+from kerteriz import Schedule
+
+schedule = Schedule.from_yaml("examples/small_build/schedule.yaml")
+sim = schedule.simulate(n=10_000, seed=1)
+print(f"baseline duration: {sim.baseline.duration:.1f} working days")
+print(f"P50 finish: {sim.finish_date(50)}, P80 finish: {sim.finish_date(80)}")
+print(f"probability of meeting the baseline: {sim.baseline_probability:.1%}")
+print(sim.tasks[["mean_duration", "criticality", "correlation", "cruciality"]].head(5).round(3))
+```
+
+```text
+baseline duration: 104.5 working days
+P50 finish: 2027-07-30, P80 finish: 2027-08-09
+probability of meeting the baseline: 27.0%
+            mean_duration  criticality  correlation  cruciality
+task                                                           
+foundation         18.538        0.783        0.671       0.525
+roofing             8.204        0.779        0.511       0.398
+framing            18.833        0.783        0.411       0.322
+finishes           13.333        1.000        0.253       0.253
+design             10.500        1.000        0.194       0.194
+```
+
+The schedule ([examples/small_build/schedule.yaml](examples/small_build/schedule.yaml)) is a
+house build: 14 tasks with uncertain durations, all four link types, a working day calendar,
+rain and supplier risks, and costs. `critical_path` gives the baseline; `simulate` runs the
+critical path on every sample and returns the finish and cost distributions, the finish dates
+and a task table ranked by how much each task drives the finish. Two parallel paths merge, so
+the baseline, built from mean durations, is met in only about a quarter of the runs. See
+[docs/schedule.md](docs/schedule.md).
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.
