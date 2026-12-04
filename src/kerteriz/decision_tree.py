@@ -56,10 +56,10 @@ from kerteriz.model import ModelError, _UniqueKeyLoader
 
 __all__ = [
     "BranchSpec",
-    "ParameterDistributionSpec",
     "DecisionTree",
     "EventValue",
     "NodeSpec",
+    "ParameterDistributionSpec",
     "Solution",
     "TreeError",
     "TreeSpec",
