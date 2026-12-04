@@ -267,3 +267,80 @@ def test_sample_rejects_bad_correlation():
         sample(INPUTS, 10, correlation=corr(["a", "zzz"], [("a", "zzz", 0.5)]))
     with pytest.raises(ValueError, match="kerteriz Correlation"):
         sample(INPUTS, 10, correlation=np.eye(2))
+
+
+# -- estimate from data ------------------------------------------------------------------
+
+
+def _table():
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=200)
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {"x": x, "y": x + rng.normal(size=200), "z": -x + 2 * rng.normal(size=200)}
+    )
+    frame.loc[[4, 9], "y"] = np.nan
+    frame.loc[[9, 17], "z"] = np.nan
+    frame["label"] = "a"
+    return frame
+
+
+def test_from_data_matches_scipy_and_drops_rows():
+    from kerteriz.correlation import from_data
+
+    frame = _table()
+    est = from_data(frame, ["x", "y", "z"])
+    assert est.rows_dropped == 3  # rows 4, 9 and 17
+    assert est.rows_used == 197
+    complete = frame[["x", "y", "z"]].dropna()
+    expected = stats.spearmanr(complete).statistic
+    np.testing.assert_allclose(est.matrix.to_numpy(), expected)
+    assert [p["between"] for p in est.pairs] == [["x", "y"], ["x", "z"], ["y", "z"]]
+    assert est.pairs[0]["value"] == pytest.approx(expected[0, 1])
+    assert est.pairs[1]["value"] == pytest.approx(expected[0, 2])
+    assert est.pairs[2]["value"] == pytest.approx(expected[1, 2])
+
+
+def test_from_data_pairs_feed_a_correlation_and_round():
+    from kerteriz.correlation import from_data
+
+    est = from_data(_table(), ["x", "z"], decimals=2)
+    assert est.rows_dropped == 2
+    value = est.pairs[0]["value"]
+    assert value == round(value, 2)
+    c = Correlation.from_pairs(["x", "z"], est.pairs)
+    assert c.matrix[0, 1] == value
+
+
+def test_from_data_accepts_a_mapping():
+    from kerteriz.correlation import from_data
+
+    est = from_data({"a": [1, 2, 3, 4], "b": [2, 1, 4, 3]}, ["a", "b"])
+    assert est.pairs[0]["value"] == pytest.approx(stats.spearmanr([1, 2, 3, 4], [2, 1, 4, 3])[0])
+    assert est.rows_dropped == 0
+
+
+@pytest.mark.parametrize(
+    ("columns", "match"),
+    [
+        (["x"], "at least two columns"),
+        (["x", "x"], "must not repeat"),
+        (["x", "nope"], "'nope' not found"),
+        (["x", "label"], "'label' is not numeric"),
+    ],
+)
+def test_from_data_errors(columns, match):
+    from kerteriz.correlation import from_data
+
+    with pytest.raises(ValueError, match=match):
+        from_data(_table(), columns)
+
+
+def test_from_data_too_few_rows_and_constant_column():
+    from kerteriz.correlation import from_data
+
+    with pytest.raises(ValueError, match="at least 3 complete rows, got 2 \\(2 dropped"):
+        from_data({"a": [1, 2, np.nan, 4], "b": [1, np.nan, 3, 5]}, ["a", "b"])
+    with pytest.raises(ValueError, match="'b' have a single value"):
+        from_data({"a": [1, 2, 3, 4], "b": [1, 1, 1, 1]}, ["a", "b"])

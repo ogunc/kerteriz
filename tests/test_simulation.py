@@ -360,3 +360,61 @@ def test_save_load_rerun_with_correlation(tmp_path, changes):
     assert loaded.info == r.info
     pd.testing.assert_frame_equal(loaded.correlation(), r.correlation())
     pd.testing.assert_frame_equal(loaded.rerun().samples, r.samples)
+
+
+# -- fitted inputs ---------------------------------------------------------------------------
+
+
+def test_fitted_inputs_simulate_save_and_rerun(tmp_path):
+    rng = np.random.default_rng(8)
+    (tmp_path / "src").mkdir()
+    pd.DataFrame({"cost": rng.gamma(4, 5, 400), "days": rng.poisson(2, 400)}).to_parquet(
+        tmp_path / "src" / "hist.parquet"
+    )
+    m = Model.from_dict(
+        {
+            "name": "fitted",
+            "data": {"hist": {"path": "hist.parquet"}},
+            "inputs": {
+                "cost": {"type": "fit", "data": "hist", "column": "cost", "criterion": "bic"},
+                "days": {"type": "fit", "data": "hist", "column": "days"},
+            },
+            "outputs": {"total": "cost + 3 * days"},
+        },
+        base_dir=tmp_path / "src",
+    )
+    r = simulate(m, n=3000, seed=10)
+    fits = r.info["fits"]
+    assert fits["cost"]["family"] == m.fits()["cost"].best_name
+    assert fits["cost"]["parameters"] == m.distributions()["cost"].params
+    assert fits["cost"]["criterion"] == "bic"
+    assert fits["cost"]["n_values"] == 400
+    assert fits["days"] == {
+        "family": "poisson",
+        "parameters": {"rate": pytest.approx(m.fits()["days"].values.mean())},
+        "criterion": "aic",
+        "n_values": 400,
+    }
+
+    folder = r.save(tmp_path / "run")
+    saved = yaml_load(folder / "model.yaml")
+    assert saved["inputs"]["cost"] == {
+        "type": "fit",
+        "data": "hist",
+        "column": "cost",
+        "criterion": "bic",
+    }
+    loaded = Result.load(folder)
+    assert loaded.info == r.info
+    assert loaded.model.distributions() == m.distributions()
+    pd.testing.assert_frame_equal(loaded.rerun().samples, r.samples)
+
+
+def test_runs_without_fits_record_an_empty_mapping():
+    assert simulate(simple(), n=10, seed=1).info["fits"] == {}
+
+
+def yaml_load(path):
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8"))

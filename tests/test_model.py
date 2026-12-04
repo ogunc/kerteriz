@@ -470,6 +470,103 @@ def test_correlation_validation_errors(changes, match):
         Model.from_dict(_correlated(**changes))
 
 
+# -- fitted inputs ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fit_model(tmp_path):
+    rng = np.random.default_rng(5)
+    pd.DataFrame(
+        {
+            "cost": np.round(rng.lognormal(4, 0.3, 300), 3),
+            "days": rng.poisson(3, 300),
+            "neg": rng.normal(0, 1, 300),
+        }
+    ).to_csv(tmp_path / "hist.csv", index=False)
+    d = {
+        "name": "fitted",
+        "data": {"hist": {"path": "hist.csv"}},
+        "inputs": {
+            "cost": {
+                "type": "fit",
+                "data": "hist",
+                "column": "cost",
+                "candidates": ["normal", "lognormal", "gamma"],
+                "criterion": "bic",
+            },
+            "days": {"type": "fit", "data": "hist", "column": "days"},
+            "rate": 10,
+        },
+        "correlations": {"pairs": [{"between": ["cost", "days"], "value": 0.3}]},
+        "outputs": {"total": "cost + days * rate"},
+    }
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(d, sort_keys=False), encoding="utf-8")
+    return path, d
+
+
+def test_fit_input_resolves_on_load(fit_model):
+    from kerteriz import FitResult, LogNormal, Poisson, fit
+
+    path, _ = fit_model
+    m = Model.from_yaml(path)
+    dists = m.distributions()
+    assert isinstance(dists["cost"], LogNormal)
+    assert isinstance(dists["days"], Poisson)
+    fits = m.fits()
+    assert set(fits) == {"cost", "days"}
+    assert isinstance(fits["cost"], FitResult)
+    assert fits["cost"].criterion == "bic"
+    assert list(fits["cost"].table.index) == ["lognormal", "gamma", "normal"]
+    table = pd.read_csv(path.parent / "hist.csv")
+    direct = fit(table["cost"], ["normal", "lognormal", "gamma"], "bic")
+    assert dists["cost"] == direct.best
+    assert m.correlation().names == ("cost", "days")
+    assert basic().fits() == {}
+
+
+def test_fit_input_round_trips_as_specification(fit_model, tmp_path):
+    path, d = fit_model
+    m = Model.from_yaml(path)
+    written = yaml.safe_load(m.to_yaml())
+    assert written == d
+    assert written["inputs"]["cost"]["type"] == "fit"
+    assert "mu" not in written["inputs"]["cost"]
+    copy = tmp_path / "copy.yaml"
+    m.to_yaml(copy)
+    assert Model.from_yaml(copy).distributions() == m.distributions()
+
+
+@pytest.mark.parametrize(
+    ("spec", "match"),
+    [
+        ({"type": "fit", "data": "hist"}, "fit needs both 'data' and 'column'"),
+        ({"type": "fit", "column": "cost"}, "fit needs both 'data' and 'column'"),
+        ({"type": "fit", "data": "nope", "column": "cost"}, "data source 'nope' is not defined"),
+        ({"type": "fit", "data": "hist", "column": "nope"}, "column 'nope' not found"),
+        (
+            {"type": "fit", "data": "hist", "column": "cost", "candidates": ["normal", "gauss"]},
+            "input 'x': column 'cost': unknown candidate",
+        ),
+        ({"type": "fit", "data": "hist", "column": "cost", "candidates": "normal"}, "a list"),
+        ({"type": "fit", "data": "hist", "column": "cost", "criterion": "r2"}, "criterion"),
+        ({"type": "fit", "data": "hist", "column": "cost", "bins": 5}, "unknown key.*bins"),
+        (
+            {"type": "fit", "data": "hist", "column": "neg", "candidates": ["gamma"]},
+            "no candidate family could be fitted",
+        ),
+    ],
+)
+def test_fit_input_errors(fit_model, spec, match):
+    path, d = fit_model
+    d = json.loads(json.dumps(d))
+    d["inputs"] = {"x": spec}
+    d.pop("correlations")
+    d["outputs"] = {"t": "x * 2"}
+    with pytest.raises(ModelError, match=match):
+        Model.from_dict(d, base_dir=path.parent)
+
+
 def test_empirical_missing_column(data_model):
     path, d = data_model
     d["inputs"]["delay"]["column"] = "dayz"
