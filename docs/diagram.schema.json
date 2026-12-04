@@ -1,0 +1,346 @@
+{
+  "$defs": {
+    "ChanceNodeSpec": {
+      "additionalProperties": false,
+      "description": "An uncertain event: ``outcomes`` without parents, a ``table`` with ``given``.",
+      "properties": {
+        "type": {
+          "const": "chance",
+          "description": "Node type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "given": {
+          "description": "Decision and chance nodes this event depends on.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Given",
+          "type": "array"
+        },
+        "outcomes": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "minProperties": 1,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Without given: outcome name to probability.",
+          "title": "Outcomes"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/OutcomeRowSpec"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With given: rows of outcome probabilities. Every combination of parent states must match exactly one row.",
+          "title": "Table"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChanceNodeSpec",
+      "type": "object"
+    },
+    "DecisionNodeSpec": {
+      "additionalProperties": false,
+      "description": "A decision: one of ``options`` is chosen.",
+      "properties": {
+        "type": {
+          "const": "decision",
+          "description": "Node type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "options": {
+          "description": "At least two options.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Options",
+          "type": "array"
+        },
+        "informed_by": {
+          "description": "Chance nodes whose outcome is known when this decision is made, in addition to what earlier decisions knew.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Informed By",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "options"
+      ],
+      "title": "DecisionNodeSpec",
+      "type": "object"
+    },
+    "OutcomeRowSpec": {
+      "additionalProperties": false,
+      "description": "A row of a chance node table: outcome probabilities for the matching parent states.",
+      "properties": {
+        "when": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Parent name to state. A parent left out matches any state.",
+          "title": "When",
+          "type": "object"
+        },
+        "outcomes": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "description": "Outcome name to probability, a number or an expression over the parameters. Outcomes left out have probability 0.",
+          "minProperties": 1,
+          "title": "Outcomes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "outcomes"
+      ],
+      "title": "OutcomeRowSpec",
+      "type": "object"
+    },
+    "ParameterDistributionSpec": {
+      "additionalProperties": true,
+      "description": "An uncertain parameter: ``type`` plus that distribution's parameters, as for a model\ninput. Data backed forms (``fit``, ``empirical`` with ``data``) are not available.",
+      "properties": {
+        "type": {
+          "description": "Distribution type.",
+          "enum": [
+            "normal",
+            "lognormal",
+            "uniform",
+            "triangular",
+            "pert",
+            "beta",
+            "gamma",
+            "exponential",
+            "weibull",
+            "metalog",
+            "discrete",
+            "empirical",
+            "bernoulli",
+            "binomial",
+            "poisson",
+            "negative_binomial"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ParameterDistributionSpec",
+      "type": "object"
+    },
+    "ValueNodeSpec": {
+      "additionalProperties": false,
+      "description": "An amount that adds to the total value: ``value`` without parents, a ``table`` with\n``given``.",
+      "properties": {
+        "type": {
+          "const": "value",
+          "description": "Node type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "given": {
+          "description": "Decision and chance nodes the amount depends on.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Given",
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Without given: a number or an expression.",
+          "title": "Value"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ValueRowSpec"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With given: rows of amounts. Every combination of parent states must match exactly one row.",
+          "title": "Table"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ValueNodeSpec",
+      "type": "object"
+    },
+    "ValueRowSpec": {
+      "additionalProperties": false,
+      "description": "A row of a value node table: the amount for the matching parent states.",
+      "properties": {
+        "when": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Parent name to state. A parent left out matches any state.",
+          "title": "When",
+          "type": "object"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "A number or an expression over the parameters.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "ValueRowSpec",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The influence diagram file format.",
+  "properties": {
+    "name": {
+      "description": "Diagram name.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "objective": {
+      "default": "maximize",
+      "description": "Whether decisions maximize or minimize the total value.",
+      "enum": [
+        "maximize",
+        "minimize"
+      ],
+      "title": "Objective",
+      "type": "string"
+    },
+    "parameters": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "$ref": "#/$defs/ParameterDistributionSpec"
+          }
+        ]
+      },
+      "description": "Named parameters used in probabilities and values: a plain number, or a distribution dict, which contributes its mean.",
+      "title": "Parameters",
+      "type": "object"
+    },
+    "nodes": {
+      "additionalProperties": {
+        "discriminator": {
+          "mapping": {
+            "chance": "#/$defs/ChanceNodeSpec",
+            "decision": "#/$defs/DecisionNodeSpec",
+            "value": "#/$defs/ValueNodeSpec"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/DecisionNodeSpec"
+          },
+          {
+            "$ref": "#/$defs/ChanceNodeSpec"
+          },
+          {
+            "$ref": "#/$defs/ValueNodeSpec"
+          }
+        ]
+      },
+      "description": "Node name to node. Decisions are made in the order they are listed.",
+      "title": "Nodes",
+      "type": "object"
+    }
+  },
+  "required": [
+    "name",
+    "nodes"
+  ],
+  "title": "kerteriz influence diagram",
+  "type": "object"
+}
