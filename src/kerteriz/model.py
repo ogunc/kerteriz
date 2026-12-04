@@ -44,6 +44,7 @@ from kerteriz.correlation import DEPENDENCE_METHODS, Correlation
 from kerteriz.data import DataSourceError, load_table, table_column
 from kerteriz.distributions import Distribution, Empirical, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, parse
+from kerteriz.fitting import FitResult, fit
 
 __all__ = [
     "CorrelationPairSpec",
@@ -64,7 +65,8 @@ class ModelError(ValueError):
 # File format (pydantic)
 # ---------------------------------------------------------------------------
 
-DistributionType = Literal[distribution_types()]  # type: ignore[valid-type]
+FIT_TYPE = "fit"
+DistributionType = Literal[distribution_types() + (FIT_TYPE,)]  # type: ignore[valid-type]
 
 
 class DataSourceSpec(BaseModel):
@@ -82,6 +84,9 @@ class DistributionSpec(BaseModel):
     """A distribution in dict form: ``type`` plus that distribution's parameters.
 
     ``empirical`` inputs take either ``values`` or a ``data`` source name and a ``column``.
+    ``fit`` inputs take a ``data`` source name and a ``column``, and optionally
+    ``candidates`` (family names) and ``criterion`` (``aic``, ``bic`` or ``ks``); the best
+    fitting family is chosen when the model is loaded.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -203,7 +208,7 @@ def _check_input_values(inputs: Any) -> None:
             raise ModelError(f"input {name!r}: got {given}; expected {allowed}")
         if isinstance(value, Mapping):
             kind = value.get("type")
-            if isinstance(kind, str) and kind in distribution_types():
+            if isinstance(kind, str) and (kind in distribution_types() or kind == FIT_TYPE):
                 continue
             if "type" in value and not isinstance(kind, str):
                 reason = f"distribution 'type' must be a string, got {_short_repr(kind)}"
@@ -269,6 +274,7 @@ class Model:
         self._expressions: dict[str, Expression] = {}
         self._distributions: dict[str, Distribution] = {}
         self._correlation: Correlation | None = None
+        self._fits: dict[str, FitResult] = {}
         self._validate()
 
     # -- construction -------------------------------------------------------
@@ -351,6 +357,10 @@ class Model:
         """Uncertain inputs as distributions, in file order, ready for ``sample``."""
         return dict(self._distributions)
 
+    def fits(self) -> dict[str, FitResult]:
+        """The :class:`kerteriz.FitResult` of every ``fit`` input, by input name."""
+        return dict(self._fits)
+
     def correlation(self) -> Correlation | None:
         """The rank correlation between inputs, ready for ``sample(..., correlation=...)``,
         or ``None`` when the model has no ``correlations`` section."""
@@ -368,8 +378,47 @@ class Model:
         p = Path(self.spec.data[source].path)
         return p if p.is_absolute() else self.base_dir / p
 
+    def _column(self, name: str, source: Any, column: Any) -> np.ndarray:
+        if not isinstance(source, str) or not isinstance(column, str):
+            raise ModelError(f"input {name!r}: 'data' and 'column' must be names")
+        if source not in self.spec.data:
+            known = ", ".join(self.spec.data) or "(none)"
+            raise ModelError(
+                f"input {name!r}: data source {source!r} is not defined; defined sources: {known}"
+            )
+        try:
+            return table_column(self._table(source), column, self._data_path(source))
+        except DataSourceError as exc:
+            raise ModelError(f"input {name!r}: {exc}") from None
+
+    def _build_fit(self, name: str, d: dict[str, Any]) -> Distribution:
+        allowed = {"type", "data", "column", "candidates", "criterion"}
+        extra = [k for k in d if k not in allowed]
+        if extra:
+            raise ModelError(
+                f"input {name!r}: unknown key(s) for fit: {', '.join(extra)}; "
+                "allowed: data, column, candidates, criterion"
+            )
+        if "data" not in d or "column" not in d:
+            raise ModelError(f"input {name!r}: fit needs both 'data' and 'column'")
+        candidates = d.get("candidates")
+        if candidates is not None and (
+            not isinstance(candidates, list) or not all(isinstance(c, str) for c in candidates)
+        ):
+            raise ModelError(f"input {name!r}: 'candidates' must be a list of family names")
+        criterion = d.get("criterion", "aic")
+        values = self._column(name, d["data"], d["column"])
+        try:
+            result = fit(values, candidates=candidates, criterion=criterion)
+        except ValueError as exc:
+            raise ModelError(f"input {name!r}: column {d['column']!r}: {exc}") from None
+        self._fits[name] = result
+        return result.best
+
     def _build_distribution(self, name: str, spec: DistributionSpec) -> Distribution:
         d = spec.model_dump(mode="json")
+        if d["type"] == FIT_TYPE:
+            return self._build_fit(name, d)
         if d["type"] == "empirical" and ("data" in d or "column" in d):
             source = d.pop("data", None)
             column = d.pop("column", None)

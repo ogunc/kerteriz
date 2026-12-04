@@ -99,7 +99,7 @@
     },
     "DistributionSpec": {
       "additionalProperties": true,
-      "description": "A distribution in dict form: ``type`` plus that distribution's parameters.\n\n``empirical`` inputs take either ``values`` or a ``data`` source name and a ``column``.",
+      "description": "A distribution in dict form: ``type`` plus that distribution's parameters.\n\n``empirical`` inputs take either ``values`` or a ``data`` source name and a ``column``.\n``fit`` inputs take a ``data`` source name and a ``column``, and optionally\n``candidates`` (family names) and ``criterion`` (``aic``, ``bic`` or ``ks``); the best\nfitting family is chosen when the model is loaded.",
       "properties": {
         "type": {
           "description": "Distribution type.",
@@ -117,7 +117,8 @@
             "empirical",
             "bernoulli",
             "binomial",
-            "poisson"
+            "poisson",
+            "fit"
           ],
           "title": "Type",
           "type": "string"

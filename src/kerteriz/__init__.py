@@ -22,6 +22,7 @@ from kerteriz.distributions import (
     from_dict,
 )
 from kerteriz.expressions import names_in
+from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
 from kerteriz.model import Model, ModelError
 from kerteriz.sampling import sample, uniforms
 from kerteriz.simulation import Result, simulate
@@ -43,6 +44,7 @@ __all__ = [
     "Distribution",
     "Empirical",
     "Exponential",
+    "FitResult",
     "Gamma",
     "Histogram",
     "LogNormal",
@@ -50,12 +52,15 @@ __all__ = [
     "ModelError",
     "Normal",
     "Poisson",
+    "QQ",
     "Result",
     "Triangular",
     "Uniform",
     "Weibull",
     "__version__",
     "distribution_types",
+    "fit",
+    "fit_percentiles",
     "from_dict",
     "load_table",
     "names_in",

@@ -131,6 +131,15 @@ def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | Non
         "outputs": list(outputs),
         "constants": dict(model.constants()),
         "correlation": correlation.to_dict() if correlation is not None else None,
+        "fits": {
+            name: {
+                "family": fr.best_name,
+                "parameters": fr.best.params,
+                "criterion": fr.criterion,
+                "n_values": int(fr.values.size),
+            }
+            for name, fr in model.fits().items()
+        },
     }
     return Result(samples, info, model=model)
 
@@ -146,7 +155,8 @@ class Result:
     info:
         Run information: model name, ``n``, ``method``, ``seed``, kerteriz version, UTC
         timestamp, input names, output names, the constant inputs and the correlation
-        (method, ``df``, names, requested and used matrix; ``None`` without correlations).
+        (method, ``df``, names, requested and used matrix; ``None`` without correlations) and,
+        per fitted input, the chosen family and its parameters.
     model:
         The model that was run, or ``None`` when it is not available (a loaded result whose
         model has Python callable outputs).
