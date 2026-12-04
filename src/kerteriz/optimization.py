@@ -1,5 +1,5 @@
-"""Deterministic optimization: find the decision values that give the best objective while
-meeting the constraints.
+"""Optimization: find the decision values that give the best objective while meeting the
+constraints, with the uncertain inputs at their means or under uncertainty.
 
 Example::
 
@@ -12,8 +12,14 @@ Example::
 
 The decision variables, the objective and the constraints come from the model's ``decisions``
 and ``optimize`` sections (see :mod:`kerteriz.model`); the objective and constraints can be
-overridden by arguments. In this version every uncertain input is held at its mean, so each
-candidate is evaluated once and the problem is deterministic.
+overridden by arguments.
+
+Without statistics every uncertain input is held at its mean, so each candidate is evaluated
+once and the problem is deterministic. When the objective has a statistic (``mean``, ``std``,
+a percentile such as ``p10``) or is a probability, or a constraint uses a statistic function
+(``mean(...)``, ``std(...)``, ``pNN(...)``, ``prob(...)``), the problem is under uncertainty:
+the inputs are sampled once and every candidate is evaluated on those same samples (common
+random numbers), and the best decisions are then checked on a fresh, larger sample.
 
 Two methods are available:
 
@@ -40,15 +46,30 @@ import numpy as np
 import pandas as pd
 from scipy import optimize as sopt
 
+from kerteriz.expressions import Expression, parse, reducer
 from kerteriz.model import (
     ChoiceDecisionSpec,
     Constraint,
     IntegerDecisionSpec,
     Model,
     ModelError,
+    check_statistic,
+    check_uncertainty,
+    parse_condition,
     parse_constraint,
 )
-from kerteriz.simulation import MODEL_FILE, RUN_FILE, _check_seed, _json_safe, _version, write_model
+from kerteriz.sampling import METHODS as SAMPLING_METHODS
+from kerteriz.sampling import sample
+from kerteriz.simulation import (
+    MODEL_FILE,
+    RUN_FILE,
+    Result,
+    _check_seed,
+    _json_safe,
+    _version,
+    simulate,
+    write_model,
+)
 
 __all__ = ["METHODS", "OptimizationResult", "optimize"]
 
@@ -58,6 +79,11 @@ POPULATION_PER_DECISION = 15  # population size of differential evolution per fr
 LOCAL_MAX_ITERATIONS = 1000
 
 INPUTS_NOTE = "uncertain inputs are fixed at their means; the problem is deterministic"
+
+DEFAULT_N = 1000  # samples per candidate under uncertainty
+DEFAULT_SAMPLING = "lhs"
+DEFAULT_VERIFY_N = 10_000
+DEFAULT_CHUNK_SIZE = 1_000_000  # rows (candidates times samples) evaluated in one array call
 
 
 class _BudgetExhausted(Exception):
@@ -74,9 +100,22 @@ def optimize(
     objective: str | None = None,
     goal: str | None = None,
     constraints: Sequence[str] | None = None,
+    statistic: str | None = None,
+    probability: str | None = None,
+    n: int | None = None,
+    sampling: str | None = None,
+    simulation_seed: int | None = None,
+    verify_n: int = DEFAULT_VERIFY_N,
+    verify_seed: int | None = None,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> OptimizationResult:
     """Search the decision values of ``model`` that give the best objective while meeting the
-    constraints, with every uncertain input at its mean.
+    constraints.
+
+    Without statistics every uncertain input is held at its mean. With a statistic in the
+    objective or a statistic function in a constraint, the problem is optimized under
+    uncertainty over samples drawn once and shared by every candidate, and the best decisions
+    are verified on a fresh sample.
 
     Parameters
     ----------
@@ -96,22 +135,34 @@ def optimize(
         a constraint counts as met when it is violated by at most
         ``tolerance * max(1, |left|, |right|)``.
     objective, goal:
-        Output to optimize and ``"maximize"`` or ``"minimize"``. Default: the model's
-        ``optimize.objective``.
+        Output to optimize, or a statistic expression such as ``"std(profit)"``, and
+        ``"maximize"`` or ``"minimize"``. Default: the model's ``optimize.objective``. Giving
+        ``objective`` replaces the model's objective with its statistic or probability.
     constraints:
-        Constraint formulas such as ``"machine_hours <= 400"``. Default: the model's
-        ``optimize.constraints``; ``[]`` drops them.
+        Constraint formulas such as ``"machine_hours <= 400"`` or
+        ``"prob(profit < 0) <= 0.05"``. Default: the model's ``optimize.constraints``; ``[]``
+        drops them.
+    statistic:
+        Statistic of the objective output: ``"mean"``, ``"std"`` or a percentile such as
+        ``"p10"``. Default: the model's.
+    probability:
+        A condition such as ``"profit > 5000"`` whose probability is the objective, in place of
+        an output.
+    n, sampling, simulation_seed:
+        Samples per candidate under uncertainty, ``"lhs"`` or ``"mc"``, and their seed.
+        Default: the model's ``optimize.simulation``, else 1000, ``"lhs"`` and ``seed``.
+    verify_n, verify_seed:
+        Size and seed of the fresh sample the best decisions are verified on. ``verify_seed``
+        must differ from the simulation seed; default: the simulation seed plus 1.
+    chunk_size:
+        Most rows (candidates times samples) evaluated in one array call under uncertainty;
+        a population is split into chunks of ``chunk_size // n`` candidates (at least one).
     """
     if not isinstance(model, Model):
         raise ValueError(f"model must be a kerteriz Model, got {type(model).__name__}")
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}, got {method!r}")
-    if (
-        isinstance(max_evaluations, bool)
-        or not isinstance(max_evaluations, int | np.integer)
-        or max_evaluations < 1
-    ):
-        raise ValueError(f"max_evaluations must be a positive integer, got {max_evaluations!r}")
+    _check_count("max_evaluations", max_evaluations)
     if (
         isinstance(tolerance, bool)
         or not isinstance(tolerance, int | float)
@@ -122,10 +173,36 @@ def optimize(
     seed = _check_seed(seed)
     if not model.decision_names:
         raise ValueError(f"model {model.name!r} has no decisions to optimize")
-    output, goal, parsed = _settings(model, objective, goal, constraints)
+    target, goal, parsed = _settings(model, objective, goal, constraints, statistic, probability)
+    stochastic = _is_stochastic(model, target, parsed)
 
     started = time.perf_counter()
-    problem = _Problem(model, output, goal, parsed, float(tolerance))
+    settings: _Simulation | None = None
+    if stochastic:
+        settings = _simulation_settings(
+            model, seed, n, sampling, simulation_seed, verify_n, verify_seed, chunk_size
+        )
+        problem: _Problem = _StochasticProblem(
+            model, target, goal, parsed, float(tolerance), settings
+        )
+    else:
+        given = [
+            name
+            for name, value in (
+                ("n", n),
+                ("sampling", sampling),
+                ("simulation_seed", simulation_seed),
+                ("verify_seed", verify_seed),
+            )
+            if value is not None
+        ]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} apply only when the objective has a statistic or a "
+                "probability or a constraint uses a statistic function"
+            )
+        assert target.output is not None
+        problem = _Problem(model, target.output, goal, parsed, float(tolerance))
     if method == "local":
         not_continuous = [
             n
@@ -144,8 +221,77 @@ def optimize(
         search_message = search.evolution()
     else:
         search_message = search.local(problem.start, stage="local")
-    runtime = time.perf_counter() - started
-    return search.result(model, method, search_message, runtime)
+    result = search.result(model, method, search_message, 0.0)
+    if settings is not None:
+        assert isinstance(problem, _StochasticProblem)
+        _verify(result, problem, settings)
+    result.runtime = time.perf_counter() - started
+    return result
+
+
+def _check_count(name: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | np.integer) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return int(value)
+
+
+class _Objective:
+    """What is optimized: an output (``kind`` ``"output"``), a statistic of an output
+    (``"statistic"``), the probability of a condition (``"probability"``) or a statistic
+    expression such as ``std(profit)`` (``"expression"``)."""
+
+    def __init__(
+        self,
+        kind: str,
+        label: str,
+        output: str | None = None,
+        statistic: str | None = None,
+        expression: Expression | None = None,
+    ) -> None:
+        self.kind = kind
+        self.label = label
+        self.output = output
+        self.statistic = statistic
+        self.expression = expression
+
+    @property
+    def has_statistic(self) -> bool:
+        return self.kind != "output"
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Names the objective depends on outside a statistic."""
+        if self.kind == "output":
+            assert self.output is not None
+            return (self.output,)
+        if self.kind == "expression":
+            assert self.expression is not None
+            return self.expression.outer_names
+        return ()
+
+    def value(self, env: dict[str, Any], m: int) -> np.ndarray:
+        """Objective of ``m`` candidates; ``env`` holds (m, n) sample arrays and (m, 1)
+        decision only arrays."""
+        if self.kind == "output":
+            v: Any = env[self.output]  # type: ignore[index]
+        elif self.kind == "statistic":
+            v = reducer(self.statistic)(env[self.output])  # type: ignore[arg-type,index]
+        else:
+            assert self.expression is not None
+            v = self.expression.evaluate(env)
+            if self.kind == "probability":
+                if v.dtype != bool:
+                    raise ValueError(
+                        f"probability {self.label!r} must give true/false values, such as "
+                        "'profit > 5000'"
+                    )
+                v = reducer("prob")(v)
+        return _column(v, m)
+
+
+def _column(value: Any, m: int) -> np.ndarray:
+    """A value per candidate: broadcast a (m, 1) or scalar result to shape (m,)."""
+    return np.broadcast_to(np.asarray(value, dtype=float), (m, 1)).reshape(m)
 
 
 def _settings(
@@ -153,17 +299,30 @@ def _settings(
     objective: str | None,
     goal: str | None,
     constraints: Sequence[str] | None,
-) -> tuple[str, str, list[Constraint]]:
+    statistic: str | None = None,
+    probability: str | None = None,
+) -> tuple[_Objective, str, list[Constraint]]:
     opt = model.spec.optimize
-    if objective is None:
+    if objective is not None and probability is not None:
+        raise ValueError("give either objective or probability, not both")
+    if statistic is not None and probability is not None:
+        raise ValueError("a probability objective takes no statistic")
+    if objective is None and probability is None:
         if opt is None:
             raise ValueError(
                 f"model {model.name!r} has no optimize section; give the objective output"
             )
-        objective = opt.objective.output
-    if objective not in model.output_names:
-        known = ", ".join(model.output_names) or "(none)"
-        raise ValueError(f"objective {objective!r} is not an output; outputs: {known}")
+        if opt.objective.probability is not None:
+            if statistic is not None:
+                raise ValueError(
+                    "the model's objective is a probability; a statistic needs an output objective"
+                )
+            probability = opt.objective.probability
+        else:
+            objective = opt.objective.output
+            if statistic is None:
+                statistic = opt.objective.statistic
+    target = _objective(model, objective, statistic, probability)
     if goal is None:
         if opt is None:
             raise ValueError("give goal='maximize' or goal='minimize'")
@@ -171,13 +330,13 @@ def _settings(
     if goal not in GOALS:
         raise ValueError(f"goal must be 'maximize' or 'minimize', got {goal!r}")
 
+    known = set(model.input_names) | set(model.decision_names) | set(model.output_names)
     if constraints is None:
         parsed = model.constraints()
     else:
         if isinstance(constraints, str):
             raise ValueError("constraints must be a list of formulas, not a single string")
         parsed = []
-        known = set(model.input_names) | set(model.decision_names) | set(model.output_names)
         for text in constraints:
             c = parse_constraint(text)
             unknown = [n for n in c.names if n not in known]
@@ -187,7 +346,126 @@ def _settings(
                     f"{', '.join(map(repr, unknown))}"
                 )
             parsed.append(c)
-    return objective, goal, parsed
+    return target, goal, parsed
+
+
+def _objective(
+    model: Model, objective: str | None, statistic: str | None, probability: str | None
+) -> _Objective:
+    known = set(model.input_names) | set(model.decision_names) | set(model.output_names)
+    if probability is not None:
+        condition = parse_condition(probability)
+        unknown = [n for n in condition.names if n not in known]
+        if unknown:
+            raise ValueError(
+                f"probability {condition.source!r} uses undefined name(s) "
+                f"{', '.join(map(repr, unknown))}"
+            )
+        return _Objective("probability", f"prob({condition.source})", expression=condition)
+    if not isinstance(objective, str):
+        raise ValueError(f"objective must be an output name, got {objective!r}")
+    if objective.strip().isidentifier():
+        objective = objective.strip()
+        if objective not in model.output_names:
+            outputs = ", ".join(model.output_names) or "(none)"
+            raise ValueError(f"objective {objective!r} is not an output; outputs: {outputs}")
+        if statistic is None:
+            return _Objective("output", objective, output=objective)
+        check_statistic(statistic)
+        return _Objective("statistic", f"{statistic}({objective})", objective, statistic)
+    expression = parse(objective, statistics=True)
+    if not expression.statistics:
+        raise ValueError(
+            f"objective {objective!r} must be an output name or a statistic expression such "
+            "as 'std(profit)'"
+        )
+    if statistic is not None:
+        raise ValueError(f"objective {objective!r} is a statistic expression; give no statistic")
+    unknown = [n for n in expression.names if n not in known]
+    if unknown:
+        raise ValueError(
+            f"objective {expression.source!r} uses undefined name(s) "
+            f"{', '.join(map(repr, unknown))}"
+        )
+    return _Objective("expression", expression.source, expression=expression)
+
+
+def _is_stochastic(model: Model, target: _Objective, constraints: list[Constraint]) -> bool:
+    uncertain = model._uncertain_names()
+    if target.kind == "expression":
+        bad = [name for name in target.names if name in uncertain]
+        if bad:
+            raise ValueError(
+                f"objective {target.label!r} uses the uncertain {', '.join(map(repr, bad))} "
+                "outside a statistic; move it inside the statistic function"
+            )
+    return check_uncertainty(
+        target.label, target.names, target.has_statistic, constraints, uncertain
+    )
+
+
+class _Simulation:
+    """Sample settings of an optimization under uncertainty."""
+
+    def __init__(
+        self,
+        n: int,
+        sampling: str,
+        seed: int,
+        verify_n: int,
+        verify_seed: int,
+        chunk_size: int,
+    ) -> None:
+        self.n = n
+        self.sampling = sampling
+        self.seed = seed
+        self.verify_n = verify_n
+        self.verify_seed = verify_seed
+        self.chunk_size = chunk_size
+
+
+def _simulation_settings(
+    model: Model,
+    seed: int,
+    n: int | None,
+    sampling: str | None,
+    simulation_seed: int | None,
+    verify_n: int,
+    verify_seed: int | None,
+    chunk_size: int,
+) -> _Simulation:
+    spec = model.spec.optimize.simulation if model.spec.optimize is not None else None
+    if n is None:
+        n = spec.n if spec is not None else DEFAULT_N
+    n = _check_count("n", n)
+    if sampling is None:
+        sampling = spec.method if spec is not None else DEFAULT_SAMPLING
+    if sampling not in SAMPLING_METHODS:
+        raise ValueError(f"sampling must be one of {SAMPLING_METHODS}, got {sampling!r}")
+    if simulation_seed is None:
+        simulation_seed = spec.seed if spec is not None and spec.seed is not None else seed
+    simulation_seed = _check_seed(simulation_seed)
+    verify_n = _check_count("verify_n", verify_n)
+    if verify_seed is None:
+        verify_seed = (simulation_seed + 1) % 2**32
+    verify_seed = _check_seed(verify_seed)
+    if verify_seed == simulation_seed:
+        raise ValueError(
+            f"verify_seed must differ from the simulation seed ({simulation_seed}) so that the "
+            "verification uses fresh samples"
+        )
+    chunk_size = _check_count("chunk_size", chunk_size)
+    return _Simulation(n, sampling, simulation_seed, verify_n, verify_seed, chunk_size)
+
+
+def search_samples(model: Model, n: int, sampling: str, seed: int) -> dict[str, np.ndarray]:
+    """The input samples an optimization under uncertainty draws once and evaluates every
+    candidate on: ``sample(model.distributions(), n, sampling, seed, model.correlation())``,
+    or no arrays for a model without uncertain inputs."""
+    distributions = model.distributions()
+    if not distributions:
+        return {}
+    return sample(distributions, n, method=sampling, seed=seed, correlation=model.correlation())
 
 
 class _Problem:
@@ -197,6 +475,22 @@ class _Problem:
         self,
         model: Model,
         output: str,
+        goal: str,
+        constraints: list[Constraint],
+        tolerance: float,
+    ) -> None:
+        self._setup(model, output, goal, constraints, tolerance)
+        self.means: dict[str, float] = {}
+        for name, dist in model.distributions().items():
+            mean = float(dist.mean())
+            if not math.isfinite(mean):
+                raise ValueError(f"input {name!r} has no finite mean ({mean})")
+            self.means[name] = mean
+
+    def _setup(
+        self,
+        model: Model,
+        output: str | None,
         goal: str,
         constraints: list[Constraint],
         tolerance: float,
@@ -230,13 +524,6 @@ class _Problem:
         self.start = np.array(start)
         # a choice with a single option is fixed; everything else is searched
         self.free = self.upper > self.lower
-
-        self.means: dict[str, float] = {}
-        for name, dist in model.distributions().items():
-            mean = float(dist.mean())
-            if not math.isfinite(mean):
-                raise ValueError(f"input {name!r} has no finite mean ({mean})")
-            self.means[name] = mean
         self.vectorized = set(model.output_names) == set(model.spec.outputs)
 
     def canonical(self, x: np.ndarray) -> np.ndarray:
@@ -307,6 +594,69 @@ class _Problem:
         scale = np.maximum(1.0, np.maximum(np.abs(left), np.abs(right)))
         met = np.all(v <= self.tolerance * scale, axis=1)
         return v.sum(axis=1), met
+
+
+class _StochasticProblem(_Problem):
+    """A problem under uncertainty: the objective and the constraints are statistics over input
+    samples drawn once and shared by every candidate (common random numbers)."""
+
+    def __init__(
+        self,
+        model: Model,
+        objective: _Objective,
+        goal: str,
+        constraints: list[Constraint],
+        tolerance: float,
+        settings: _Simulation,
+    ) -> None:
+        self._setup(model, objective.output, goal, constraints, tolerance)
+        self.means = {}
+        self.objective = objective
+        self.settings = settings
+        self.uncertain = model._uncertain_names()
+        self.samples = search_samples(model, settings.n, settings.sampling, settings.seed)
+
+    def compute(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Objective, left and right sides for canonical rows ``x``, evaluated on the shared
+        samples in chunks of at most ``chunk_size`` rows (one candidate per call when an
+        output is a Python callable)."""
+        n = self.settings.n
+        step = max(1, self.settings.chunk_size // n) if self.vectorized else 1
+        parts = [self.measure(self.samples, n, x[i : i + step]) for i in range(0, len(x), step)]
+        return (
+            np.concatenate([p[0] for p in parts]),
+            np.concatenate([p[1] for p in parts]),
+            np.concatenate([p[2] for p in parts]),
+        )
+
+    def measure(
+        self, samples: dict[str, np.ndarray], n: int, x: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Objective (m,), left (m, k) and right (m, k) of canonical rows ``x`` (m, d), each
+        candidate evaluated on all ``n`` rows of ``samples``, in one array call."""
+        m = len(x)
+        decisions = self.decode(x)
+        draws = {name: np.tile(values, m) for name, values in samples.items()}
+        outputs = self.model.evaluate(
+            draws, decisions={name: np.repeat(v, n) for name, v in decisions.items()}
+        )
+        env: dict[str, Any] = dict(self.model.constants())
+        for name, values in draws.items():
+            env[name] = values.reshape(m, n)
+        for name, values in decisions.items():
+            env[name] = values[:, None]
+        for name, values in outputs.items():
+            values = values.reshape(m, n)
+            # outputs that do not depend on the samples keep one column, like the decisions
+            env[name] = values if name in self.uncertain else values[:, :1]
+        objective = self.objective.value(env, m)
+        k = len(self.constraints)
+        left = np.empty((m, k))
+        right = np.empty((m, k))
+        for j, c in enumerate(self.constraints):
+            left[:, j] = _column(c.left.evaluate(env), m)
+            right[:, j] = _column(c.right.evaluate(env), m)
+        return objective, left, right
 
 
 class _Search:
@@ -524,20 +874,7 @@ class _Search:
         objective, left, right = self.evaluate(x)
         total, met = p.violations(left, right)
         feasible = bool(met[0]) and math.isfinite(objective[0])
-        rows = []
-        for j, c in enumerate(p.constraints):
-            lv, rv = float(left[0, j]), float(right[0, j])
-            scale = max(1.0, abs(lv), abs(rv))
-            rows.append(
-                {
-                    "expression": c.source,
-                    "left": lv,
-                    "right": rv,
-                    "satisfied": bool(c.violation(lv, rv) <= p.tolerance * scale),
-                    "slack": float(c.slack(lv, rv)) + 0.0,  # + 0.0 turns -0.0 into 0.0
-                }
-            )
-        table = pd.DataFrame(rows, columns=["expression", "left", "right", "satisfied", "slack"])
+        table = _constraint_table(p.constraints, p.tolerance, left[0], right[0])
         decisions = p.values(x)
         if feasible:
             message = f"found a feasible solution; {search_message}"
@@ -550,9 +887,11 @@ class _Search:
             self.history,
             columns=["iteration", "stage", "evaluations", "objective", "feasible", "violation"],
         )
+        stochastic = isinstance(p, _StochasticProblem)
         return OptimizationResult(
             decisions=decisions,
             objective=float(objective[0]),
+            objective_label=p.objective.label if stochastic else p.output,
             objective_output=p.output,
             goal=p.goal,
             constraints=table,
@@ -570,6 +909,81 @@ class _Search:
         )
 
 
+def _constraint_table(
+    constraints: list[Constraint], tolerance: float, left: np.ndarray, right: np.ndarray
+) -> pd.DataFrame:
+    """One row per constraint: expression, the values of both sides, satisfied and slack."""
+    rows = []
+    for j, c in enumerate(constraints):
+        lv, rv = float(left[j]), float(right[j])
+        scale = max(1.0, abs(lv), abs(rv))
+        rows.append(
+            {
+                "expression": c.source,
+                "left": lv,
+                "right": rv,
+                "satisfied": bool(c.violation(lv, rv) <= tolerance * scale),
+                "slack": float(c.slack(lv, rv)) + 0.0,  # + 0.0 turns -0.0 into 0.0
+            }
+        )
+    return pd.DataFrame(rows, columns=["expression", "left", "right", "satisfied", "slack"])
+
+
+def _verify(result: OptimizationResult, problem: _StochasticProblem, settings: _Simulation) -> None:
+    """Simulate the best decisions on a fresh sample and add the out of sample objective and
+    constraints, the flags and the settings of the run to ``result``."""
+    sim = simulate(
+        result.model, n=settings.verify_n, method=settings.sampling, seed=settings.verify_seed
+    )
+    samples = {name: sim.values(name) for name in problem.samples}
+    best = problem.canonical(
+        np.array([[_coordinate(problem, name, v) for name, v in result.decisions.items()]])
+    )
+    objective, left, right = problem.measure(samples, settings.verify_n, best)
+    fresh = _constraint_table(problem.constraints, problem.tolerance, left[0], right[0])
+    table = result.constraints
+    for column in ("left", "right", "satisfied", "slack"):
+        table[f"{column}_out_of_sample"] = fresh[column].to_numpy()
+    table["fails_out_of_sample"] = table["satisfied"].to_numpy(dtype=bool) & ~fresh[
+        "satisfied"
+    ].to_numpy(dtype=bool)
+    failing = table.loc[table["fails_out_of_sample"], "expression"].tolist()
+
+    result.stochastic = True
+    result.statistic = problem.objective.statistic
+    if problem.objective.kind == "probability":
+        assert problem.objective.expression is not None
+        result.probability = problem.objective.expression.source
+    result.objective_out_of_sample = float(objective[0])
+    result.fails_out_of_sample = bool(failing)
+    result.simulation = sim
+    result.n = settings.n
+    result.sampling = settings.sampling
+    result.simulation_seed = settings.seed
+    result.verify_n = settings.verify_n
+    result.verify_seed = settings.verify_seed
+    result.model_runs = result.evaluations * settings.n
+    result.inputs = {}
+    result.note = (
+        f"objective and constraints are statistics over {settings.n} {settings.sampling} "
+        f"samples (seed {settings.seed}) shared by every candidate; the best decisions were "
+        f"verified on {settings.verify_n} fresh samples (seed {settings.verify_seed})"
+    )
+    if failing:
+        result.message += (
+            f"; {len(failing)} constraint(s) hold in sample but fail out of sample: "
+            + ", ".join(map(repr, failing))
+        )
+
+
+def _coordinate(problem: _Problem, name: str, value: Any) -> float:
+    """Search coordinate of one decision value (the option index for a choice)."""
+    spec = problem.specs[problem.names.index(name)]
+    if isinstance(spec, ChoiceDecisionSpec):
+        return float(spec.options.index(value))
+    return float(value)
+
+
 class OptimizationResult:
     """The outcome of :func:`optimize`.
 
@@ -579,16 +993,30 @@ class OptimizationResult:
         Best decision values, by name (int for integer decisions, the option for choice
         decisions).
     objective:
-        Value of the objective output at the best decisions.
+        Value of the objective at the best decisions; under uncertainty, the statistic over
+        the search samples (in sample).
+    objective_label:
+        The objective as text: the output name, or for example ``"mean(profit)"``,
+        ``"prob(profit > 5000)"`` or ``"std(profit)"``.
     objective_output, goal:
-        The output optimized and ``"maximize"`` or ``"minimize"``.
+        The output optimized (``None`` for a probability or statistic expression objective)
+        and ``"maximize"`` or ``"minimize"``.
+    statistic, probability:
+        The statistic of the objective output and the condition of a probability objective,
+        ``None`` when not used.
     constraints:
         DataFrame with one row per constraint: ``expression``, ``left`` and ``right`` (the
         values of both sides), ``satisfied`` and ``slack`` (room left; negative when violated).
+        Under uncertainty also ``left_out_of_sample``, ``right_out_of_sample``,
+        ``satisfied_out_of_sample``, ``slack_out_of_sample`` and ``fails_out_of_sample``
+        (holds in sample but fails on the verification sample).
     feasible:
-        Whether every constraint is met within the tolerance.
+        Whether every constraint is met within the tolerance (in sample).
     evaluations:
         Number of distinct candidate points evaluated.
+    model_runs:
+        Rows of the model evaluated by the search: ``evaluations`` times ``n`` (``evaluations``
+        when deterministic).
     method, seed, message:
         The method, the seed used (drawn when none was given) and what happened.
     history:
@@ -600,9 +1028,23 @@ class OptimizationResult:
         The input model with the best decisions applied; simulate it to see the decisions
         under uncertainty.
     inputs:
-        The value each uncertain input was held at: its mean.
+        The value each uncertain input was held at: its mean (empty under uncertainty).
     note:
-        States that the uncertain inputs were held at their means.
+        How the uncertain inputs were treated.
+    stochastic:
+        Whether the problem was optimized under uncertainty. The attributes below are
+        ``None`` otherwise.
+    n, sampling, simulation_seed:
+        Samples per candidate, their method and seed.
+    objective_out_of_sample:
+        The objective on the verification sample.
+    fails_out_of_sample:
+        Whether a constraint holds in sample but fails on the verification sample.
+    simulation:
+        The verification run: a :class:`kerteriz.Result` of the optimized model with
+        ``verify_n`` samples and seed ``verify_seed``.
+    verify_n, verify_seed:
+        Size and seed of the verification sample.
     """
 
     def __init__(
@@ -610,7 +1052,7 @@ class OptimizationResult:
         *,
         decisions: dict[str, Any],
         objective: float,
-        objective_output: str,
+        objective_output: str | None,
         goal: str,
         constraints: pd.DataFrame,
         feasible: bool,
@@ -624,10 +1066,12 @@ class OptimizationResult:
         max_evaluations: int,
         tolerance: float,
         runtime: float,
+        objective_label: str | None = None,
     ) -> None:
         self.decisions = decisions
         self.objective = objective
         self.objective_output = objective_output
+        self.objective_label = objective_label if objective_label is not None else objective_output
         self.goal = goal
         self.constraints = constraints
         self.feasible = feasible
@@ -643,11 +1087,31 @@ class OptimizationResult:
         self.runtime = runtime
         self.note = INPUTS_NOTE
         self.timestamp = datetime.now(UTC).isoformat(timespec="seconds")
+        self.model_runs = evaluations
+        self.stochastic = False
+        self.statistic: str | None = None
+        self.probability: str | None = None
+        self.n: int | None = None
+        self.sampling: str | None = None
+        self.simulation_seed: int | None = None
+        self.objective_out_of_sample: float | None = None
+        self.fails_out_of_sample: bool | None = None
+        self.simulation: Result | None = None
+        self.verify_n: int | None = None
+        self.verify_seed: int | None = None
 
     @property
     def info(self) -> dict[str, Any]:
-        """Everything about the run as plain JSON friendly values."""
-        return {
+        """Everything about the run as plain JSON friendly values. Under uncertainty it also
+        holds ``n``, ``sampling``, ``simulation_seed``, ``verify_n``, ``verify_seed``,
+        ``model_runs`` and ``fails_out_of_sample``, and the objective its statistic,
+        probability and out of sample value."""
+        objective: dict[str, Any] = {
+            "output": self.objective_output,
+            "goal": self.goal,
+            "value": self.objective,
+        }
+        info: dict[str, Any] = {
             "model": self.model.name,
             "method": self.method,
             "seed": self.seed,
@@ -658,11 +1122,7 @@ class OptimizationResult:
             "runtime_seconds": self.runtime,
             "note": self.note,
             "inputs": dict(self.inputs),
-            "objective": {
-                "output": self.objective_output,
-                "goal": self.goal,
-                "value": self.objective,
-            },
+            "objective": objective,
             "decisions": dict(self.decisions),
             "constraints": self.constraints.to_dict(orient="records"),
             "feasible": self.feasible,
@@ -670,6 +1130,28 @@ class OptimizationResult:
             "message": self.message,
             "history": self.history.to_dict(orient="records"),
         }
+        if self.stochastic:
+            objective.update(
+                {
+                    "label": self.objective_label,
+                    "statistic": self.statistic,
+                    "probability": self.probability,
+                    "value_out_of_sample": self.objective_out_of_sample,
+                }
+            )
+            info.update(
+                {
+                    "stochastic": True,
+                    "n": self.n,
+                    "sampling": self.sampling,
+                    "simulation_seed": self.simulation_seed,
+                    "verify_n": self.verify_n,
+                    "verify_seed": self.verify_seed,
+                    "model_runs": self.model_runs,
+                    "fails_out_of_sample": self.fails_out_of_sample,
+                }
+            )
+        return info
 
     def save(self, folder: str | PathLike[str]) -> Path:
         """Write ``model.yaml`` (the optimized model, with data files copied to ``data/``)
@@ -701,7 +1183,7 @@ class OptimizationResult:
 
     def __repr__(self) -> str:
         return (
-            f"OptimizationResult(method={self.method!r}, {self.goal} {self.objective_output}"
+            f"OptimizationResult(method={self.method!r}, {self.goal} {self.objective_label}"
             f"={self.objective:.6g}, feasible={self.feasible}, decisions={self.decisions}, "
             f"evaluations={self.evaluations})"
         )
