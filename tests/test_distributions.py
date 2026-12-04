@@ -12,6 +12,7 @@ from kerteriz import (
     Binomial,
     Discrete,
     Distribution,
+    Empirical,
     Exponential,
     Gamma,
     LogNormal,
@@ -67,6 +68,7 @@ CASES = [
     (Bernoulli(0.3), 0.3, math.sqrt(0.3 * 0.7)),
     (Binomial(10, 0.4), 4.0, math.sqrt(10 * 0.4 * 0.6)),
     (Poisson(3.5), 3.5, math.sqrt(3.5)),
+    (Empirical([3, 1, 2, 2, 5]), 2.6, math.sqrt(np.var([3, 1, 2, 2, 5]))),
 ]
 
 IDS = [repr(case[0]) for case in CASES]
@@ -135,6 +137,36 @@ def test_discrete_ppf_returns_values():
     assert d.ppf(1.0) == 30.5
     assert d.ppf(0.25) == 10.0
     assert d.ppf(0.26) == 20.0
+
+
+def test_empirical_quantiles_and_cdf():
+    d = Empirical([3, 1, 2, 2, 5])
+    np.testing.assert_array_equal(
+        d.ppf(np.array([0.0, 0.2, 0.21, 0.6, 0.61, 1.0])), [1, 1, 2, 2, 3, 5]
+    )
+    np.testing.assert_allclose(d.cdf(np.array([0.5, 1, 2, 4, 5, 9])), [0, 0.2, 0.6, 0.8, 1, 1])
+    assert d.cdf(2) == pytest.approx(0.6)
+    np.testing.assert_array_equal(d.values, [3, 1, 2, 2, 5])
+    assert d.to_dict() == {"type": "empirical", "values": [3.0, 1.0, 2.0, 2.0, 5.0]}
+
+
+def test_empirical_samples_are_observed_values():
+    data = [0.5, 1.5, 4.0, 4.0, 9.25]
+    x = sample({"d": Empirical(data)}, 1000, seed=3)["d"]
+    assert set(np.unique(x)) <= set(data)
+
+
+@pytest.mark.parametrize(
+    "values", [[], [1.0, float("nan")], [float("inf")], ["a", "b"], [[1, 2], [3]]]
+)
+def test_empirical_invalid_values(values):
+    with pytest.raises(ValueError):
+        Empirical(values)
+
+
+def test_empirical_non_finite_message():
+    with pytest.raises(ValueError, match="non-finite.*position 1"):
+        Empirical([1.0, float("nan"), 2.0])
 
 
 def test_discrete_ppf_at_zero_stays_in_support():

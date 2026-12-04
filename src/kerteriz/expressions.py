@@ -187,6 +187,8 @@ class _Checker(ast.NodeVisitor):
             )
         if node.keywords:
             raise _reject(self.source, node, f"keyword arguments to {name}()")
+        for arg in node.args:
+            self.visit(arg)
         lo, hi, _ = FUNCTIONS[name]
         n = len(node.args)
         if not lo <= n <= hi:
@@ -194,8 +196,6 @@ class _Checker(ast.NodeVisitor):
             raise ValueError(
                 f"{name}() takes {expected} argument(s), got {n} in expression {self.source!r}"
             )
-        for arg in node.args:
-            self.visit(arg)
 
 
 def _eval(node: ast.AST, env: Mapping[str, Any]) -> Any:
