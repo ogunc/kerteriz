@@ -40,7 +40,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -71,7 +71,7 @@ from kerteriz.simulation import (
     write_model,
 )
 
-__all__ = ["METHODS", "OptimizationResult", "optimize"]
+__all__ = ["METHODS", "Frontier", "OptimizationResult", "frontier", "optimize", "search_samples"]
 
 METHODS = ("evolution", "local")
 GOALS = ("maximize", "minimize")
@@ -227,6 +227,145 @@ def optimize(
         _verify(result, problem, settings)
     result.runtime = time.perf_counter() - started
     return result
+
+
+class Frontier(NamedTuple):
+    """The outcome of :func:`frontier`: ``table`` (one row per point) and ``results`` (the
+    :class:`OptimizationResult` of each point, in the same order)."""
+
+    table: pd.DataFrame
+    results: list[OptimizationResult]
+
+
+def frontier(model: Model, risk: str, points: int = 10, **optimize_options: Any) -> Frontier:
+    """Efficient frontier: the best objective for a range of limits on a risk measure.
+
+    ``risk`` is a statistic expression that is lower when safer, such as ``"std(profit)"`` or
+    ``"prob(profit < 0)"`` (write ``"-p5(profit)"`` for a measure where higher is safer). The
+    risk minimizing solution and the objective optimizing solution give the range of the risk
+    measure; the main problem is then solved with the constraint ``risk <= limit`` at
+    ``points`` evenly spaced limits from one end of that range to the other. Each point starts
+    from the previous point's decisions (the first from the risk minimizing solution, the last
+    from the objective optimizing one), so every point starts from a feasible solution.
+
+    ``optimize_options`` are passed to :func:`optimize` for every run (objective, goal,
+    constraints, statistic, method, seed, n, sampling, ...). Every run uses the same seed and
+    so the same samples; when ``seed`` is ``None`` one is drawn for all runs.
+
+    Returns a :class:`Frontier`: ``table`` with the columns ``risk_limit``, ``risk`` (achieved,
+    in sample), ``objective`` (in sample), ``feasible``, ``dominated`` and one column per
+    decision, and ``results``. A feasible point is ``dominated`` when another feasible point is
+    at least as good on both risk and objective and better on one.
+    """
+    if not isinstance(model, Model):
+        raise ValueError(f"model must be a kerteriz Model, got {type(model).__name__}")
+    if isinstance(points, bool) or not isinstance(points, int | np.integer) or points < 2:
+        raise ValueError(f"points must be an integer of at least 2, got {points!r}")
+    if not isinstance(risk, str):
+        raise ValueError(f"risk must be a statistic expression such as 'std(profit)', got {risk!r}")
+    measure = parse(risk, statistics=True)
+    if not measure.statistics:
+        raise ValueError(
+            f"risk {risk!r} must use a statistic function, such as 'std(profit)' or "
+            "'prob(profit < 0)'"
+        )
+    options = dict(optimize_options)
+    constraints = options.pop("constraints", None)
+    if constraints is None:
+        constraints = [c.source for c in model.constraints()]
+    elif isinstance(constraints, str):
+        raise ValueError("constraints must be a list of formulas, not a single string")
+    constraints = list(constraints)
+    options["seed"] = _check_seed(options.get("seed"))
+
+    # check the whole problem, with the risk constraint, before the first run
+    target, goal, parsed = _settings(
+        model,
+        options.get("objective"),
+        options.get("goal"),
+        [*constraints, f"{measure.source} <= 0"],
+        options.get("statistic"),
+        options.get("probability"),
+    )
+    _is_stochastic(model, target, parsed)
+
+    lowest = optimize(
+        model,
+        constraints=constraints,
+        **{
+            **options,
+            "objective": measure.source,
+            "goal": "minimize",
+            "statistic": None,
+            "probability": None,
+        },
+    )
+    best = optimize(model, constraints=constraints, **options)
+    low = lowest.objective
+    high = max(_statistic_at(model, measure, best), low)
+
+    limits = np.linspace(low, high, int(points))
+    results: list[OptimizationResult] = []
+    start = lowest.decisions
+    for i, limit in enumerate(limits):
+        if i == len(limits) - 1:
+            start = best.decisions
+        result = optimize(
+            model.with_decisions(start),
+            constraints=[*constraints, f"{measure.source} <= {float(limit)!r}"],
+            **options,
+        )
+        results.append(result)
+        start = result.decisions
+
+    table = pd.DataFrame(
+        {
+            "risk_limit": limits,
+            "risk": [float(r.constraints["left"].iloc[-1]) for r in results],
+            "objective": [r.objective for r in results],
+            "feasible": [r.feasible for r in results],
+        }
+    )
+    table["dominated"] = _dominated(table, goal)
+    for name in model.decision_names:
+        table[name] = [r.decisions[name] for r in results]
+    table.attrs.update(
+        {"risk": measure.source, "objective": results[0].objective_label, "goal": goal}
+    )
+    return Frontier(table, results)
+
+
+def _statistic_at(model: Model, measure: Expression, result: OptimizationResult) -> float:
+    """Value of a statistic expression at the decisions of ``result``, on its search samples."""
+    assert result.n is not None and result.sampling is not None
+    assert result.simulation_seed is not None
+    settings = _Simulation(
+        result.n,
+        result.sampling,
+        result.simulation_seed,
+        DEFAULT_VERIFY_N,
+        result.simulation_seed + 1,
+        DEFAULT_CHUNK_SIZE,
+    )
+    target = _Objective("expression", measure.source, expression=measure)
+    problem = _StochasticProblem(model, target, "minimize", [], result.tolerance, settings)
+    x = np.array([[_coordinate(problem, name, v) for name, v in result.decisions.items()]])
+    return float(problem.measure(problem.samples, result.n, problem.canonical(x))[0][0])
+
+
+def _dominated(table: pd.DataFrame, goal: str) -> np.ndarray:
+    """Per row: whether another feasible row has no more risk and no worse objective, and is
+    strictly better in one of them. Infeasible rows are never marked."""
+    sign = 1.0 if goal == "maximize" else -1.0
+    risk = table["risk"].to_numpy(dtype=float)
+    value = sign * table["objective"].to_numpy(dtype=float)
+    feasible = table["feasible"].to_numpy(dtype=bool)
+    out = np.zeros(len(table), dtype=bool)
+    for j in np.flatnonzero(feasible):
+        others = feasible & (risk <= risk[j]) & (value >= value[j])
+        others &= (risk < risk[j]) | (value > value[j])
+        out[j] = bool(others.any())
+    return out
 
 
 def _check_count(name: str, value: Any) -> int:
