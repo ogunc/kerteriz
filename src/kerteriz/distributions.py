@@ -35,6 +35,7 @@ __all__ = [
     "Triangular",
     "Uniform",
     "Weibull",
+    "distribution_types",
     "from_dict",
 ]
 
@@ -529,6 +530,11 @@ class Poisson(DiscreteDistribution):
 # ---------------------------------------------------------------------------
 # Dict form
 # ---------------------------------------------------------------------------
+
+
+def distribution_types() -> tuple[str, ...]:
+    """Names accepted in the ``type`` key of a distribution dict."""
+    return tuple(_REGISTRY)
 
 
 def from_dict(d: dict[str, Any]) -> Distribution:

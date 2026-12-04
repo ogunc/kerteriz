@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "DataSourceSpec": {
+      "additionalProperties": false,
+      "description": "A tabular data file.",
+      "properties": {
+        "path": {
+          "description": "Path to a CSV or Parquet file, relative to the model file.",
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "DataSourceSpec",
+      "type": "object"
+    },
+    "DistributionSpec": {
+      "additionalProperties": true,
+      "description": "A distribution in dict form: ``type`` plus that distribution's parameters.\n\n``empirical`` inputs take either ``values`` or a ``data`` source name and a ``column``.",
+      "properties": {
+        "type": {
+          "description": "Distribution type.",
+          "enum": [
+            "normal",
+            "lognormal",
+            "uniform",
+            "triangular",
+            "pert",
+            "beta",
+            "gamma",
+            "exponential",
+            "weibull",
+            "discrete",
+            "empirical",
+            "bernoulli",
+            "binomial",
+            "poisson"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "DistributionSpec",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The model file format.",
+  "properties": {
+    "name": {
+      "description": "Model name.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "description": "Free text description.",
+      "title": "Description",
+      "type": "string"
+    },
+    "data": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DataSourceSpec"
+      },
+      "description": "Named data sources.",
+      "title": "Data",
+      "type": "object"
+    },
+    "inputs": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "$ref": "#/$defs/DistributionSpec"
+          }
+        ]
+      },
+      "description": "Inputs: a plain number is a constant, a dict is a distribution.",
+      "title": "Inputs",
+      "type": "object"
+    },
+    "outputs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Outputs: name to formula over inputs and other outputs.",
+      "title": "Outputs",
+      "type": "object"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "kerteriz model",
+  "type": "object"
+}

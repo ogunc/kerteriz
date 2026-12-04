@@ -8,7 +8,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-__all__ = ["SUPPORTED_EXTENSIONS", "DataSourceError", "load_column", "load_table"]
+__all__ = [
+    "SUPPORTED_EXTENSIONS",
+    "DataSourceError",
+    "load_column",
+    "load_table",
+    "table_column",
+]
 
 SUPPORTED_EXTENSIONS = (".csv", ".parquet", ".pq")
 
@@ -36,9 +42,11 @@ def load_table(path: str | PathLike[str]) -> pd.DataFrame:
         raise DataSourceError(f"could not read data file {p}: {exc}") from exc
 
 
-def load_column(path: str | PathLike[str], column: str) -> np.ndarray:
-    """Read one numeric column of a CSV or Parquet file as a float array."""
-    table = load_table(path)
+def table_column(table: pd.DataFrame, column: str, path: str | PathLike[str]) -> np.ndarray:
+    """Return one numeric column of an already loaded table as a float array.
+
+    ``path`` is only used in error messages.
+    """
     if column not in table.columns:
         available = ", ".join(map(str, table.columns))
         raise DataSourceError(
@@ -48,3 +56,8 @@ def load_column(path: str | PathLike[str], column: str) -> np.ndarray:
         return table[column].to_numpy(dtype=float)
     except (TypeError, ValueError):
         raise DataSourceError(f"column {column!r} in {Path(path)} is not numeric") from None
+
+
+def load_column(path: str | PathLike[str], column: str) -> np.ndarray:
+    """Read one numeric column of a CSV or Parquet file as a float array."""
+    return table_column(load_table(path), column, path)
