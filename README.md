@@ -59,12 +59,17 @@ tree = DecisionTree.from_yaml("examples/drill_or_not/tree.yaml")
 solution = tree.solve()
 print(f"value = {solution.value:.2f}")
 print(tree.render(solution))
+sim = tree.simulate(n=10_000, seed=42, mode="reoptimize")  # p_oil and oil_value are uncertain
+freq = sim.policy_frequency
+print(freq[freq["node"] == "Test"][["branch", "share"]])
 ```
 
 The tree is a YAML file of decisions, chance events and values
 ([examples/drill_or_not/tree.yaml](examples/drill_or_not/tree.yaml)). `*` marks the chosen
-branches. See [docs/decision-trees.md](docs/decision-trees.md) for the format, risk profiles,
-risk tolerance, sensitivity and the value of information.
+branches. The simulation samples the uncertain parameters and decides anew in every sample;
+the last line shows how often each first step is best. See
+[docs/decision-trees.md](docs/decision-trees.md) for the format, risk profiles, risk
+tolerance, sensitivity, the value of information and simulation.
 
 **Status: early development**
 

@@ -3,7 +3,8 @@
 A decision tree lays out decisions, the chance events that follow them and the values at stake.
 kerteriz reads a tree from a plain text file, checks it, rolls it back to find the best policy,
 and reports the risk profile of that policy, how the choice depends on a parameter and what
-information on an uncertain event is worth. The machine readable JSON Schema of the format is in
+information on an uncertain event is worth. Parameters can be uncertain, and the tree can then
+be simulated. The machine readable JSON Schema of the format is in
 [tree.schema.json](tree.schema.json).
 
 ## File format
@@ -34,7 +35,7 @@ tree:
 |---|---|---|
 | `name` | yes | Tree name. |
 | `objective` | no | `maximize` (default) or `minimize`: what the decisions aim for. |
-| `parameters` | no | Name to number. Values and probabilities may use them. |
+| `parameters` | no | Name to number, or to a distribution for an uncertain parameter (see [Uncertain parameters and simulation](#uncertain-parameters-and-simulation)). Values and probabilities may use them. |
 | `tree` | yes | The root node. |
 
 A node has a `type` (`decision` or `chance`), a `name` and at least two `branches`. A branch
@@ -71,7 +72,8 @@ events are checked again whenever parameters are overridden.
 The example [examples/drill_or_not/tree.yaml](../examples/drill_or_not/tree.yaml) extends the
 tree above with a seismic test that can be bought before deciding to drill. The chance of oil
 after each test result follows from Bayes' rule, written as expressions over `p_oil` and the
-test `reliability`.
+test `reliability`. In the example `p_oil` and `oil_value` are uncertain; their means, 0.4 and
+250, are the values used in the sections up to the simulation.
 
 ## Solving
 
@@ -243,15 +245,164 @@ labelled with the branch name, probability and value. With a solution, chosen br
 kerteriz does not depend on Graphviz; render the text with any DOT tool, for example
 `dot -Tsvg tree.dot -o tree.svg`.
 
+## Uncertain parameters and simulation
+
+A parameter is either a number or a distribution, written exactly like a model input (see
+[distributions.md](distributions.md) for every type and its parameters):
+
+```yaml
+parameters:
+  drill_cost: 70
+  p_oil: {type: beta, a: 4, b: 6}
+  oil_value: {type: normal, mean: 250, std: 40, lower: 0}
+```
+
+The **base value** of an uncertain parameter is its mean. `solve`, `sensitivity`,
+`value_of_information`, `value_of_control`, `render` and `to_dot` use base values unless
+overridden, so they work as before and a tree with only numbers behaves exactly as it did.
+`tree.parameters` returns the base values and `tree.distributions()` the distributions of the
+uncertain parameters. The data backed forms of a model input (`fit`, and `empirical` with a
+data source) are not available in a tree; `empirical` with `values` is.
+
+`tree.simulate(n=10000, method="lhs", seed=None, mode="policy", outcomes=False)` samples the
+uncertain parameters and rolls the tree back for every sample. The samples are evaluated
+together, with every value and probability expression computed as an array over the samples.
+It returns a `kerteriz.TreeSimulation`.
+
+```python
+from kerteriz import DecisionTree
+
+tree = DecisionTree.from_yaml("examples/drill_or_not/tree.yaml")
+policy = tree.simulate(n=10_000, seed=42, mode="policy")
+reoptimize = tree.simulate(n=10_000, seed=42, mode="reoptimize", outcomes=True)
+print(policy.result.summary()[["mean", "p10", "p50", "p90"]])
+print(reoptimize.policy_frequency[["node", "branch", "share", "reached"]])
+```
+
+### The two modes
+
+| Mode | What is decided | Column `value` | Question it answers |
+|---|---|---|---|
+| `policy` (default) | The policy found with the base values, kept fixed in every sample. | Expected value of that policy with the sampled parameters. | How much does the value of the plan we chose depend on parameters we are unsure of? |
+| `reoptimize` | The best branch of every decision node, chosen separately in every sample. | Expected value of the best policy for the sampled parameters. | How often would a different choice be better, and what would deciding with the true parameters be worth? |
+
+For the example, with `n=10_000` and `seed=42`:
+
+| Mode | Mean | P10 | P50 | P90 |
+|---|---|---|---|---|
+| `policy` | 39.10 | 6.84 | 36.71 | 75.26 |
+| `reoptimize` | 41.68 | 6.84 | 36.77 | 84.62 |
+
+The mean of the policy mode equals the base value 39.2 up to sampling noise: along a fixed
+policy the value here is linear in each parameter, and the parameters are independent. That
+does not hold in general, for example when a parameter appears in a denominator. Its spread is the uncertainty about the value of the
+plan, not about the outcome of drilling: each sample is still an expected value over the chance
+nodes. Reoptimizing can only help, so its values are never below those of the policy mode on
+the same samples; here it gains in the upper tail, where a high chance of oil makes it better
+to drill without paying for the test.
+
+### Payoff
+
+With `outcomes=True` each sample also follows one path through the tree: decisions follow the
+mode's choices for that sample and every chance node draws a branch with the sample's
+probabilities. The end value of the path is the column `payoff`, the outcome that would
+actually be realized, so its distribution combines parameter uncertainty and chance events;
+`result.probability("payoff < 0")` is the chance of losing money. Its mean approaches the mean
+of `value` for large `n`. The paths come from a separate random stream derived from the seed,
+so the parameter samples and `value` are identical with and without `outcomes`. Chance nodes
+that share a name share one draw per sample, so the same event has the same outcome wherever it
+appears.
+
+### Policy frequency
+
+In `reoptimize` mode `sim.policy_frequency` lists every decision node and branch (the `path`
+column is left out here):
+
+```text
+                      node        branch     share  reached
+0                     Test  seismic_test  0.697900   1.0000
+1                     Test       no_test  0.302100   1.0000
+2  Drill after good result         drill  1.000000   0.6979
+3  Drill after good result     walk_away  0.000000   0.6979
+4   Drill after bad result         drill  0.000000   0.6979
+5   Drill after bad result     walk_away  1.000000   0.6979
+6                    Drill         drill  0.839126   0.3021
+7                    Drill     walk_away  0.160874   0.3021
+```
+
+| Column | Meaning |
+|---|---|
+| `path`, `node`, `branch` | The decision node and one of its branches. |
+| `share` | Of the samples in which the node is reached, the share that choose the branch. |
+| `reached` | Share of all samples in which the node is reached with a positive probability under the per sample choices. |
+
+The test is the best first step in 70% of the samples. In the other 30% the chance of oil is
+so high or so low that the test cannot change the decision: drill at once (84% of those) or
+walk away. `sim.choices` holds the chosen branch of every decision node (columns, by path) in
+every sample (rows). In `policy` mode both are `None`.
+
+### Value of parameter information
+
+```python
+tree.value_of_parameter_information(n=10_000, seed=42)
+```
+
+runs both modes on the same samples and returns a `kerteriz.ParameterInformation` with
+`value_policy` (39.10), `value_reoptimize` (41.68) and `difference` (2.58), the expected value
+of learning all uncertain parameters before deciding, in the direction of the objective. It is
+never negative. Compare it with `value_of_information`, which values knowing the outcome of a
+chance event.
+
+### The result
+
+`sim.result` is a `kerteriz.Result`, the same class a model simulation returns (see
+[simulation.md](simulation.md)). Its samples hold one column per uncertain parameter, then
+`value` and, with outcomes, `payoff`; the parameters are its inputs and `value` and `payoff`
+its outputs. So `summary`, `percentile`, `probability`, `sensitivity`, `tornado` and
+`convergence` all work:
+
+```python
+reoptimize.result.sensitivity("value")  # p_oil drives the value, then oil_value
+```
+
+`sim.base` is the base `Solution` and `sim.mode` the mode. `result.info` records `n`, `method`,
+`seed` (drawn and recorded when not given), `mode`, `outcomes`, `base_value` and the fixed
+parameters as `constants`. The same seed gives identical output. `sim.save(folder)` (or
+`sim.result.save(folder)`) writes `samples.parquet`, `run.json` and `tree.yaml` in place of
+`model.yaml`; `Result.load(folder).rerun()` repeats the run with the same mode and gives
+identical samples.
+
+### Checks
+
+In every sample the probabilities of each chance node must lie within 0 to 1 and sum to 1, and
+every value must be finite. Otherwise `simulate` raises `TreeError` naming the node path and the
+number of offending samples. With `p_oil: {type: normal, mean: 0.4, std: 0.3}` in the example,
+`simulate(n=1000, seed=7)` raises
+`Test/seismic_test/Test result/good/Drill after good result/drill/Oil after good result: a
+probability is outside 0 to 1 in 114 of 1000 samples`. A probability parameter with unbounded
+support, such as a normal, will usually fail this; use `beta`, `uniform`, `pert` or a
+truncated distribution.
+
+### Limits of this version
+
+- Uncertain parameters are sampled independently; correlations between them are not
+  supported yet.
+- Values are expected values. Utilities (`risk_tolerance`) are not applied in a simulation.
+
 ## Python API
 
 - `DecisionTree.from_yaml(path)`, `DecisionTree.from_dict(d)` load and validate.
 - `DecisionTree.to_dict()`, `DecisionTree.to_yaml(path=None)` write the tree back; the content
   round trips. Comments and inline layout are not kept.
 - `DecisionTree.json_schema()` returns the JSON Schema of the file format.
-- `tree.parameters`, `tree.objective`, `tree.name`.
+- `tree.parameters` (base values), `tree.distributions()`, `tree.objective`, `tree.name`.
 - `tree.solve(parameters=None, utility=None, risk_tolerance=None)` returns a
   `kerteriz.Solution` with `value`, `policy`, `nodes`, `choices()` and `risk_profile()`.
 - `tree.sensitivity(parameter, values)`, `tree.value_of_information(chance_name,
   parameters=None)`, `tree.value_of_control(chance_name, parameters=None)`.
 - `tree.render(solution=None)`, `tree.to_dot(solution=None)`.
+- `tree.simulate(n=10000, method="lhs", seed=None, mode="policy", outcomes=False)` returns a
+  `kerteriz.TreeSimulation` with `result`, `base`, `mode`, `policy_frequency`, `choices` and
+  `save(folder)`.
+- `tree.value_of_parameter_information(n=10000, method="lhs", seed=None)` returns a
+  `kerteriz.ParameterInformation`.
