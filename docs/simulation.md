@@ -38,6 +38,7 @@ columns.
 | `timestamp` | UTC time of the run, ISO 8601. |
 | `inputs`, `outputs` | Names of the sampled inputs and of the outputs. |
 | `constants` | The constant inputs and their values. |
+| `correlation` | `None`, or the dependence method, `df`, the correlated names, the `requested` and the `used` matrix and whether it was `adjusted`; see [correlation.md](correlation.md). |
 
 `result.values(name)` returns one column as a NumPy array.
 
@@ -151,6 +152,7 @@ but `rerun()` raises `ValueError`. The in-memory result before saving can still 
 - `simulate(model, n=10000, method="lhs", seed=None) -> Result`
 - `Result.samples`, `Result.info`, `Result.model`, and the shortcuts `n`, `method`, `seed`,
   `input_names`, `output_names`, `names`
+- `Result.correlation(kind="spearman", names=None)`: achieved correlation matrix
 - `Result.values(name)`, `summary(percentiles)`, `percentile(name, q)`,
   `value_at(name, probability)`, `probability(condition)`,
   `confidence_interval(name, level=0.95)`, `histogram(name, bins=50)`, `cdf(name)`,

@@ -9,7 +9,7 @@ one slice and marks it done here when it finishes.
 - [x] S1 Distributions and sampling core (seeded RNG, Monte Carlo, Latin hypercube)
 - [x] S2 Declarative model schema and data sources (CSV, Parquet)
 - [x] S3 Simulation runner and result statistics (percentiles, convergence)
-- [ ] S4 Correlated inputs (rank correlation, copulas)
+- [x] S4 Correlated inputs (rank correlation, copulas)
 - [ ] S5 Distribution fitting from data
 - [ ] S6 Sensitivity analysis (tornado, variance based)
 - [ ] S7 Decision trees and influence diagrams

@@ -15,6 +15,10 @@ inputs:
   material: {type: normal, mean: 50, std: 5}
   delay:    {type: empirical, data: history, column: delay_days}
   rate:     12.5                   # a plain number is a constant
+correlations:                      # Spearman rank correlations; pairs not listed are 0
+  method: iman_conover
+  pairs:
+    - {between: [labour, material], value: 0.5}
 outputs:
   total: labour + material + delay * rate
   over_budget: total > 200
@@ -30,6 +34,7 @@ This model ships in [examples/project_cost](../examples/project_cost).
 | `description` | no | Free text. |
 | `data` | no | Named data sources, each `{path: ...}`. |
 | `inputs` | no | Name to a plain number (constant) or a distribution dict. |
+| `correlations` | no | Rank correlations between distribution inputs, see [correlation.md](correlation.md). |
 | `outputs` | no | Name to a formula over inputs and other outputs. |
 
 Unknown keys are rejected at every level, so a typo fails loudly instead of being ignored.
@@ -59,6 +64,23 @@ against the folder of the model file (or `base_dir` for `Model.from_dict`). A mi
 unknown extension, a missing column, a non numeric column or a missing value in a used column
 raises an error naming the path and column. `kerteriz.load_table(path)` reads a file into a
 pandas DataFrame directly.
+
+## Correlations
+
+```yaml
+correlations:
+  method: iman_conover          # or gaussian_copula, t_copula
+  df: 5                         # t_copula only
+  adjust: false                 # true: replace an invalid matrix by the nearest valid one
+  pairs:
+    - {between: [labour, material], value: 0.6}
+    - {between: [labour, delay], value: 0.3}
+```
+
+Values are Spearman rank correlations in [-1, 1]; pairs not listed are 0. Only distribution
+inputs can be correlated, not constants. Each pair appears once and never pairs an input with
+itself. A set of pairs that contradict each other is rejected unless `adjust` is true. The
+methods and options are described in [correlation.md](correlation.md).
 
 ## Output formulas
 
@@ -96,6 +118,7 @@ Loading a model checks, with a message naming the culprit:
 - outputs do not refer to each other in a circle
 - empirical inputs refer to a defined data source and an existing numeric column
 - every distribution dict is accepted by `kerteriz.from_dict`
+- correlation pairs name distribution inputs, are not repeated and form a valid matrix
 
 All errors are raised as `kerteriz.ModelError`, a subclass of `ValueError`.
 
@@ -115,6 +138,8 @@ results = model.evaluate(draws)  # dict of output name to array
   unchanged, so write the file to the same folder or adjust the paths.
 - `Model.distributions()` returns the uncertain inputs, ready for `sample`.
 - `Model.constants()` returns the constant inputs.
+- `Model.correlation()` returns the `kerteriz.Correlation` for `sample(..., correlation=...)`,
+  or `None`.
 - `Model.evaluate(samples)` takes one array per distribution input, adds the constants and
   returns every output.
 - `Model.json_schema()` returns the JSON Schema of the file format.

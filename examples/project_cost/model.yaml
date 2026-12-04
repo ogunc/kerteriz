@@ -8,6 +8,10 @@ inputs:
   material: {type: normal, mean: 50, std: 5}
   delay:    {type: empirical, data: history, column: delay_days}
   rate:     12.5                   # a plain number is a constant
+correlations:                      # Spearman rank correlations; pairs not listed are 0
+  method: iman_conover
+  pairs:
+    - {between: [labour, material], value: 0.5}
 outputs:
   total: labour + material + delay * rate
   over_budget: total > 200
