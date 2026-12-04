@@ -282,3 +282,13 @@ def test_fit_percentiles_reports_achieved_percentiles_when_it_cannot_match():
     assert "cannot match the points" in message
     assert "p10: wanted 80, got" in message
     assert "p90: wanted 300, got" in message
+
+
+def test_degenerate_beta_fit_is_skipped():
+    # many values at the minimum: beta would put its bound there with a < 1 and an infinite
+    # density, so its likelihood is unbounded and it must not win
+    x = np.concatenate([np.zeros(12), draw(Exponential(4), n=40, seed=6)]) + 0.5
+    result = fit(x)
+    assert result.table.loc["beta", "skipped"].startswith("fit failed: degenerate")
+    assert result.best_name != "beta"
+    assert np.isfinite(result.table["aic"].iloc[0])

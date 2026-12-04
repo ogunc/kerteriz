@@ -172,6 +172,14 @@ def _fit_beta(x: np.ndarray) -> tuple[Distribution, Any]:
     m, v = float(np.mean(z)), float(np.var(z))
     common = max(m * (1 - m) / v - 1, 0.5)
     a, b, loc, scale = stats.beta.fit(x, m * common, (1 - m) * common, loc=loc0, scale=scale0)
+    # With a < 1 (or b < 1) the density is infinite at the lower (upper) bound. If the fit puts
+    # that bound on a data value the likelihood is unbounded and the fit is meaningless.
+    touch = 1e-9 * float(np.ptp(x))
+    if (a < 1 and np.min(x) - loc <= touch) or (b < 1 and loc + scale - np.max(x) <= touch):
+        raise ValueError(
+            "degenerate: a bound sits on the data where the density is infinite "
+            "(unbounded likelihood)"
+        )
     return Beta(a, b, loc, loc + scale), stats.beta(a, b, loc, scale)
 
 
