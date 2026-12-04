@@ -112,3 +112,29 @@ def test_generator_seed_is_accepted():
 def test_invalid_arguments_raise(kwargs):
     with pytest.raises(ValueError):
         sample(**kwargs)
+
+
+# -- correlated inputs ---------------------------------------------------------------------
+
+
+def test_correlation_none_is_the_default():
+    a = sample(INPUTS, 300, seed=8)
+    b = sample(INPUTS, 300, seed=8, correlation=None)
+    for name in INPUTS:
+        np.testing.assert_array_equal(a[name], b[name])
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_correlated_sampling_keeps_marginals_and_other_columns(method):
+    from scipy import stats
+
+    from kerteriz import Correlation
+
+    c = Correlation.from_pairs(["demand", "cost"], [("demand", "cost", -0.6)])
+    plain = sample(INPUTS, 20_000, method=method, seed=13)
+    out = sample(INPUTS, 20_000, method=method, seed=13, correlation=c)
+    for name in INPUTS:
+        np.testing.assert_array_equal(np.sort(out[name]), np.sort(plain[name]))
+    for name in ("price", "unit"):
+        np.testing.assert_array_equal(out[name], plain[name])
+    assert stats.spearmanr(out["demand"], out["cost"]).statistic == pytest.approx(-0.6, abs=0.02)

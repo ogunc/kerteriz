@@ -374,6 +374,102 @@ def test_long_invalid_input_is_truncated():
     assert len(str(info.value)) < 200
 
 
+CORRELATED = {
+    **BASIC,
+    "inputs": {**BASIC["inputs"], "z": {"type": "gamma", "shape": 2, "scale": 1}},
+    "correlations": {
+        "method": "t_copula",
+        "df": 4,
+        "pairs": [
+            {"between": ["x", "y"], "value": 0.5},
+            {"between": ["z", "x"], "value": -0.3},
+        ],
+    },
+}
+
+
+def _correlated(**changes):
+    d = json.loads(json.dumps(CORRELATED))
+    d["correlations"].update(changes)
+    return d
+
+
+def test_correlation_from_model():
+    m = Model.from_dict(CORRELATED)
+    c = m.correlation()
+    assert c.names == ("x", "y", "z")  # input order, not pair order
+    assert c.method == "t_copula" and c.df == 4
+    np.testing.assert_array_equal(c.matrix, [[1, 0.5, -0.3], [0.5, 1, 0], [-0.3, 0, 1]])
+    assert not c.adjusted
+    assert basic().correlation() is None
+
+
+def test_correlation_defaults():
+    d = _correlated()
+    d["correlations"] = {"pairs": [{"between": ["x", "y"], "value": 0.2}]}
+    c = Model.from_dict(d).correlation()
+    assert c.method == "iman_conover" and c.df is None and c.names == ("x", "y")
+
+
+def test_correlation_yaml_round_trip(tmp_path):
+    m = Model.from_dict(CORRELATED)
+    path = tmp_path / "m.yaml"
+    m.to_yaml(path)
+    again = Model.from_yaml(path)
+    assert again.to_dict() == m.to_dict() == CORRELATED
+    assert again.correlation() == m.correlation()
+
+
+def test_correlation_adjust_in_model():
+    pairs = [
+        {"between": ["x", "y"], "value": 0.9},
+        {"between": ["x", "z"], "value": 0.9},
+        {"between": ["y", "z"], "value": -0.9},
+    ]
+    with pytest.raises(ModelError, match="correlations: .*not positive semidefinite.*adjust"):
+        Model.from_dict(_correlated(method="iman_conover", df=None, pairs=pairs))
+    d = _correlated(method="iman_conover", pairs=pairs, adjust=True)
+    del d["correlations"]["df"]
+    c = Model.from_dict(d).correlation()
+    assert c.adjusted
+    np.testing.assert_array_equal(c.requested[0], [1, 0.9, 0.9])
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"pairs": [{"between": ["x", "rate"], "value": 0.5}]}, "'rate' is a constant"),
+        ({"pairs": [{"between": ["x", "total"], "value": 0.5}]}, "'total' is not an input"),
+        ({"pairs": [{"between": ["x", "nope"], "value": 0.5}]}, "'nope' is not an input"),
+        ({"pairs": [{"between": ["x", "x"], "value": 0.5}]}, "paired with itself"),
+        (
+            {
+                "pairs": [
+                    {"between": ["x", "y"], "value": 0.5},
+                    {"between": ["y", "x"], "value": 0.1},
+                ]
+            },
+            "given more than once",
+        ),
+        ({"pairs": [{"between": ["x", "y"], "value": 1.2}]}, "less than or equal to 1"),
+        ({"pairs": [{"between": ["x", "y"], "value": "0.5"}]}, "valid number"),
+        ({"pairs": [{"between": ["x", "y"], "value": True}]}, "valid number"),
+        ({"pairs": [{"between": ["x"], "value": 0.5}]}, "correlations.pairs.0.between"),
+        ({"pairs": [{"between": ["x", "y"], "value": 0.5, "kind": 1}]}, "kind"),
+        ({"pairs": []}, "correlations.pairs"),
+        ({"method": "copula"}, "correlations.method"),
+        ({"df": None}, "needs 'df'"),
+        ({"df": -1}, "correlations.df"),
+        ({"method": "gaussian_copula"}, "applies to 't_copula' only"),
+        ({"adjust": "yes"}, "correlations.adjust"),
+        ({"extra": 1}, "correlations.extra"),
+    ],
+)
+def test_correlation_validation_errors(changes, match):
+    with pytest.raises(ModelError, match=match):
+        Model.from_dict(_correlated(**changes))
+
+
 def test_empirical_missing_column(data_model):
     path, d = data_model
     d["inputs"]["delay"]["column"] = "dayz"

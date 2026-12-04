@@ -273,3 +273,90 @@ def test_example_model_end_to_end(tmp_path):
     assert r.is_converged("total")
     loaded = Result.load(r.save(tmp_path))
     pd.testing.assert_frame_equal(loaded.rerun().samples, r.samples)
+
+
+# -- correlated inputs --------------------------------------------------------------------
+
+CORRELATED = {
+    "name": "correlated",
+    "inputs": {
+        "x": {"type": "normal", "mean": 10, "std": 2},
+        "y": {"type": "gamma", "shape": 2, "scale": 3},
+        "z": {"type": "uniform", "low": 0, "high": 1},
+        "rate": 2,
+    },
+    "correlations": {"pairs": [{"between": ["x", "y"], "value": 0.7}]},
+    "outputs": {"total": "x * rate + y", "big": "total > 30"},
+}
+
+
+def correlated(**changes):
+    d = json.loads(json.dumps(CORRELATED))
+    d["correlations"].update(changes)
+    return Model.from_dict(d)
+
+
+def test_simulate_honours_correlation_and_records_it():
+    r = simulate(correlated(), n=20_000, seed=6)
+    info = r.info["correlation"]
+    assert info == {
+        "method": "iman_conover",
+        "df": None,
+        "names": ["x", "y"],
+        "adjusted": False,
+        "requested": [[1.0, 0.7], [0.7, 1.0]],
+        "used": [[1.0, 0.7], [0.7, 1.0]],
+    }
+    achieved = r.correlation()
+    assert list(achieved.columns) == ["x", "y", "z", "total", "big"]
+    assert achieved.loc["x", "y"] == pytest.approx(0.7, abs=0.02)
+    assert abs(achieved.loc["x", "z"]) < 0.03
+    plain = simulate(Model.from_dict({**CORRELATED, "correlations": None}), n=20_000, seed=6)
+    assert plain.info["correlation"] is None
+    np.testing.assert_array_equal(r.samples["z"], plain.samples["z"])
+    np.testing.assert_array_equal(np.sort(r.samples["x"]), np.sort(plain.samples["x"]))
+
+
+def test_result_correlation_kinds():
+    r = simulate(correlated(), n=3000, seed=2)
+    s = r.samples.astype(float)
+    sp = r.correlation(names=["x", "y", "big"])
+    pe = r.correlation("pearson", names=["x", "y"])
+    assert list(sp.columns) == ["x", "y", "big"]
+    assert sp.loc["x", "y"] == pytest.approx(s["x"].rank().corr(s["y"].rank()))
+    assert sp.loc["x", "big"] == pytest.approx(s["x"].rank().corr(s["big"].rank()))
+    assert pe.loc["x", "y"] == pytest.approx(np.corrcoef(s["x"], s["y"])[0, 1])
+    with pytest.raises(ValueError, match="kind must be"):
+        r.correlation("kendall")
+    with pytest.raises(KeyError, match="'nope'"):
+        r.correlation(names=["x", "nope"])
+
+
+def test_adjusted_correlation_runs_and_records_both_matrices():
+    pairs = [
+        {"between": ["x", "y"], "value": 0.9},
+        {"between": ["x", "z"], "value": 0.9},
+        {"between": ["y", "z"], "value": -0.9},
+    ]
+    r = simulate(correlated(pairs=pairs, adjust=True), n=5000, seed=1)
+    info = r.info["correlation"]
+    assert info["adjusted"] is True
+    assert info["requested"][0] == [1.0, 0.9, 0.9]
+    assert info["used"] != info["requested"]
+    used = np.array(info["used"])
+    assert np.linalg.eigvalsh(used).min() > 0
+    np.testing.assert_allclose(r.correlation(names=["x", "y", "z"]).to_numpy(), used, atol=0.05)
+
+
+@pytest.mark.parametrize(
+    "changes", [{}, {"method": "gaussian_copula"}, {"method": "t_copula", "df": 3}]
+)
+def test_save_load_rerun_with_correlation(tmp_path, changes):
+    r = simulate(correlated(**changes), n=2000, seed=12)
+    folder = r.save(tmp_path)
+    saved = Model.from_yaml(folder / "model.yaml")
+    assert saved.to_dict()["correlations"] == r.model.to_dict()["correlations"]
+    loaded = Result.load(folder)
+    assert loaded.info == r.info
+    pd.testing.assert_frame_equal(loaded.correlation(), r.correlation())
+    pd.testing.assert_frame_equal(loaded.rerun().samples, r.samples)
