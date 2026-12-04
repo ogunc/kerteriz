@@ -673,17 +673,20 @@ class Schedule:
         d = np.array([[values[name]] for name in self.spec.tasks], dtype=float)
         es, ef, ls, lf, total = self._passes(d)
         project = float(total[0])
-        slack = (ls - es)[:, 0]
         critical = _is_critical(ls - es, total)[:, 0]
+        # rounding noise below the tolerance would show as -0.00: a critical task's late
+        # times are its early times
+        late_start = np.where(critical, es[:, 0], ls[:, 0])
+        late_finish = np.where(critical, ef[:, 0], lf[:, 0])
         names = list(self.spec.tasks)
         table = pd.DataFrame(
             {
                 "duration": d[:, 0],
                 "early_start": es[:, 0],
                 "early_finish": ef[:, 0],
-                "late_start": ls[:, 0],
-                "late_finish": lf[:, 0],
-                "total_float": slack + 0.0,
+                "late_start": late_start,
+                "late_finish": late_finish,
+                "total_float": late_start - es[:, 0] + 0.0,
                 "critical": critical,
             },
             index=pd.Index(names, name="task"),
