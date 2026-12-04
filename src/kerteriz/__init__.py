@@ -27,6 +27,7 @@ from kerteriz.expressions import names_in
 from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
 from kerteriz.model import Model, ModelError
 from kerteriz.sampling import sample, uniforms
+from kerteriz.sensitivity import SobolResult, sobol, spider, tornado
 from kerteriz.simulation import Result, simulate
 from kerteriz.statistics import CDF, Histogram
 
@@ -58,6 +59,7 @@ __all__ = [
     "Poisson",
     "QQ",
     "Result",
+    "SobolResult",
     "Triangular",
     "Uniform",
     "Weibull",
@@ -71,5 +73,8 @@ __all__ = [
     "nearest_correlation",
     "sample",
     "simulate",
+    "sobol",
+    "spider",
+    "tornado",
     "uniforms",
 ]

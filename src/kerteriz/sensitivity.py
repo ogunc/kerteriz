@@ -8,14 +8,17 @@ Two families of methods:
   each input). They read the samples that :func:`kerteriz.simulate` already drew, so they work
   with correlated inputs.
 - **On designed points**, by evaluating the model again: :func:`tornado` and :func:`spider`
-  move one input at a time with the others at base.
+  move one input at a time with the others at base; :func:`sobol` estimates variance based
+  indices from a Saltelli design (independent inputs only).
 
 Every function treats boolean outputs as 0/1.
 """
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -26,8 +29,9 @@ from kerteriz.distributions import Distribution
 from kerteriz.model import Model
 from kerteriz.statistics import _statistic, as_float
 
-__all__ = ["sample_sensitivity", "sample_tornado", "spider", "tornado"]
+__all__ = ["SobolResult", "sample_sensitivity", "sample_tornado", "sobol", "spider", "tornado"]
 
+_EDGE = 2.0**-53
 ZERO_VARIANCE_NOTE = "zero variance in the samples"
 TORNADO_COLUMNS = ["input", "low_value", "high_value", "base", "swing", "note"]
 
@@ -362,3 +366,157 @@ def spider(
     table["output_value"] = y
     table.attrs.update(output=output, base=mid)
     return table
+
+
+# ---------------------------------------------------------------------------
+# Variance based (Sobol) indices
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SobolResult:
+    """Sobol indices of one output.
+
+    Attributes
+    ----------
+    table:
+        One row per input, sorted by ``total``: ``first`` (first order index, the share of the
+        output variance explained by the input alone), ``first_conf``, ``total`` (total index,
+        including every interaction the input takes part in) and ``total_conf``. The ``_conf``
+        columns are half widths of the bootstrap confidence intervals at ``conf_level``.
+    pairs:
+        With ``second_order``: one row per pair of inputs, sorted by ``second``, with columns
+        ``input_1``, ``input_2``, ``second`` and ``second_conf``; else ``None``.
+    output, n, evaluations, seed, second_order, conf_level:
+        The output analysed, the base sample size ``n``, the number of model evaluations, the
+        seed used for the design and the bootstrap, and the settings.
+    """
+
+    table: pd.DataFrame
+    pairs: pd.DataFrame | None
+    output: str
+    n: int
+    evaluations: int
+    seed: int
+    second_order: bool
+    conf_level: float
+
+    def __repr__(self) -> str:
+        top = ", ".join(f"{r.input}={r.total:.3f}" for r in self.table.head(3).itertuples())
+        return (
+            f"SobolResult(output={self.output!r}, n={self.n}, evaluations={self.evaluations}, "
+            f"seed={self.seed}, total: {top})"
+        )
+
+
+def sobol(
+    model: Model,
+    output: str,
+    n: int = 1024,
+    seed: int | None = None,
+    second_order: bool = False,
+    conf_level: float = 0.95,
+    num_resamples: int = 100,
+) -> SobolResult:
+    """Variance based sensitivity indices of ``output`` (Sobol indices, Saltelli design).
+
+    SALib builds the Saltelli design in the unit hypercube, each column is mapped through the
+    matching input's ``ppf``, the model is evaluated at every point, and SALib estimates the
+    first order and total indices with bootstrap confidence intervals.
+
+    Parameters
+    ----------
+    model, output:
+        A :class:`kerteriz.Model` and one of its outputs (expression or Python callable).
+    n:
+        Base sample size, a power of 2. The model is evaluated ``n * (k + 2)`` times for ``k``
+        inputs, or ``n * (2k + 2)`` times with ``second_order``.
+    seed:
+        Seed of the scrambled design and of the bootstrap. ``None`` draws one; the seed used is
+        recorded in the result.
+    second_order:
+        Also estimate the second order index of every pair of inputs.
+    conf_level, num_resamples:
+        Level and number of bootstrap resamples of the confidence intervals.
+
+    Sobol indices assume independent inputs. A model with correlations raises ``ValueError``;
+    use :meth:`kerteriz.Result.sensitivity` on a simulation result instead.
+    """
+    # Imported here: SALib loads slowly and only this function needs it.
+    from SALib.analyze import sobol as sobol_analyze
+    from SALib.sample import sobol as sobol_sample
+
+    from kerteriz.simulation import _check_seed
+
+    distributions = _check_model(model, output)
+    if model.correlation() is not None:
+        raise ValueError(
+            f"Sobol indices assume independent inputs, but model {model.name!r} has "
+            "correlations; use result.sensitivity(output) on a simulation result instead, which "
+            "works with correlated inputs"
+        )
+    if isinstance(n, bool) or not isinstance(n, int | np.integer) or n < 2 or n & (n - 1):
+        raise ValueError(f"n must be a power of 2 (such as 1024), got {n!r}")
+    if not 0 < conf_level < 1:
+        raise ValueError(f"conf_level must be between 0 and 1, got {conf_level!r}")
+    if isinstance(num_resamples, bool) or not isinstance(num_resamples, int) or num_resamples < 1:
+        raise ValueError(f"num_resamples must be a positive integer, got {num_resamples!r}")
+    names = list(distributions)
+    if second_order and len(names) < 2:
+        raise ValueError("second order indices need at least 2 uncertain inputs")
+    seed = _check_seed(seed)
+    n = int(n)
+
+    problem = {"num_vars": len(names), "names": names, "bounds": [[0.0, 1.0]] * len(names)}
+    design = sobol_sample.sample(problem, n, calc_second_order=bool(second_order), seed=seed)
+    # Keep the scrambled points off 0 and 1, where unbounded inputs have infinite quantiles.
+    design = np.clip(design, _EDGE, 1.0 - _EDGE)
+    points = {
+        name: np.asarray(d.ppf(design[:, j]), dtype=float)
+        for j, (name, d) in enumerate(distributions.items())
+    }
+    y = _evaluate(model, output, points)
+    if not np.all(np.isfinite(y)):
+        raise ValueError(f"output {output!r} is not finite at some design points")
+    if np.ptp(y) == 0:
+        raise ValueError(f"output {output!r} does not vary over the design; no input drives it")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        s = sobol_analyze.analyze(
+            problem,
+            y,
+            calc_second_order=bool(second_order),
+            num_resamples=num_resamples,
+            conf_level=conf_level,
+            seed=seed,
+        )
+    table = pd.DataFrame(
+        {
+            "input": names,
+            "first": s["S1"],
+            "first_conf": s["S1_conf"],
+            "total": s["ST"],
+            "total_conf": s["ST_conf"],
+        }
+    )
+    table = table.sort_values("total", ascending=False, kind="stable").reset_index(drop=True)
+    pairs = None
+    if second_order:
+        rows = [
+            (names[i], names[j], float(s["S2"][i, j]), float(s["S2_conf"][i, j]))
+            for i in range(len(names))
+            for j in range(i + 1, len(names))
+        ]
+        pairs = pd.DataFrame(rows, columns=["input_1", "input_2", "second", "second_conf"])
+        pairs = pairs.sort_values("second", ascending=False, kind="stable").reset_index(drop=True)
+    return SobolResult(
+        table=table,
+        pairs=pairs,
+        output=output,
+        n=n,
+        evaluations=int(y.size),
+        seed=seed,
+        second_order=bool(second_order),
+        conf_level=float(conf_level),
+    )
