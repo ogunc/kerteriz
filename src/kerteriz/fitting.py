@@ -1,4 +1,4 @@
-"""Fit distributions to data.
+"""Fit distributions to data or to percentile estimates.
 
 :func:`fit` fits candidate families to observed values by maximum likelihood
 (``scipy.stats``), scores each fit and ranks them::
@@ -9,6 +9,13 @@
     print(result.table)
     model_input = result.best            # a kerteriz Distribution
 
+:func:`fit_percentiles` turns estimates such as "10 % chance below 80, median 100, 10 % chance
+above 150" into a distribution::
+
+    from kerteriz import fit_percentiles
+
+    labour = fit_percentiles({10: 80, 50: 100, 90: 150}, "lognormal")
+
 Location is fixed at 0 for ``lognormal``, ``gamma``, ``exponential`` and ``weibull`` so the
 fitted parameters match the kerteriz parameter sets.
 """
@@ -17,15 +24,16 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import optimize, special, stats
 
 from kerteriz.distributions import (
+    PERT,
     Bernoulli,
     Beta,
     Distribution,
@@ -44,8 +52,10 @@ __all__ = [
     "CRITERIA",
     "DISCRETE_FAMILIES",
     "FitResult",
+    "PERCENTILE_TYPES",
     "QQ",
     "fit",
+    "fit_percentiles",
 ]
 
 CONTINUOUS_FAMILIES = (
@@ -446,3 +456,189 @@ def fit(
     table["rank"] = table["rank"].astype("Int64")
     table.index.name = "family"
     return FitResult(table, criterion, x, fits)
+
+
+# ---------------------------------------------------------------------------
+# Fitting from percentile estimates
+# ---------------------------------------------------------------------------
+
+PERCENTILE_TYPES = ("normal", "lognormal", "triangular", "pert", "gamma", "weibull", "beta")
+_FREE_PARAMETERS = {
+    "normal": 2,
+    "lognormal": 2,
+    "triangular": 3,
+    "pert": 3,
+    "gamma": 2,
+    "weibull": 2,
+    "beta": 2,
+}
+
+
+def _check_points(points: Mapping[Any, Any]) -> tuple[np.ndarray, np.ndarray]:
+    if not isinstance(points, Mapping) or not points:
+        raise ValueError("points must be a non-empty mapping of percentile to value")
+    try:
+        items = sorted((float(k), float(v)) for k, v in points.items())
+    except (TypeError, ValueError):
+        raise ValueError(f"percentiles and values must be numbers, got {dict(points)!r}") from None
+    q = np.array([k for k, _ in items])
+    x = np.array([v for _, v in items])
+    if not np.all(np.isfinite(q)) or not np.all(np.isfinite(x)):
+        raise ValueError("percentiles and values must be finite")
+    bad = q[(q <= 0) | (q >= 100)]
+    if bad.size:
+        listed = ", ".join(f"{b:g}" for b in bad)
+        raise ValueError(f"percentiles must be strictly between 0 and 100, got {listed}")
+    if np.any(np.diff(x) <= 0):
+        pairs = ", ".join(f"p{a:g}={b:g}" for a, b in zip(q, x, strict=True))
+        raise ValueError(f"values must increase with the percentile, got {pairs}")
+    return q / 100, x
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
+
+
+def _percentile_model(
+    kind: str, p: np.ndarray, x: np.ndarray, low: float | None, high: float | None
+) -> tuple[list[np.ndarray], Callable[[np.ndarray], Distribution]]:
+    """Start points and a builder from unconstrained parameters to a distribution."""
+    z = special.ndtri(p)
+    span = float(x[-1] - x[0])
+    # normal through the outermost points, a common start for most families
+    std0 = span / float(z[-1] - z[0]) if z[-1] > z[0] else span
+    mean0 = float(np.interp(0.0, z, x)) if z[0] < 0 < z[-1] else float(x[0] - z[0] * std0)
+
+    if kind == "normal":
+        return [np.array([mean0, math.log(std0)])], lambda t: Normal(t[0], math.exp(t[1]))
+    if kind in ("lognormal", "gamma", "weibull"):
+        if x[0] <= 0:
+            raise ValueError(f"{kind} needs values > 0, got {x[0]:g}")
+        lx = np.log(x)
+        sig0 = float(lx[-1] - lx[0]) / float(z[-1] - z[0])
+        mu0 = float(np.interp(0.0, z, lx)) if z[0] < 0 < z[-1] else float(lx[0] - z[0] * sig0)
+        if kind == "lognormal":
+            return [np.array([mu0, math.log(sig0)])], lambda t: LogNormal(t[0], math.exp(t[1]))
+        mean = math.exp(mu0 + sig0**2 / 2)
+        cv = math.sqrt(math.expm1(sig0**2))
+        if kind == "gamma":
+            shape0 = 1 / cv**2
+            start = np.array([math.log(shape0), math.log(mean / shape0)])
+            return [start], lambda t: Gamma(math.exp(t[0]), math.exp(t[1]))
+        shape0 = max(1.2 / cv, 0.2)
+        starts = [np.array([math.log(shape0), math.log(mean)]), np.array([0.0, math.log(mean)])]
+        return starts, lambda t: Weibull(math.exp(t[0]), math.exp(t[1]))
+    if kind == "beta":
+        assert low is not None and high is not None
+        if not (low < x[0] and x[-1] < high):
+            raise ValueError(
+                f"beta needs every value strictly between low={low:g} and high={high:g}"
+            )
+        u = (x - low) / (high - low)
+        m = float(np.clip(np.interp(0.0, z, u), 0.05, 0.95))
+        sd = max(float(u[-1] - u[0]) / float(z[-1] - z[0]), 1e-3)
+        common = max(m * (1 - m) / sd**2 - 1, 0.5)
+        starts = [np.array([math.log(m * common), math.log((1 - m) * common)]), np.zeros(2)]
+        return starts, lambda t: Beta(math.exp(t[0]), math.exp(t[1]), low, high)
+    # triangular and pert: low below the smallest value, high above the largest
+    cls = Triangular if kind == "triangular" else PERT
+    mid = float(np.interp(0.5, p, x))
+
+    def build(t: np.ndarray) -> Distribution:
+        lo = x[0] - math.exp(t[0]) * span
+        hi = x[-1] + math.exp(t[1]) * span
+        mode = lo + special.expit(t[2]) * (hi - lo)
+        return cls(lo, mode, hi)
+
+    starts = []
+    for pad in (0.25, 1.0):
+        lo, hi = x[0] - pad * span, x[-1] + pad * span
+        for mode in (mid, (lo + hi) / 2):
+            starts.append(np.array([math.log(pad), math.log(pad), _logit((mode - lo) / (hi - lo))]))
+    return starts, build
+
+
+def fit_percentiles(
+    points: Mapping[float, float],
+    type: str,  # noqa: A002 - matches the dict form key
+    low: float | None = None,
+    high: float | None = None,
+    tolerance: float = 0.01,
+) -> Distribution:
+    """Distribution of ``type`` whose percentiles match ``points``.
+
+    Parameters
+    ----------
+    points:
+        Percentile (strictly between 0 and 100) to value, for example
+        ``{10: 80, 50: 100, 90: 150}``. Values must increase with the percentile, and there
+        must be at least as many points as the family has free parameters (2, or 3 for
+        ``triangular`` and ``pert``).
+    type:
+        ``normal``, ``lognormal``, ``triangular``, ``pert`` (``shape`` 4), ``gamma``,
+        ``weibull`` or ``beta``.
+    low, high:
+        The fixed bounds of ``beta``; required for ``beta`` and not accepted otherwise.
+    tolerance:
+        Largest allowed miss at any point, as a fraction of the spread of the values. With more
+        points than parameters the fit is a least squares compromise; if it misses by more,
+        ``ValueError`` states the percentiles the best fit achieves.
+
+    The parameters are found by least squares on the quantiles: the squared differences
+    between the distribution's quantiles at the given percentiles and the given values.
+    """
+    if type not in PERCENTILE_TYPES:
+        raise ValueError(f"type must be one of {PERCENTILE_TYPES}, got {type!r}")
+    if type == "beta":
+        if low is None or high is None:
+            raise ValueError("beta needs both 'low' and 'high'")
+        low, high = float(low), float(high)
+        if not low < high:
+            raise ValueError(f"beta needs low < high, got low={low:g}, high={high:g}")
+    elif low is not None or high is not None:
+        raise ValueError(f"'low' and 'high' apply to beta only, not to {type!r}")
+    p, x = _check_points(points)
+    needed = _FREE_PARAMETERS[type]
+    if p.size < needed:
+        raise ValueError(
+            f"{type} has {needed} free parameters and needs at least {needed} points, got {p.size}"
+        )
+    if not tolerance > 0:
+        raise ValueError(f"tolerance must be > 0, got {tolerance!r}")
+
+    starts, build = _percentile_model(type, p, x, low, high)
+    span = float(x[-1] - x[0])
+
+    def residuals(t: np.ndarray) -> np.ndarray:
+        try:
+            with np.errstate(all="ignore"):
+                q = np.asarray(build(t).ppf(p), dtype=float)
+        except (ValueError, OverflowError):
+            return np.full(p.size, 1e6)
+        r = (q - x) / span
+        return np.where(np.isfinite(r), r, 1e6)
+
+    best: Any = None
+    for start in starts:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            sol = optimize.least_squares(residuals, start, xtol=1e-14, ftol=1e-14, gtol=1e-14)
+        if best is None or sol.cost < best.cost:
+            best = sol
+    try:
+        dist = build(best.x)
+    except (ValueError, OverflowError):
+        dist = None
+    achieved = np.asarray(dist.ppf(p), dtype=float) if dist is not None else np.full(p.size, np.nan)
+    miss = np.abs(achieved - x) / span
+    if dist is None or not np.all(miss <= tolerance):
+        got = ", ".join(
+            f"p{100 * a:g}: wanted {b:g}, got {c:.6g}"
+            for a, b, c in zip(p, x, achieved, strict=True)
+        )
+        raise ValueError(
+            f"{type} cannot match the points within tolerance {tolerance:g} of their spread; "
+            f"closest fit: {got}"
+        )
+    return dist
