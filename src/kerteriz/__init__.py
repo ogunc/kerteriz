@@ -33,6 +33,7 @@ from kerteriz.distributions import (
 )
 from kerteriz.expressions import names_in
 from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
+from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
 from kerteriz.model import Model, ModelError
 from kerteriz.sampling import sample, uniforms
 from kerteriz.sensitivity import SobolResult, sobol, spider, tornado
@@ -51,6 +52,7 @@ __all__ = [
     "Correlation",
     "DataSourceError",
     "DecisionTree",
+    "DiagramError",
     "Discrete",
     "DiscreteDistribution",
     "Distribution",
@@ -60,6 +62,8 @@ __all__ = [
     "FitResult",
     "Gamma",
     "Histogram",
+    "InfluenceDiagram",
+    "InformationValue",
     "LogNormal",
     "Metalog",
     "Model",

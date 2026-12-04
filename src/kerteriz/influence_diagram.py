@@ -37,6 +37,7 @@ import itertools
 import json
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -51,8 +52,10 @@ from kerteriz.decision_tree import (
     Number,
     ParameterDistributionSpec,
     Quantity,
+    Solution,
     TreeError,
     _check_parameter_values,
+    _dot_quote,
     _is_number,
     _parameter_values,
 )
@@ -66,6 +69,7 @@ __all__ = [
     "DiagramError",
     "DiagramSpec",
     "InfluenceDiagram",
+    "InformationValue",
     "OutcomeRowSpec",
     "ValueNodeSpec",
     "ValueRowSpec",
@@ -716,12 +720,122 @@ class InfluenceDiagram:
             {"name": self.name, "objective": self.objective, "tree": root}
         )
 
+    # -- solving and analysis -----------------------------------------------
+
+    def solve(
+        self, parameters: Mapping[str, float] | None = None, **options: Any
+    ) -> tuple[Solution, DecisionTree]:
+        """Convert the diagram to a tree with :meth:`to_tree` and solve it.
+
+        Returns the tree's :class:`kerteriz.Solution` and the tree itself. ``options`` are
+        passed to :meth:`kerteriz.DecisionTree.solve`, for example ``utility="exponential"``
+        and ``risk_tolerance``.
+        """
+        tree = self.to_tree(parameters)
+        return tree.solve(**options), tree
+
+    def value_of_information(
+        self,
+        chance: str,
+        decision: str | None = None,
+        parameters: Mapping[str, float] | None = None,
+    ) -> InformationValue:
+        """Gain in value when ``chance`` is known before ``decision`` (default: the first
+        decision) is made.
+
+        The chance node is added to the decision's ``informed_by`` and the changed diagram is
+        solved. The gain is 0 when the decision already knows the node. Raises
+        :class:`DiagramError` when the change would make the diagram invalid, for example when
+        the chance node depends on that decision or a later one.
+        """
+        if chance not in self.nodes("chance"):
+            raise DiagramError(f"{chance!r} is not a chance node")
+        decisions = self.nodes("decision")
+        if decision is None:
+            decision = decisions[0]
+        elif decision not in decisions:
+            raise DiagramError(f"{decision!r} is not a decision node")
+        without = self.solve(parameters)[0].value
+        if chance in self.knowledge(decision):
+            with_info = without
+        else:
+            d = self.to_dict()
+            node = d["nodes"][decision]
+            node["informed_by"] = [*node.get("informed_by", []), chance]
+            try:
+                informed = InfluenceDiagram.from_dict(d)
+            except DiagramError as exc:
+                raise DiagramError(f"{chance!r} cannot inform {decision!r}: {exc}") from None
+            with_info = informed.solve(parameters)[0].value
+        sign = 1.0 if self.objective == "maximize" else -1.0
+        return InformationValue(
+            chance=chance,
+            decision=decision,
+            value_with=with_info,
+            value_without=without,
+            difference=sign * (with_info - without),
+        )
+
+    # -- output -------------------------------------------------------------
+
+    def to_dot(self) -> str:
+        """Graphviz DOT text of the diagram: rectangles for decisions, ovals for chance nodes
+        and diamonds for value nodes; solid arcs for dependence (``given``) and dashed arcs
+        for information (``informed_by``, and each decision to the next one)."""
+        shapes = {"decision": "box", "chance": "ellipse", "value": "diamond"}
+        lines = [f"digraph {_dot_quote(self.name)} {{", "  rankdir=LR;"]
+        for name, node in self.spec.nodes.items():
+            lines.append(f"  {_dot_quote(name)} [shape={shapes[node.type]}];")
+        for name in self.spec.nodes:
+            for parent in self._parents(name):
+                lines.append(f"  {_dot_quote(parent)} -> {_dot_quote(name)};")
+        decisions = self.nodes("decision")
+        for i, decision in enumerate(decisions):
+            if i > 0:
+                lines.append(
+                    f"  {_dot_quote(decisions[i - 1])} -> {_dot_quote(decision)} [style=dashed];"
+                )
+            for chance in self.spec.nodes[decision].informed_by:
+                lines.append(f"  {_dot_quote(chance)} -> {_dot_quote(decision)} [style=dashed];")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
     def __repr__(self) -> str:
         counts = {t: len(self.nodes(t)) for t in ("decision", "chance", "value")}
         return (
             f"InfluenceDiagram(name={self.name!r}, objective={self.objective!r}, "
             f"decisions={counts['decision']}, chance={counts['chance']}, "
             f"values={counts['value']})"
+        )
+
+
+@dataclass(frozen=True)
+class InformationValue:
+    """The result of :meth:`InfluenceDiagram.value_of_information`.
+
+    Attributes
+    ----------
+    chance, decision:
+        The chance node and the decision that learns it.
+    value_with:
+        Value of the diagram with the chance node known before the decision.
+    value_without:
+        Value of the diagram as it is.
+    difference:
+        How much better ``value_with`` is, in the direction of the objective; never negative.
+    """
+
+    chance: str
+    decision: str
+    value_with: float
+    value_without: float
+    difference: float
+
+    def __repr__(self) -> str:
+        return (
+            f"InformationValue(chance={self.chance!r}, decision={self.decision!r}, "
+            f"value_with={self.value_with:.6g}, value_without={self.value_without:.6g}, "
+            f"difference={self.difference:.6g})"
         )
 
 
