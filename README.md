@@ -23,6 +23,25 @@ audited, reproduced and built by people and AI agents alike.
 - **Reproducible.** Seed, model file and results are stored together.
 - **Vendor neutral.** No commercial product names or their function names anywhere in the repo.
 
+## Quick example
+
+```python
+import numpy as np
+from kerteriz import Normal, Triangular, sample
+
+inputs = {
+    "materials": Normal(120, 15),
+    "labour": Triangular(60, 80, 130),
+}
+draws = sample(inputs, 10_000, method="lhs", seed=42)
+total = draws["materials"] + draws["labour"]
+
+p10, p50, p90 = np.percentile(total, [10, 50, 90])
+print(f"P10 {p10:.1f}  P50 {p50:.1f}  P90 {p90:.1f}")
+```
+
+See [docs/distributions.md](docs/distributions.md) for all distributions and sampling options.
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.

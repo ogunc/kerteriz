@@ -6,7 +6,7 @@ one slice and marks it done here when it finishes.
 ## Slices
 
 - [x] S0 Repository foundation
-- [ ] S1 Distributions and sampling core (seeded RNG, Monte Carlo, Latin hypercube)
+- [x] S1 Distributions and sampling core (seeded RNG, Monte Carlo, Latin hypercube)
 - [ ] S2 Declarative model schema and data sources (CSV, Parquet)
 - [ ] S3 Simulation runner and result statistics (percentiles, convergence)
 - [ ] S4 Correlated inputs (rank correlation, copulas)
