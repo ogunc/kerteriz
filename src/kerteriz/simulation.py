@@ -137,6 +137,7 @@ def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | Non
         "inputs": list(distributions),
         "outputs": list(outputs),
         "constants": dict(model.constants()),
+        **({"decisions": model.decisions()} if model.decision_names else {}),
         "correlation": correlation.to_dict() if correlation is not None else None,
         "fits": {
             name: {

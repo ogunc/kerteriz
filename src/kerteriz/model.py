@@ -22,18 +22,37 @@ Example file::
 
 :meth:`Model.distributions` gives the uncertain inputs ready for :func:`kerteriz.sample`, and
 :meth:`Model.evaluate` computes every output for given input arrays.
+
+A model may also have decision variables, whose values an optimizer searches, and the
+settings of that search::
+
+    decisions:
+      units_a:  {type: integer, low: 0, high: 200, value: 50}
+      units_b:  {type: continuous, low: 0, high: 150}
+      supplier: {type: choice, options: [1, 2, 3]}
+    optimize:
+      objective: {output: profit, goal: maximize}
+      constraints:
+        - machine_hours <= 400
+
+Decisions are used in formulas like inputs; their current ``value`` acts as a constant when the
+model is evaluated or simulated. See :mod:`kerteriz.optimization`.
 """
 
 from __future__ import annotations
 
+import ast
+import copy
 import inspect
 import json
 import keyword
+import math
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -47,13 +66,20 @@ from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.fitting import FitResult, fit
 
 __all__ = [
+    "ChoiceDecisionSpec",
+    "Constraint",
+    "ContinuousDecisionSpec",
     "CorrelationPairSpec",
     "CorrelationsSpec",
     "DataSourceSpec",
     "DistributionSpec",
+    "IntegerDecisionSpec",
     "Model",
     "ModelError",
     "ModelSpec",
+    "ObjectiveSpec",
+    "OptimizeSpec",
+    "parse_constraint",
 ]
 
 
@@ -129,6 +155,75 @@ class CorrelationsSpec(BaseModel):
     pairs: list[CorrelationPairSpec] = Field(description="Correlated pairs.", min_length=1)
 
 
+class IntegerDecisionSpec(BaseModel):
+    """A whole number decision between ``low`` and ``high`` (both included)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["integer"] = Field(description="Decision type.")
+    low: Constant = Field(description="Smallest allowed value, a whole number.")
+    high: Constant = Field(description="Largest allowed value, a whole number.")
+    value: Constant | None = Field(
+        default=None,
+        description="Current value. Default: the midpoint of the range, rounded.",
+    )
+
+
+class ContinuousDecisionSpec(BaseModel):
+    """A real valued decision between ``low`` and ``high`` (both included)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["continuous"] = Field(description="Decision type.")
+    low: Constant = Field(description="Smallest allowed value.")
+    high: Constant = Field(description="Largest allowed value.")
+    value: Constant | None = Field(
+        default=None, description="Current value. Default: the midpoint of the range."
+    )
+
+
+class ChoiceDecisionSpec(BaseModel):
+    """A decision that takes one of a list of numbers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["choice"] = Field(description="Decision type.")
+    options: list[Constant] = Field(description="The allowed values, numbers.", min_length=1)
+    value: Constant | None = Field(
+        default=None, description="Current value, one of the options. Default: the first."
+    )
+
+
+DecisionSpec = Annotated[
+    IntegerDecisionSpec | ContinuousDecisionSpec | ChoiceDecisionSpec,
+    Field(discriminator="type"),
+]
+
+
+class ObjectiveSpec(BaseModel):
+    """What the optimizer improves: an output and a direction.
+
+    In this version the output is evaluated with every uncertain input at its mean.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    output: str = Field(description="Name of the output to optimize.", min_length=1)
+    goal: Literal["maximize", "minimize"] = Field(description="maximize or minimize.")
+
+
+class OptimizeSpec(BaseModel):
+    """Optimization settings: the objective and the constraints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    objective: ObjectiveSpec = Field(description="The objective.")
+    constraints: list[str] = Field(
+        default_factory=list,
+        description="Constraints, each a comparison with <=, >= or == between two formulas.",
+    )
+
+
 class ModelSpec(BaseModel):
     """The model file format."""
 
@@ -148,9 +243,16 @@ class ModelSpec(BaseModel):
     correlations: CorrelationsSpec | None = Field(
         default=None, description="Rank correlations between distribution inputs."
     )
+    decisions: dict[str, DecisionSpec] = Field(
+        default_factory=dict,
+        description="Decision variables: values an optimizer may choose, used like inputs.",
+    )
     outputs: dict[str, str] = Field(
         default_factory=dict,
-        description="Outputs: name to formula over inputs and other outputs.",
+        description="Outputs: name to formula over inputs, decisions and other outputs.",
+    )
+    optimize: OptimizeSpec | None = Field(
+        default=None, description="Optimization settings: objective and constraints."
     )
 
 
@@ -230,6 +332,122 @@ def _check_name(kind: str, name: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Decisions and constraints
+# ---------------------------------------------------------------------------
+
+_CONSTRAINT_OPS: dict[type[ast.cmpop], str] = {ast.LtE: "<=", ast.GtE: ">=", ast.Eq: "=="}
+
+
+@dataclass(frozen=True)
+class Constraint:
+    """A constraint ``left <op> right`` with ``op`` one of ``<=``, ``>=``, ``==``.
+
+    Build with :func:`parse_constraint`.
+    """
+
+    source: str
+    left: Expression
+    op: str
+    right: Expression
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self.left.names + self.right.names))
+
+    def violation(self, left: Any, right: Any) -> np.ndarray:
+        """How far ``left`` and ``right`` are from meeting the constraint (0 when met)."""
+        diff = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
+        if self.op == "<=":
+            return np.maximum(diff, 0.0)
+        if self.op == ">=":
+            return np.maximum(-diff, 0.0)
+        return np.abs(diff)
+
+    def slack(self, left: Any, right: Any) -> np.ndarray:
+        """Room left before the constraint is violated: ``right - left`` for ``<=``,
+        ``left - right`` for ``>=`` and ``-|left - right|`` for ``==``. Negative when
+        violated."""
+        diff = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
+        if self.op == "<=":
+            return -diff
+        if self.op == ">=":
+            return diff
+        return -np.abs(diff)
+
+    def __str__(self) -> str:
+        return self.source
+
+    def __repr__(self) -> str:
+        return f"Constraint({self.source!r})"
+
+
+def parse_constraint(source: str) -> Constraint:
+    """Parse a constraint such as ``"machine_hours <= 400"``.
+
+    It must be a single comparison with ``<=``, ``>=`` or ``==`` between two formulas in the
+    safe expression language. Raises ``ValueError`` otherwise.
+    """
+    if not isinstance(source, str):
+        raise ValueError(f"constraint must be a string, got {type(source).__name__}")
+    whole = parse(source)  # checks the syntax and the whitelist
+    body = whole.tree.body
+    if not isinstance(body, ast.Compare) or len(body.ops) != 1:
+        raise ValueError(
+            f"constraint {whole.source!r} must be one comparison with <=, >= or == "
+            "between two formulas, such as 'hours <= 400'"
+        )
+    op = _CONSTRAINT_OPS.get(type(body.ops[0]))
+    if op is None:
+        raise ValueError(
+            f"constraint {whole.source!r} must use <=, >= or ==; strict comparisons and != "
+            "are not allowed"
+        )
+
+    def side(node: ast.AST) -> Expression:
+        segment = ast.get_source_segment(whole.source, node) or ast.unparse(node)
+        return parse(segment)
+
+    return Constraint(whole.source, side(body.left), op, side(body.comparators[0]))
+
+
+def _default_value(spec: Any) -> float:
+    if isinstance(spec, ChoiceDecisionSpec):
+        return spec.options[0]
+    mid = (spec.low + spec.high) / 2
+    if isinstance(spec, IntegerDecisionSpec):
+        return int(math.floor(mid + 0.5))
+    return mid
+
+
+def _check_decision(name: str, spec: Any) -> None:
+    where = f"decision {name!r}"
+    if isinstance(spec, ChoiceDecisionSpec):
+        bad = [o for o in spec.options if not math.isfinite(o)]
+        if bad:
+            raise ModelError(f"{where}: options must be finite numbers, got {bad[0]}")
+        for i, option in enumerate(spec.options):
+            if option in spec.options[:i]:
+                raise ModelError(f"{where}: option {option} is listed more than once")
+        if spec.value is not None and spec.value not in spec.options:
+            raise ModelError(f"{where}: value {spec.value} is not one of the options")
+        return
+    for key in ("low", "high"):
+        v = getattr(spec, key)
+        if not math.isfinite(v):
+            raise ModelError(f"{where}: {key} must be finite, got {v}")
+        if isinstance(spec, IntegerDecisionSpec) and not float(v).is_integer():
+            raise ModelError(f"{where}: {key} of an integer decision must be whole, got {v}")
+    if not spec.low < spec.high:
+        raise ModelError(f"{where}: low ({spec.low}) must be less than high ({spec.high})")
+    if spec.value is not None:
+        v = spec.value
+        if not math.isfinite(v) or not spec.low <= v <= spec.high:
+            raise ModelError(f"{where}: value {v} is outside the range {spec.low} to {spec.high}")
+        if isinstance(spec, IntegerDecisionSpec) and not float(v).is_integer():
+            raise ModelError(f"{where}: value of an integer decision must be whole, got {v}")
+
+
+# ---------------------------------------------------------------------------
 # Model
 # ---------------------------------------------------------------------------
 
@@ -275,6 +493,7 @@ class Model:
         self._distributions: dict[str, Distribution] = {}
         self._correlation: Correlation | None = None
         self._fits: dict[str, FitResult] = {}
+        self._constraints: list[Constraint] = []
         self._validate()
 
     # -- construction -------------------------------------------------------
@@ -348,6 +567,58 @@ class Model:
     @property
     def output_names(self) -> tuple[str, ...]:
         return tuple(self.spec.outputs) + tuple(self._callables)
+
+    @property
+    def decision_names(self) -> tuple[str, ...]:
+        return tuple(self.spec.decisions)
+
+    def decisions(self) -> dict[str, float]:
+        """Current value of every decision variable, in file order. A decision without a
+        ``value`` takes the midpoint of its range (rounded for integers) or its first option."""
+        return {
+            name: (spec.value if spec.value is not None else _default_value(spec))
+            for name, spec in self.spec.decisions.items()
+        }
+
+    def constraints(self) -> list[Constraint]:
+        """The parsed constraints of the ``optimize`` section (empty without one)."""
+        return list(self._constraints)
+
+    def with_decisions(self, values: Mapping[str, Any]) -> Model:
+        """A new model with the given decision values set; other decisions keep theirs.
+
+        Values are validated like the file: within the range, whole for integer decisions and
+        one of the options for choice decisions. Python callable outputs are kept.
+        """
+        if not isinstance(values, Mapping):
+            raise ModelError(f"decision values must be a mapping, got {type(values).__name__}")
+        unknown = [n for n in values if n not in self.spec.decisions]
+        if unknown:
+            known = ", ".join(self.spec.decisions) or "(none)"
+            raise ModelError(
+                f"unknown decision(s) {', '.join(map(repr, unknown))}; decisions: {known}"
+            )
+        decisions = dict(self.spec.decisions)
+        for name, raw in values.items():
+            spec = decisions[name]
+            if isinstance(raw, bool) or not isinstance(raw, int | float | np.integer | np.floating):
+                raise ModelError(
+                    f"decision {name!r}: value must be a number, got {_short_repr(raw)}"
+                )
+            value: float = float(raw)
+            if isinstance(spec, IntegerDecisionSpec) and float(value).is_integer():
+                value = int(value)
+            elif isinstance(spec, ChoiceDecisionSpec):
+                value = next((o for o in spec.options if o == value), value)
+            updated = spec.model_copy(update={"value": value})
+            _check_decision(name, updated)
+            decisions[name] = updated
+        new = copy.copy(self)
+        new.spec = self.spec.model_copy(update={"decisions": decisions})
+        new._callables = dict(self._callables)
+        new._expressions = dict(self._expressions)
+        new._constraints = list(self._constraints)
+        return new
 
     def constants(self) -> dict[str, float]:
         """Inputs given as plain numbers."""
@@ -453,13 +724,20 @@ class Model:
         spec = self.spec
         for name in spec.inputs:
             _check_name("input", name)
+        for name in spec.decisions:
+            _check_name("decision", name)
         for name in spec.outputs:
             _check_name("output", name)
-        clash = [n for n in spec.outputs if n in spec.inputs]
-        if clash:
-            raise ModelError(
-                f"name(s) {', '.join(map(repr, clash))} used for both an input and an output"
-            )
+        for a, b, kind in (
+            (spec.inputs, spec.outputs, "an input and an output"),
+            (spec.inputs, spec.decisions, "an input and a decision"),
+            (spec.decisions, spec.outputs, "a decision and an output"),
+        ):
+            clash = [n for n in b if n in a]
+            if clash:
+                raise ModelError(f"name(s) {', '.join(map(repr, clash))} used for both {kind}")
+        for name, decision in spec.decisions.items():
+            _check_decision(name, decision)
 
         for name, value in spec.inputs.items():
             if isinstance(value, DistributionSpec):
@@ -475,7 +753,7 @@ class Model:
             except ValueError as exc:
                 raise ModelError(f"output {name!r}: {exc}") from None
 
-        known = set(spec.inputs) | set(spec.outputs)
+        known = set(spec.inputs) | set(spec.decisions) | set(spec.outputs)
         for name, expr in self._expressions.items():
             unknown = [n for n in expr.names if n not in known]
             if unknown:
@@ -483,6 +761,34 @@ class Model:
                     f"output {name!r} uses undefined name(s) {', '.join(map(repr, unknown))}"
                 )
         self._order = self._dependency_order()
+        self._constraints = self._build_optimize(known)
+
+    def _build_optimize(self, known: set[str]) -> list[Constraint]:
+        opt = self.spec.optimize
+        if opt is None:
+            return []
+        if not self.spec.decisions:
+            raise ModelError("optimize: the model has no decisions to optimize")
+        if opt.objective.output not in self.spec.outputs:
+            outputs = ", ".join(self.spec.outputs) or "(none)"
+            raise ModelError(
+                f"optimize: objective output {opt.objective.output!r} is not an output; "
+                f"outputs: {outputs}"
+            )
+        constraints = []
+        for i, text in enumerate(opt.constraints):
+            try:
+                c = parse_constraint(text)
+            except ValueError as exc:
+                raise ModelError(f"optimize: constraint {i + 1}: {exc}") from None
+            unknown = [n for n in c.names if n not in known]
+            if unknown:
+                raise ModelError(
+                    f"optimize: constraint {c.source!r} uses undefined name(s) "
+                    f"{', '.join(map(repr, unknown))}"
+                )
+            constraints.append(c)
+        return constraints
 
     def _build_correlation(self) -> Correlation | None:
         c = self.spec.correlations
@@ -534,17 +840,17 @@ class Model:
         written to YAML.
         """
         _check_name("output", name)
-        if name in self.spec.inputs or name in self.output_names:
-            raise ModelError(f"name {name!r} is already used by an input or output")
+        if name in self.spec.inputs or name in self.spec.decisions or name in self.output_names:
+            raise ModelError(f"name {name!r} is already used by an input, decision or output")
         co = _CallableOutput(name, function)
-        known = set(self.spec.inputs) | set(self.output_names)
+        known = set(self.spec.inputs) | set(self.spec.decisions) | set(self.output_names)
         unknown = [p for p in co.params if p not in known and p != name]
         if name in co.params:
             raise ModelError(f"circular reference between outputs: {name} -> {name}")
         if unknown:
             raise ModelError(
                 f"output {name!r}: function parameter(s) {', '.join(map(repr, unknown))} "
-                "do not name an input or output"
+                "do not name an input, decision or output"
             )
         self._callables[name] = co
         self._order = self._dependency_order()
@@ -552,12 +858,16 @@ class Model:
 
     # -- evaluation ---------------------------------------------------------
 
-    def evaluate(self, samples: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    def evaluate(
+        self, samples: Mapping[str, Any], decisions: Mapping[str, Any] | None = None
+    ) -> dict[str, np.ndarray]:
         """Evaluate every output for the given input arrays.
 
         ``samples`` maps each distribution input to a 1D array (for example the result of
-        ``sample(model.distributions(), n)``). Constants are added automatically. Returns a
-        dict of output name to 1D array, in declaration order.
+        ``sample(model.distributions(), n)``). Constants and the current decision values are
+        added automatically. ``decisions`` overrides decision values for this call, each a
+        number or a 1D array (one value per row). Returns a dict of output name to 1D array,
+        in declaration order.
         """
         missing = [n for n in self._distributions if n not in samples]
         if missing:
@@ -568,13 +878,25 @@ class Model:
                 f"samples given for unknown or constant name(s) {', '.join(map(repr, extra))}"
             )
         arrays = {n: np.asarray(samples[n]) for n in self._distributions}
+        chosen: dict[str, Any] = self.decisions()
+        if decisions:
+            unknown = [n for n in decisions if n not in chosen]
+            if unknown:
+                raise ModelError(f"unknown decision(s) {', '.join(map(repr, unknown))}")
+            for name, value in decisions.items():
+                v = np.asarray(value, dtype=float)
+                if v.ndim > 1:
+                    raise ModelError(f"decision {name!r}: values must be a number or a 1D array")
+                chosen[name] = v if v.ndim == 1 else float(v)
         lengths = {a.shape for a in arrays.values()}
+        lengths |= {v.shape for v in chosen.values() if isinstance(v, np.ndarray)}
         if any(len(s) != 1 for s in lengths) or len({s[0] for s in lengths}) > 1:
-            raise ModelError("all sample arrays must be 1D and of equal length")
+            raise ModelError("all sample and decision arrays must be 1D and of equal length")
         n = next(iter(lengths))[0] if lengths else 1
 
         env: dict[str, Any] = dict(arrays)
         env.update(self.constants())
+        env.update(chosen)
         inputs = dict(env)
         for name in self._order:
             if name in self._expressions:
@@ -593,8 +915,9 @@ class Model:
         return {name: env[name] for name in self.output_names}
 
     def __repr__(self) -> str:
+        decisions = f", decisions={list(self.decision_names)}" if self.spec.decisions else ""
         return (
-            f"Model(name={self.name!r}, inputs={list(self.input_names)}, "
+            f"Model(name={self.name!r}, inputs={list(self.input_names)}{decisions}, "
             f"outputs={list(self.output_names)})"
         )
 

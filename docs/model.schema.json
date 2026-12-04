@@ -1,5 +1,114 @@
 {
   "$defs": {
+    "ChoiceDecisionSpec": {
+      "additionalProperties": false,
+      "description": "A decision that takes one of a list of numbers.",
+      "properties": {
+        "type": {
+          "const": "choice",
+          "description": "Decision type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "options": {
+          "description": "The allowed values, numbers.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Options",
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current value, one of the options. Default: the first.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "type",
+        "options"
+      ],
+      "title": "ChoiceDecisionSpec",
+      "type": "object"
+    },
+    "ContinuousDecisionSpec": {
+      "additionalProperties": false,
+      "description": "A real valued decision between ``low`` and ``high`` (both included).",
+      "properties": {
+        "type": {
+          "const": "continuous",
+          "description": "Decision type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "low": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "Smallest allowed value.",
+          "title": "Low"
+        },
+        "high": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "Largest allowed value.",
+          "title": "High"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current value. Default: the midpoint of the range.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "type",
+        "low",
+        "high"
+      ],
+      "title": "ContinuousDecisionSpec",
+      "type": "object"
+    },
     "CorrelationPairSpec": {
       "additionalProperties": false,
       "description": "A rank correlation between two inputs.",
@@ -131,6 +240,115 @@
       ],
       "title": "DistributionSpec",
       "type": "object"
+    },
+    "IntegerDecisionSpec": {
+      "additionalProperties": false,
+      "description": "A whole number decision between ``low`` and ``high`` (both included).",
+      "properties": {
+        "type": {
+          "const": "integer",
+          "description": "Decision type.",
+          "title": "Type",
+          "type": "string"
+        },
+        "low": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "Smallest allowed value, a whole number.",
+          "title": "Low"
+        },
+        "high": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "Largest allowed value, a whole number.",
+          "title": "High"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current value. Default: the midpoint of the range, rounded.",
+          "title": "Value"
+        }
+      },
+      "required": [
+        "type",
+        "low",
+        "high"
+      ],
+      "title": "IntegerDecisionSpec",
+      "type": "object"
+    },
+    "ObjectiveSpec": {
+      "additionalProperties": false,
+      "description": "What the optimizer improves: an output and a direction.\n\nIn this version the output is evaluated with every uncertain input at its mean.",
+      "properties": {
+        "output": {
+          "description": "Name of the output to optimize.",
+          "minLength": 1,
+          "title": "Output",
+          "type": "string"
+        },
+        "goal": {
+          "description": "maximize or minimize.",
+          "enum": [
+            "maximize",
+            "minimize"
+          ],
+          "title": "Goal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "output",
+        "goal"
+      ],
+      "title": "ObjectiveSpec",
+      "type": "object"
+    },
+    "OptimizeSpec": {
+      "additionalProperties": false,
+      "description": "Optimization settings: the objective and the constraints.",
+      "properties": {
+        "objective": {
+          "$ref": "#/$defs/ObjectiveSpec",
+          "description": "The objective."
+        },
+        "constraints": {
+          "description": "Constraints, each a comparison with <=, >= or == between two formulas.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "array"
+        }
+      },
+      "required": [
+        "objective"
+      ],
+      "title": "OptimizeSpec",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -187,13 +405,51 @@
       "default": null,
       "description": "Rank correlations between distribution inputs."
     },
+    "decisions": {
+      "additionalProperties": {
+        "discriminator": {
+          "mapping": {
+            "choice": "#/$defs/ChoiceDecisionSpec",
+            "continuous": "#/$defs/ContinuousDecisionSpec",
+            "integer": "#/$defs/IntegerDecisionSpec"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/IntegerDecisionSpec"
+          },
+          {
+            "$ref": "#/$defs/ContinuousDecisionSpec"
+          },
+          {
+            "$ref": "#/$defs/ChoiceDecisionSpec"
+          }
+        ]
+      },
+      "description": "Decision variables: values an optimizer may choose, used like inputs.",
+      "title": "Decisions",
+      "type": "object"
+    },
     "outputs": {
       "additionalProperties": {
         "type": "string"
       },
-      "description": "Outputs: name to formula over inputs and other outputs.",
+      "description": "Outputs: name to formula over inputs, decisions and other outputs.",
       "title": "Outputs",
       "type": "object"
+    },
+    "optimize": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OptimizeSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optimization settings: objective and constraints."
     }
   },
   "required": [

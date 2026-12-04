@@ -244,7 +244,7 @@ def test_callable_output_cannot_be_written_to_yaml(tmp_path):
         ("total", lambda x: x, "already used"),
         ("x", lambda x: x, "already used"),
         ("1bad", lambda x: x, "not a valid identifier"),
-        ("new", lambda nope: nope, "'nope' do not name an input or output"),
+        ("new", lambda nope: nope, "'nope' do not name an input, decision or output"),
         ("new", lambda new: new, "circular reference"),
         ("new", 42, "must be callable"),
         ("new", lambda x, /: x, "positional only"),
@@ -672,7 +672,9 @@ def test_json_schema_shape():
         "data",
         "inputs",
         "correlations",
+        "decisions",
         "outputs",
+        "optimize",
     }
     assert schema["required"] == ["name"]
 
