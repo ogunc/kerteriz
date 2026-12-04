@@ -10,7 +10,7 @@ one slice and marks it done here when it finishes.
 - [x] S2 Declarative model schema and data sources (CSV, Parquet)
 - [x] S3 Simulation runner and result statistics (percentiles, convergence)
 - [x] S4 Correlated inputs (rank correlation, copulas)
-- [ ] S5 Distribution fitting from data
+- [x] S5 Distribution fitting from data
 - [ ] S6 Sensitivity analysis (tornado, variance based)
 - [ ] S7 Decision trees and influence diagrams
 - [ ] S8 Optimization (deterministic)

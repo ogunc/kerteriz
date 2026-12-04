@@ -13,7 +13,7 @@ data:
 inputs:
   labour:   {type: pert, low: 80, mode: 100, high: 150}
   material: {type: normal, mean: 50, std: 5}
-  delay:    {type: empirical, data: history, column: delay_days}
+  delay:    {type: fit, data: history, column: delay_days}   # best fitting family
   rate:     12.5                   # a plain number is a constant
 correlations:                      # Spearman rank correlations; pairs not listed are 0
   method: iman_conover
@@ -48,6 +48,11 @@ Unknown keys are rejected at every level, so a typo fails loudly instead of bein
 - `{type: empirical, data: <source>, column: <column>}` uses the observed values of a data
   column. Each value is equally likely and samples are always observed values. Inline data works
   too: `{type: empirical, values: [1, 2, 2, 5]}`.
+- `{type: fit, data: <source>, column: <column>}` fits candidate distribution families to a data
+  column when the model is loaded and uses the best one. Optional `candidates: [normal, gamma]`
+  limits the families and `criterion: aic | bic | ks` picks the ranking (default `aic`). The
+  model file keeps the fit specification, not the fitted parameters. See
+  [fitting.md](fitting.md).
 
 ## Data sources
 
@@ -116,7 +121,8 @@ Loading a model checks, with a message naming the culprit:
 - names are unique across inputs and outputs (duplicate YAML keys are rejected too)
 - every name used in a formula exists
 - outputs do not refer to each other in a circle
-- empirical inputs refer to a defined data source and an existing numeric column
+- empirical and fit inputs refer to a defined data source and an existing numeric column
+- fit inputs name known candidate families and a known criterion, and at least one family fits
 - every distribution dict is accepted by `kerteriz.from_dict`
 - correlation pairs name distribution inputs, are not repeated and form a valid matrix
 
@@ -138,6 +144,7 @@ results = model.evaluate(draws)  # dict of output name to array
   unchanged, so write the file to the same folder or adjust the paths.
 - `Model.distributions()` returns the uncertain inputs, ready for `sample`.
 - `Model.constants()` returns the constant inputs.
+- `Model.fits()` returns the `kerteriz.FitResult` of every fit input, by name.
 - `Model.correlation()` returns the `kerteriz.Correlation` for `sample(..., correlation=...)`,
   or `None`.
 - `Model.evaluate(samples)` takes one array per distribution input, adds the constants and

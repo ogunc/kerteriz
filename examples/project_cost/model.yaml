@@ -6,7 +6,7 @@ data:
 inputs:
   labour:   {type: pert, low: 80, mode: 100, high: 150}
   material: {type: normal, mean: 50, std: 5}
-  delay:    {type: empirical, data: history, column: delay_days}
+  delay:    {type: fit, data: history, column: delay_days}   # best fitting family
   rate:     12.5                   # a plain number is a constant
 correlations:                      # Spearman rank correlations; pairs not listed are 0
   method: iman_conover
