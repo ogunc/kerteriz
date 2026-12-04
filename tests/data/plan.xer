@@ -1,0 +1,54 @@
+ERMHDR	19.12	2027-01-15	Project	planner	Planner	dbxDatabaseNoName	Project Management	EUR
+%T	CURRTYPE
+%F	curr_id	curr_short_name
+%R	1	EUR
+%T	CALENDAR
+%F	clndr_id	default_flag	clndr_name	proj_id	base_clndr_id	clndr_type	day_hr_cnt	week_hr_cnt	month_hr_cnt	year_hr_cnt	clndr_data
+%R	1	Y	Standard			CA_Base	8	40	172	2000	(0||CalendarData()( (0||DaysOfWeek()( (0||1()()) (0||2()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()()))) (0||VIEW(ShowTotal|Y)()) (0||Exceptions()( (0||0(d|46475)())))))
+%R	2	N	Six day week			CA_Base	8	48	206	2400	(0||CalendarData()( (0||DaysOfWeek()( (0||1()()) (0||2()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()( (0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))))) (0||VIEW(ShowTotal|Y)()) ))
+%T	PROJECT
+%F	proj_id	proj_short_name	clndr_id	plan_start_date	plan_end_date	last_recalc_date	export_flag
+%R	1001	HX-01	1	2027-03-01 08:00	2027-05-10 17:00	2027-03-01 08:00	Y
+%T	PROJWBS
+%F	wbs_id	proj_id	seq_num	proj_node_flag	sum_data_flag	wbs_short_name	wbs_name	parent_wbs_id
+%R	100	1001	0	Y	N	HX-01	House extension	
+%R	101	1001	10	N	N	STR	Structure	100
+%T	TASK
+%F	task_id	proj_id	wbs_id	clndr_id	task_type	duration_type	status_code	task_code	task_name	target_drtn_hr_cnt	remain_drtn_hr_cnt	cstr_type	cstr_date	target_start_date	target_end_date
+%R	2001	1001	100	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1000	Design	80	80				
+%R	2002	1001	100	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1010	Permits	120	120				
+%R	2003	1001	100	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1020	Order materials	64	64				
+%R	2004	1001	101	1	TT_WBS	DT_FixedDrtn	TK_NotStart	A-1025	Structure	184	184				
+%R	2005	1001	101	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1030	Foundation	48	48				
+%R	2006	1001	101	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1040	Concrete curing	40	40				
+%R	2007	1001	101	1	TT_Rsrc	DT_FixedDUR2	TK_NotStart	A-1050	Framing	80	80	CS_MSOA	2027-05-03 08:00		
+%R	2008	1001	101	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1060	Roofing	32	32				
+%R	2009	1001	100	2	TT_Task	DT_FixedDrtn	TK_NotStart	A-1070	Electrical	40	40				
+%R	2010	1001	100	1	TT_FinMile	DT_FixedDrtn	TK_NotStart	A-1080	Inspection	0	0				
+%R	2011	1001	100	1	TT_Task	DT_FixedDrtn	TK_NotStart	A-1090	Site security	24	24				
+%R	2012	1001	100	1	TT_LOE	DT_FixedDrtn	TK_NotStart	A-1100	Site supervision	400	400				
+%T	TASKPRED
+%F	task_pred_id	task_id	pred_task_id	proj_id	pred_proj_id	pred_type	lag_hr_cnt
+%R	3001	2002	2001	1001	1001	PR_FS	0
+%R	3002	2003	2001	1001	1001	PR_SS	24
+%R	3003	2005	2002	1001	1001	PR_FS	16
+%R	3004	2005	2003	1001	1001	PR_FS	-16
+%R	3005	2006	2005	1001	1001	PR_FS	0
+%R	3006	2007	2006	1001	1001	PR_FS	0
+%R	3007	2008	2007	1001	1001	PR_SS	0
+%R	3008	2009	2007	1001	1001	PR_FF	16
+%R	3009	2010	2008	1001	1001	PR_FS	0
+%R	3010	2010	2009	1001	1001	PR_FS	0
+%R	3011	2011	2010	1001	1001	PR_SF	0
+%R	3012	2011	2004	1001	1001	PR_FS	0
+%R	3013	2012	2001	1001	1001	PR_SS	0
+%T	RSRC
+%F	rsrc_id	rsrc_short_name	rsrc_name	clndr_id	rsrc_type
+%R	401	CARP	Carpentry crew	1	RT_Labor
+%T	TASKRSRC
+%F	taskrsrc_id	task_id	proj_id	rsrc_id	target_qty	target_cost
+%R	501	2007	1001	401	80	3600
+%T	PROJCOST
+%F	cost_item_id	proj_id	task_id	cost_name	target_cost
+%R	601	1001	2001	Architect fee	5000
+%E
