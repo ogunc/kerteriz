@@ -11,6 +11,7 @@ one slice and marks it done here when it finishes.
 - [x] S3 Simulation runner and result statistics (percentiles, convergence)
 - [x] S4 Correlated inputs (rank correlation, copulas)
 - [x] S5 Distribution fitting from data
+- [ ] S5b Fitting follow-ups (negative binomial, metalog)
 - [ ] S6 Sensitivity analysis (tornado, variance based)
 - [ ] S7 Decision trees and influence diagrams
 - [ ] S8 Optimization (deterministic)
