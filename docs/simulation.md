@@ -159,6 +159,8 @@ but `rerun()` raises `ValueError`. The in-memory result before saving can still 
   `confidence_interval(name, level=0.95)`, `histogram(name, bins=50)`, `cdf(name)`,
   `convergence(name, statistic="mean", steps=20)`,
   `is_converged(name, statistic="mean", tolerance=0.01)`
+- `Result.sensitivity(output)`, `Result.tornado(output, statistic="mean", low=10, high=90)`:
+  which inputs drive an output, see [sensitivity.md](sensitivity.md)
 - `Result.save(folder)`, `Result.load(folder)`, `Result.rerun()`
 
 The same statistics work on plain arrays through `kerteriz.statistics`.

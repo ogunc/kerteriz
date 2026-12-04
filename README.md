@@ -31,14 +31,17 @@ from kerteriz import Model, simulate
 result = simulate(Model.from_yaml("examples/project_cost/model.yaml"), n=10_000, seed=42)
 print(result.summary())
 print(f"P(total > 200) = {result.probability('total > 200'):.3f}")
+drivers = result.sensitivity("total")  # which inputs drive the total
+print(drivers[["input", "spearman", "contribution"]])
 ```
 
 The model is a plain YAML file ([examples/project_cost/model.yaml](examples/project_cost/model.yaml))
 with inputs, a CSV data source and output formulas. See [docs/model.md](docs/model.md) for the
 model format, [docs/distributions.md](docs/distributions.md) for all distributions and
 sampling options, [docs/fitting.md](docs/fitting.md) for fitting distributions to data,
-[docs/correlation.md](docs/correlation.md) for correlated inputs, and
-[docs/simulation.md](docs/simulation.md) for results, convergence and saving runs.
+[docs/correlation.md](docs/correlation.md) for correlated inputs,
+[docs/simulation.md](docs/simulation.md) for results, convergence and saving runs, and
+[docs/sensitivity.md](docs/sensitivity.md) for finding the inputs that drive an output.
 
 **Status: early development**
 

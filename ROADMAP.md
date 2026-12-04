@@ -12,7 +12,7 @@ one slice and marks it done here when it finishes.
 - [x] S4 Correlated inputs (rank correlation, copulas)
 - [x] S5 Distribution fitting from data
 - [x] S5b Fitting follow-ups (negative binomial, metalog)
-- [ ] S6 Sensitivity analysis (tornado, variance based)
+- [x] S6 Sensitivity analysis (tornado, variance based)
 - [ ] S7 Decision trees and influence diagrams
 - [ ] S8 Optimization (deterministic)
 - [ ] S9 Optimization under uncertainty
