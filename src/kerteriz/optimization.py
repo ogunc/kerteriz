@@ -369,7 +369,13 @@ class _Search:
         energy = self.p.sign * objective
         return np.where(np.isfinite(energy), energy, np.inf)
 
-    def record(self, stage: str) -> None:
+    def record(self, stage: str, final: bool = False) -> None:
+        """Add a history row. A ``final`` row is skipped when the last row already shows the
+        same stage and number of evaluations."""
+        if final and self.history:
+            last = self.history[-1]
+            if last["stage"] == stage and last["evaluations"] == self.evaluations:
+                return
         self.iteration += 1
         feasible = not self.best_key[0]
         objective = self.p.sign * self.best_key[2] if feasible else math.nan
@@ -445,7 +451,7 @@ class _Search:
             callback=callback,
             rng=np.random.default_rng(self.seed),
         )
-        self.record("evolution")  # the final state, also when no generation ran
+        self.record("evolution", final=True)  # the final state, also when no generation ran
         message = f"differential evolution: {result.message}"
         if continuous and self.best_x is not None and self.evaluations < self.budget:
             message += "; " + self.local(self.best_x, stage="refine", only_continuous=True)
@@ -504,7 +510,7 @@ class _Search:
             )
         finally:
             self.limit = None
-        self.record(stage)
+        self.record(stage, final=True)
         return message
 
     # -- result --------------------------------------------------------------------
