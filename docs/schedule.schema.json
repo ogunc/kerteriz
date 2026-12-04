@@ -1,0 +1,498 @@
+{
+  "$defs": {
+    "CalendarSpec": {
+      "additionalProperties": false,
+      "description": "Working days and holidays.",
+      "properties": {
+        "working_days": {
+          "description": "Working days of the week: mon, tue, wed, thu, fri, sat, sun.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Working Days",
+          "type": "array"
+        },
+        "holidays": {
+          "description": "Non working dates.",
+          "items": {
+            "format": "date",
+            "type": "string"
+          },
+          "title": "Holidays",
+          "type": "array"
+        }
+      },
+      "title": "CalendarSpec",
+      "type": "object"
+    },
+    "CorrelationPairSpec": {
+      "additionalProperties": false,
+      "description": "A rank correlation between two inputs.",
+      "properties": {
+        "between": {
+          "description": "The two distribution inputs.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "title": "Between",
+          "type": "array"
+        },
+        "value": {
+          "description": "Spearman rank correlation.",
+          "maximum": 1,
+          "minimum": -1,
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "between",
+        "value"
+      ],
+      "title": "CorrelationPairSpec",
+      "type": "object"
+    },
+    "CorrelationsSpec": {
+      "additionalProperties": false,
+      "description": "Rank correlations between distribution inputs. Pairs not listed are 0.",
+      "properties": {
+        "method": {
+          "default": "iman_conover",
+          "description": "Dependence method.",
+          "enum": [
+            "iman_conover",
+            "gaussian_copula",
+            "t_copula"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "df": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Degrees of freedom, t_copula only.",
+          "title": "Df"
+        },
+        "adjust": {
+          "default": false,
+          "description": "Replace an invalid matrix by the nearest valid one instead of failing.",
+          "title": "Adjust",
+          "type": "boolean"
+        },
+        "pairs": {
+          "description": "Correlated pairs.",
+          "items": {
+            "$ref": "#/$defs/CorrelationPairSpec"
+          },
+          "minItems": 1,
+          "title": "Pairs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pairs"
+      ],
+      "title": "CorrelationsSpec",
+      "type": "object"
+    },
+    "CostSpec": {
+      "additionalProperties": false,
+      "description": "Task cost: ``fixed + per_day * duration``.",
+      "properties": {
+        "fixed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DistributionSpec"
+            }
+          ],
+          "default": 0,
+          "description": "A number, a distribution or an expression over the parameters.",
+          "title": "Fixed"
+        },
+        "per_day": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DistributionSpec"
+            }
+          ],
+          "default": 0,
+          "description": "Cost per working day of the simulated duration: a number, a distribution or an expression over the parameters.",
+          "title": "Per Day"
+        }
+      },
+      "title": "CostSpec",
+      "type": "object"
+    },
+    "DistributionSpec": {
+      "additionalProperties": true,
+      "description": "A distribution: ``type`` plus that distribution's parameters, as for a model input.",
+      "properties": {
+        "type": {
+          "description": "Distribution type.",
+          "enum": [
+            "normal",
+            "lognormal",
+            "uniform",
+            "triangular",
+            "pert",
+            "beta",
+            "gamma",
+            "exponential",
+            "weibull",
+            "metalog",
+            "discrete",
+            "empirical",
+            "bernoulli",
+            "binomial",
+            "poisson",
+            "negative_binomial"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "DistributionSpec",
+      "type": "object"
+    },
+    "LinkSpec": {
+      "additionalProperties": false,
+      "description": "A link from a predecessor: its type and lag.",
+      "properties": {
+        "task": {
+          "description": "The predecessor.",
+          "minLength": 1,
+          "title": "Task",
+          "type": "string"
+        },
+        "type": {
+          "default": "FS",
+          "description": "FS (finish to start), SS (start to start), FF (finish to finish) or SF (start to finish).",
+          "enum": [
+            "FS",
+            "SS",
+            "FF",
+            "SF"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "lag": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "default": 0,
+          "description": "Lag in working days; may be negative.",
+          "title": "Lag"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "LinkSpec",
+      "type": "object"
+    },
+    "RiskSpec": {
+      "additionalProperties": false,
+      "description": "A risk event: with its probability it delays the affected tasks and adds a cost.",
+      "properties": {
+        "name": {
+          "description": "Risk name, unique.",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free text description.",
+          "title": "Description"
+        },
+        "probability": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "Probability that the risk occurs, from 0 to 1.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Probability"
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/DistributionSpec"
+            }
+          ],
+          "default": 0,
+          "description": "Working days added to every affected task when the risk occurs: a number or a distribution.",
+          "title": "Delay"
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/DistributionSpec"
+            }
+          ],
+          "default": 0,
+          "description": "Cost added to the project when the risk occurs: a number or a distribution.",
+          "title": "Cost"
+        },
+        "affects": {
+          "description": "Tasks the delay applies to.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Affects",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "probability"
+      ],
+      "title": "RiskSpec",
+      "type": "object"
+    },
+    "TaskSpec": {
+      "additionalProperties": false,
+      "description": "A task.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free text description.",
+          "title": "Description"
+        },
+        "duration": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DistributionSpec"
+            }
+          ],
+          "description": "Duration in working days: a number (0 for a milestone), a distribution or an expression over the parameters.",
+          "title": "Duration"
+        },
+        "planned": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Baseline duration in working days. Default: the mean of the duration.",
+          "title": "Planned"
+        },
+        "after": {
+          "description": "Predecessors: a task name (finish to start, no lag) or a link dict.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/LinkSpec"
+              }
+            ]
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CostSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Task cost."
+        }
+      },
+      "required": [
+        "duration"
+      ],
+      "title": "TaskSpec",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The schedule file format.",
+  "properties": {
+    "name": {
+      "description": "Schedule name.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "description": "Free text description.",
+      "title": "Description",
+      "type": "string"
+    },
+    "start": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Project start date, the first working day on or after it.",
+      "title": "Start"
+    },
+    "calendar": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CalendarSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Working days and holidays. Default: Monday to Friday."
+    },
+    "parameters": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "$ref": "#/$defs/DistributionSpec"
+          }
+        ]
+      },
+      "description": "Named numbers or distributions used in duration and cost expressions.",
+      "title": "Parameters",
+      "type": "object"
+    },
+    "tasks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TaskSpec"
+      },
+      "description": "Tasks by name.",
+      "minProperties": 1,
+      "title": "Tasks",
+      "type": "object"
+    },
+    "risks": {
+      "description": "Risk events.",
+      "items": {
+        "$ref": "#/$defs/RiskSpec"
+      },
+      "title": "Risks",
+      "type": "array"
+    },
+    "correlations": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CorrelationsSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Rank correlations between task durations."
+    }
+  },
+  "required": [
+    "name",
+    "tasks"
+  ],
+  "title": "kerteriz schedule",
+  "type": "object"
+}

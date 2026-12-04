@@ -1,0 +1,673 @@
+"""Project schedules: tasks with uncertain durations, links between them, risk events and costs.
+
+Example file::
+
+    name: small_build
+    start: 2027-01-04                 # optional
+    calendar:                          # optional, default Monday to Friday, no holidays
+      working_days: [mon, tue, wed, thu, fri]
+      holidays: [2027-01-01]
+    parameters:
+      day_rate: 1200
+    tasks:
+      design:
+        duration: {type: pert, low: 8, mode: 10, high: 15}
+        planned: 10
+        cost: {fixed: 5000, per_day: day_rate}
+      permits:
+        duration: 20
+        after: [design]
+      foundation:
+        duration: {type: triangular, low: 12, mode: 15, high: 25}
+        after: [{task: permits, type: FS, lag: 2}]
+      handover:
+        duration: 0                    # milestone
+        after: [foundation]
+    risks:
+      - name: heavy_rain
+        probability: 0.3
+        delay: {type: uniform, low: 2, high: 6}
+        cost: 4000
+        affects: [foundation]
+    correlations:
+      pairs:
+        - {between: [design, foundation], value: 0.4}
+
+Durations and lags are in working days. A duration is a number, a distribution dict or an
+expression over the parameters; ``planned`` is the baseline duration (default: the mean). An
+``after`` entry is a task name (finish to start, no lag) or a dict with ``task``, ``type``
+(``FS``, ``SS``, ``FF`` or ``SF``) and ``lag``. A risk occurs with its probability; its delay is
+then added to every task in ``affects`` and its cost to the project cost. A task costs
+``fixed + per_day * duration``.
+
+:meth:`Schedule.critical_path` computes the baseline critical path, :meth:`Schedule.simulate`
+the distribution of the finish and the cost, and :meth:`Schedule.date_at` maps working day
+offsets to calendar dates.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import keyword
+import math
+from collections.abc import Mapping
+from os import PathLike
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import numpy as np
+import yaml
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    ValidationError,
+)
+
+from kerteriz.correlation import Correlation
+from kerteriz.distributions import Distribution, distribution_types, from_dict
+from kerteriz.expressions import FUNCTIONS, Expression, parse
+from kerteriz.model import CorrelationsSpec, ModelError, _UniqueKeyLoader
+
+__all__ = [
+    "LINK_TYPES",
+    "CalendarSpec",
+    "CostSpec",
+    "LinkSpec",
+    "RiskSpec",
+    "Schedule",
+    "ScheduleError",
+    "ScheduleSpec",
+    "TaskSpec",
+]
+
+LINK_TYPES = ("FS", "SS", "FF", "SF")
+DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+RESERVED = ("duration", "cost")  # the project columns of a simulation
+
+
+class ScheduleError(ValueError):
+    """A schedule file or definition is invalid."""
+
+
+# ---------------------------------------------------------------------------
+# File format (pydantic)
+# ---------------------------------------------------------------------------
+
+Number = StrictInt | StrictFloat
+DistributionType = Literal[distribution_types()]  # type: ignore[valid-type]
+
+
+def _to_date(value: Any) -> Any:
+    """Accept a date or an ISO ``YYYY-MM-DD`` string; reject datetimes and numbers."""
+    if isinstance(value, dt.datetime):
+        raise ValueError(f"expected a date such as 2027-01-04, got the date and time {value}")
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return dt.date.fromisoformat(value)
+        except ValueError:
+            raise ValueError(f"invalid date {value!r}; write it as YYYY-MM-DD") from None
+    raise ValueError(f"expected a date such as 2027-01-04, got {value!r}")
+
+
+Date = Annotated[dt.date, BeforeValidator(_to_date)]
+
+
+class DistributionSpec(BaseModel):
+    """A distribution: ``type`` plus that distribution's parameters, as for a model input."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: DistributionType = Field(description="Distribution type.")  # type: ignore[valid-type]
+
+
+Quantity = Number | str | DistributionSpec
+Uncertain = Number | DistributionSpec
+
+
+class LinkSpec(BaseModel):
+    """A link from a predecessor: its type and lag."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(description="The predecessor.", min_length=1)
+    type: Literal["FS", "SS", "FF", "SF"] = Field(
+        default="FS",
+        description="FS (finish to start), SS (start to start), FF (finish to finish) or SF "
+        "(start to finish).",
+    )
+    lag: Number = Field(default=0, description="Lag in working days; may be negative.")
+
+
+class CostSpec(BaseModel):
+    """Task cost: ``fixed + per_day * duration``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fixed: Quantity = Field(
+        default=0, description="A number, a distribution or an expression over the parameters."
+    )
+    per_day: Quantity = Field(
+        default=0,
+        description="Cost per working day of the simulated duration: a number, a distribution "
+        "or an expression over the parameters.",
+    )
+
+
+class TaskSpec(BaseModel):
+    """A task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = Field(default=None, description="Free text description.")
+    duration: Quantity = Field(
+        description="Duration in working days: a number (0 for a milestone), a distribution "
+        "or an expression over the parameters."
+    )
+    planned: Number | None = Field(
+        default=None,
+        description="Baseline duration in working days. Default: the mean of the duration.",
+    )
+    after: list[str | LinkSpec] = Field(
+        default_factory=list,
+        description="Predecessors: a task name (finish to start, no lag) or a link dict.",
+    )
+    cost: CostSpec | None = Field(default=None, description="Task cost.")
+
+
+class RiskSpec(BaseModel):
+    """A risk event: with its probability it delays the affected tasks and adds a cost."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Risk name, unique.", min_length=1)
+    description: str | None = Field(default=None, description="Free text description.")
+    probability: Number = Field(
+        description="Probability that the risk occurs, from 0 to 1.",
+        json_schema_extra={"minimum": 0, "maximum": 1},
+    )
+    delay: Uncertain = Field(
+        default=0,
+        description="Working days added to every affected task when the risk occurs: a "
+        "number or a distribution.",
+    )
+    cost: Uncertain = Field(
+        default=0,
+        description="Cost added to the project when the risk occurs: a number or a distribution.",
+    )
+    affects: list[str] = Field(default_factory=list, description="Tasks the delay applies to.")
+
+
+class CalendarSpec(BaseModel):
+    """Working days and holidays."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    working_days: list[str] = Field(
+        default_factory=lambda: list(DAY_NAMES[:5]),
+        description="Working days of the week: mon, tue, wed, thu, fri, sat, sun.",
+        min_length=1,
+    )
+    holidays: list[Date] = Field(default_factory=list, description="Non working dates.")
+
+
+class ScheduleSpec(BaseModel):
+    """The schedule file format."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        title="kerteriz schedule",
+        json_schema_extra={"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    )
+
+    name: str = Field(description="Schedule name.", min_length=1)
+    description: str = Field(default="", description="Free text description.")
+    start: Date | None = Field(
+        default=None, description="Project start date, the first working day on or after it."
+    )
+    calendar: CalendarSpec | None = Field(
+        default=None, description="Working days and holidays. Default: Monday to Friday."
+    )
+    parameters: dict[str, Number | DistributionSpec] = Field(
+        default_factory=dict,
+        description="Named numbers or distributions used in duration and cost expressions.",
+    )
+    tasks: dict[str, TaskSpec] = Field(description="Tasks by name.", min_length=1)
+    risks: list[RiskSpec] = Field(default_factory=list, description="Risk events.")
+    correlations: CorrelationsSpec | None = Field(
+        default=None, description="Rank correlations between task durations."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    lines = []
+    for err in exc.errors():
+        loc = ".".join(
+            str(p)
+            for p in err["loc"]
+            if not str(p).startswith(("constrained-", "function-"))
+            and str(p) not in ("str", "LinkSpec", "int", "float", "DistributionSpec")
+        )
+        lines.append(f"  {loc or '(root)'}: {err['msg']}")
+    return "invalid schedule:\n" + "\n".join(dict.fromkeys(lines))
+
+
+def _check_links(tasks: Any) -> None:
+    """Clear messages for ``after`` entries before pydantic, which would report one line per
+    branch of the union."""
+    if not isinstance(tasks, Mapping):
+        return
+    for name, task in tasks.items():
+        if not isinstance(task, Mapping) or not isinstance(task.get("after"), list):
+            continue
+        for entry in task["after"]:
+            if isinstance(entry, str):
+                continue
+            if not isinstance(entry, Mapping):
+                raise ScheduleError(
+                    f"task {name!r}: 'after' entry {entry!r} must be a task name or a dict "
+                    "with task, type and lag"
+                )
+            extra = [k for k in entry if k not in ("task", "type", "lag")]
+            if extra:
+                raise ScheduleError(
+                    f"task {name!r}: unknown key(s) {', '.join(map(repr, extra))} in a link; "
+                    "allowed: task, type, lag"
+                )
+            if not isinstance(entry.get("task"), str):
+                raise ScheduleError(f"task {name!r}: a link needs 'task', the predecessor name")
+            kind = entry.get("type", "FS")
+            if kind not in LINK_TYPES:
+                raise ScheduleError(
+                    f"task {name!r}: unknown link type {kind!r} after {entry['task']!r}; "
+                    "use FS, SS, FF or SF"
+                )
+            lag = entry.get("lag", 0)
+            if isinstance(lag, bool) or not isinstance(lag, int | float) or not math.isfinite(lag):
+                raise ScheduleError(
+                    f"task {name!r}: lag after {entry['task']!r} must be a number, got {lag!r}"
+                )
+
+
+def _check_name(kind: str, name: Any) -> None:
+    if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+        raise ScheduleError(f"{kind} name {name!r} is not a valid identifier")
+    if name in FUNCTIONS:
+        raise ScheduleError(f"{kind} name {name!r} is reserved for a function")
+    if name in RESERVED:
+        raise ScheduleError(
+            f"{kind} name {name!r} is reserved for the project {name} in simulation results"
+        )
+
+
+class _Link:
+    """A validated link ``pred -> task``: indexes, type and lag."""
+
+    __slots__ = ("pred", "task", "type", "lag")
+
+    def __init__(self, pred: int, task: int, kind: str, lag: float) -> None:
+        self.pred = pred
+        self.task = task
+        self.type = kind
+        self.lag = lag
+
+
+class _Value:
+    """A number, a distribution or an expression over the parameters, with its base value."""
+
+    def __init__(
+        self,
+        constant: float | None = None,
+        distribution: Distribution | None = None,
+        expression: Expression | None = None,
+    ) -> None:
+        self.constant = constant
+        self.distribution = distribution
+        self.expression = expression
+
+    @property
+    def is_constant(self) -> bool:
+        return self.constant is not None
+
+
+# ---------------------------------------------------------------------------
+# Schedule
+# ---------------------------------------------------------------------------
+
+
+class Schedule:
+    """A validated project schedule. Build with :meth:`from_yaml` or :meth:`from_dict`."""
+
+    def __init__(self, spec: ScheduleSpec) -> None:
+        self.spec = spec
+        self._validate()
+
+    # -- construction and serialization -------------------------------------
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Schedule:
+        if not isinstance(d, Mapping):
+            raise ScheduleError(f"schedule must be a mapping, got {type(d).__name__}")
+        _check_links(d.get("tasks"))
+        try:
+            spec = ScheduleSpec.model_validate(dict(d))
+        except ValidationError as exc:
+            raise ScheduleError(_format_validation_error(exc)) from None
+        return cls(spec)
+
+    @classmethod
+    def from_yaml(cls, path: str | PathLike[str]) -> Schedule:
+        p = Path(path)
+        try:
+            text = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ScheduleError(f"schedule file not found: {p}") from None
+        try:
+            d = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - safe loader subclass
+        except ModelError as exc:
+            raise ScheduleError(f"invalid YAML in {p}: {exc}") from None
+        except yaml.YAMLError as exc:
+            raise ScheduleError(f"invalid YAML in {p}: {exc}") from None
+        except ValueError as exc:  # an impossible date such as 2027-02-30
+            raise ScheduleError(f"invalid date in {p}: {exc}") from None
+        if not isinstance(d, dict):
+            raise ScheduleError(f"schedule file {p} must contain a mapping at the top level")
+        return cls.from_dict(d)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The schedule in file form; dates are ``datetime.date`` objects."""
+        return self.spec.model_dump(mode="python", exclude_unset=True)
+
+    def to_yaml(self, path: str | PathLike[str] | None = None) -> str:
+        """Write the schedule as YAML (to ``path`` if given) and return the text."""
+        text = yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)
+        if path is not None:
+            Path(path).write_text(text, encoding="utf-8")
+        return text
+
+    @staticmethod
+    def json_schema() -> dict[str, Any]:
+        """JSON Schema of the schedule file format."""
+        return ScheduleSpec.model_json_schema()
+
+    # -- accessors ------------------------------------------------------------
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def start(self) -> dt.date | None:
+        return self.spec.start
+
+    @property
+    def task_names(self) -> tuple[str, ...]:
+        return tuple(self.spec.tasks)
+
+    @property
+    def risk_names(self) -> tuple[str, ...]:
+        return tuple(r.name for r in self.spec.risks)
+
+    def correlation(self) -> Correlation | None:
+        """The rank correlation between task durations, or ``None``."""
+        return self._correlation
+
+    def baseline_durations(self) -> dict[str, float]:
+        """Baseline duration of every task: ``planned``, else the duration's mean (an
+        expression is evaluated with every uncertain parameter at its mean)."""
+        return dict(self._baseline)
+
+    # -- validation -------------------------------------------------------------
+
+    def _validate(self) -> None:
+        spec = self.spec
+        seen: dict[str, str] = {}
+        for kind, names in (
+            ("parameter", list(spec.parameters)),
+            ("task", list(spec.tasks)),
+            ("risk", [r.name for r in spec.risks]),
+        ):
+            for name in names:
+                _check_name(kind, name)
+                if name in seen:
+                    raise ScheduleError(
+                        f"name {name!r} is used for both a {seen[name]} and a {kind}"
+                        if seen[name] != kind
+                        else f"{kind} name {name!r} is used more than once"
+                    )
+                seen[name] = kind
+
+        # calendar
+        calendar = spec.calendar or CalendarSpec()
+        for day in calendar.working_days:
+            if day not in DAY_NAMES:
+                raise ScheduleError(
+                    f"calendar: invalid day name {day!r}; use {', '.join(DAY_NAMES)}"
+                )
+        repeated = [
+            d for i, d in enumerate(calendar.working_days) if d in calendar.working_days[:i]
+        ]
+        if repeated:
+            raise ScheduleError(f"calendar: day {repeated[0]!r} is listed more than once")
+        self._weekmask = [d in calendar.working_days for d in DAY_NAMES]
+        self._holidays = sorted(set(calendar.holidays))
+
+        # parameters
+        self._parameters: dict[str, _Value] = {}
+        for name, value in spec.parameters.items():
+            self._parameters[name] = self._value(f"parameter {name!r}", value, expressions=False)
+
+        # tasks
+        index = {name: i for i, name in enumerate(spec.tasks)}
+        self._index = index
+        self._durations: list[_Value] = []
+        self._costs: list[tuple[_Value, _Value] | None] = []
+        self._links: list[_Link] = []
+        for name, task in spec.tasks.items():
+            where = f"task {name!r}"
+            value = self._value(f"{where}: duration", task.duration)
+            if value.is_constant and value.constant < 0:  # type: ignore[operator]
+                raise ScheduleError(f"{where}: duration must not be negative, got {value.constant}")
+            self._durations.append(value)
+            if task.planned is not None and (not math.isfinite(task.planned) or task.planned < 0):
+                raise ScheduleError(
+                    f"{where}: planned must be a non-negative number, got {task.planned}"
+                )
+            if task.cost is None:
+                self._costs.append(None)
+            else:
+                self._costs.append(
+                    (
+                        self._value(f"{where}: cost fixed", task.cost.fixed),
+                        self._value(f"{where}: cost per_day", task.cost.per_day),
+                    )
+                )
+            for entry in task.after:
+                link = entry if isinstance(entry, LinkSpec) else LinkSpec(task=entry)
+                if link.task == name:
+                    raise ScheduleError(f"{where} is linked to itself")
+                if link.task not in index:
+                    raise ScheduleError(
+                        f"{where}: unknown predecessor {link.task!r}; tasks: "
+                        f"{', '.join(spec.tasks)}"
+                    )
+                if not math.isfinite(link.lag):
+                    raise ScheduleError(f"{where}: lag after {link.task!r} must be finite")
+                self._links.append(_Link(index[link.task], index[name], link.type, float(link.lag)))
+        self._order = self._topological_order()
+
+        # risks
+        self._risks: list[tuple[_Value, _Value, list[int]]] = []
+        for risk in spec.risks:
+            where = f"risk {risk.name!r}"
+            p = risk.probability
+            if not math.isfinite(p) or not 0 <= p <= 1:
+                raise ScheduleError(f"{where}: probability must be between 0 and 1, got {p}")
+            affected = []
+            for task_name in risk.affects:
+                if task_name not in index:
+                    raise ScheduleError(
+                        f"{where}: affects unknown task {task_name!r}; tasks: "
+                        f"{', '.join(spec.tasks)}"
+                    )
+                affected.append(index[task_name])
+            delay = self._value(f"{where}: delay", risk.delay, expressions=False)
+            cost = self._value(f"{where}: cost", risk.cost, expressions=False)
+            self._risks.append((delay, cost, affected))
+
+        self._correlation = self._build_correlation()
+        self._baseline = self._compute_baseline()
+
+    def _value(self, where: str, raw: Any, expressions: bool = True) -> _Value:
+        if isinstance(raw, DistributionSpec):
+            try:
+                return _Value(distribution=from_dict(raw.model_dump(mode="json")))
+            except ValueError as exc:
+                raise ScheduleError(f"{where}: {exc}") from None
+        if isinstance(raw, str):
+            if not expressions:  # pragma: no cover - the schema allows no strings here
+                raise ScheduleError(f"{where}: must be a number or a distribution")
+            try:
+                expr = parse(raw)
+            except ValueError as exc:
+                raise ScheduleError(f"{where}: {exc}") from None
+            unknown = [n for n in expr.names if n not in self.spec.parameters]
+            if unknown:
+                known = ", ".join(self.spec.parameters) or "(none)"
+                raise ScheduleError(
+                    f"{where} uses undefined name(s) {', '.join(map(repr, unknown))}; "
+                    f"parameters: {known}"
+                )
+            return _Value(expression=expr)
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ScheduleError(f"{where}: must be finite, got {raw}")
+        return _Value(constant=value)
+
+    def _topological_order(self) -> list[int]:
+        """Task indexes with every predecessor before its successors; ties keep file order.
+        Raises for a cycle, listing its tasks."""
+        k = len(self.spec.tasks)
+        successors: list[list[int]] = [[] for _ in range(k)]
+        indegree = [0] * k
+        for link in self._links:
+            successors[link.pred].append(link.task)
+            indegree[link.task] += 1
+        ready = [i for i in range(k) if indegree[i] == 0]
+        order: list[int] = []
+        while ready:
+            ready.sort()
+            i = ready.pop(0)
+            order.append(i)
+            for j in successors[i]:
+                indegree[j] -= 1
+                if indegree[j] == 0:
+                    ready.append(j)
+        if len(order) < k:
+            names = list(self.spec.tasks)
+            cycle = _find_cycle(successors, {i for i in range(k) if indegree[i] > 0})
+            raise ScheduleError(
+                "circular links between tasks: " + " -> ".join(names[i] for i in cycle)
+            )
+        return order
+
+    def _build_correlation(self) -> Correlation | None:
+        c = self.spec.correlations
+        if c is None:
+            return None
+        for pair in c.pairs:
+            a, b = pair.between
+            for name in (a, b):
+                if name not in self._index:
+                    raise ScheduleError(f"correlations: pair {a}-{b}: {name!r} is not a task")
+                if self._durations[self._index[name]].distribution is None:
+                    raise ScheduleError(
+                        f"correlations: pair {a}-{b}: task {name!r} has no duration "
+                        "distribution to correlate (its duration is fixed or an expression)"
+                    )
+        used = {name for pair in c.pairs for name in pair.between}
+        names = [n for n in self.spec.tasks if n in used]
+        pairs = [(p.between[0], p.between[1], p.value) for p in c.pairs]
+        try:
+            return Correlation.from_pairs(names, pairs, c.method, c.df, c.adjust)
+        except ValueError as exc:
+            raise ScheduleError(f"correlations: {exc}") from None
+
+    def _base_parameters(self) -> dict[str, float]:
+        out = {}
+        for name, value in self._parameters.items():
+            if value.distribution is not None:
+                mean = float(value.distribution.mean())
+                if not math.isfinite(mean):
+                    raise ScheduleError(f"parameter {name!r} has no finite mean ({mean})")
+                out[name] = mean
+            else:
+                out[name] = float(value.constant)  # type: ignore[arg-type]
+        return out
+
+    def _base_value(self, where: str, value: _Value, params: Mapping[str, float]) -> float:
+        if value.constant is not None:
+            return value.constant
+        if value.distribution is not None:
+            result = float(value.distribution.mean())
+        else:
+            assert value.expression is not None
+            result = float(np.asarray(value.expression.evaluate(params), dtype=float))
+        if not math.isfinite(result):
+            raise ScheduleError(f"{where} has no finite base value ({result})")
+        return result
+
+    def _compute_baseline(self) -> dict[str, float]:
+        params = self._base_parameters()
+        out = {}
+        for (name, task), value in zip(self.spec.tasks.items(), self._durations, strict=True):
+            if task.planned is not None:
+                out[name] = float(task.planned)
+                continue
+            base = self._base_value(f"task {name!r}: duration", value, params)
+            if base < 0:
+                raise ScheduleError(f"task {name!r}: baseline duration is negative ({base})")
+            out[name] = base
+        return out
+
+    def __repr__(self) -> str:
+        return (
+            f"Schedule(name={self.name!r}, tasks={len(self.spec.tasks)}, "
+            f"risks={len(self.spec.risks)})"
+        )
+
+
+def _find_cycle(successors: list[list[int]], remaining: set[int]) -> list[int]:
+    """A cycle among ``remaining`` (nodes left after Kahn's algorithm), closed by repeating
+    its first node."""
+    start = min(remaining)
+    path: list[int] = []
+    position: dict[int, int] = {}
+    node = start
+    while node not in position:
+        position[node] = len(path)
+        path.append(node)
+        # every remaining node has a remaining predecessor, so following successors that
+        # remain does not always work; walk predecessors instead
+        node = next(j for j in remaining if node in successors[j])
+    cycle = path[position[node] :]
+    cycle.reverse()
+    return [*cycle, cycle[0]]
+
+
+def write_json_schema(path: str | PathLike[str]) -> None:
+    """Write the schedule JSON Schema to ``path``."""
+    import json
+
+    text = json.dumps(Schedule.json_schema(), indent=2, ensure_ascii=False) + "\n"
+    Path(path).write_text(text, encoding="utf-8")
