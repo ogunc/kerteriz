@@ -1,0 +1,89 @@
+# A small house build. Two paths run in parallel after the design: permits, site work and the
+# structure on one, the long lead time of the windows on the other; they merge at the windows.
+# Durations and lags are in working days. Rain can delay the outdoor work and the window
+# supplier can deliver late.
+name: small_build
+description: House build from design to handover, with weather and supplier risk
+start: 2027-03-01
+calendar:
+  working_days: [mon, tue, wed, thu, fri]
+  holidays: [2027-03-29]
+parameters:
+  day_rate: 1200
+  steel_price: {type: uniform, low: 900, high: 1300}
+tasks:
+  design:
+    duration: {type: pert, low: 8, mode: 10, high: 15}
+    planned: 10
+    cost: {fixed: 5000, per_day: day_rate}
+  permits:
+    duration: 20
+    after: [design]
+    cost: {fixed: 1500}
+  site_prep:
+    duration: {type: triangular, low: 4, mode: 5, high: 8}
+    after: [permits]
+    cost: {per_day: day_rate}
+  foundation:
+    duration: {type: triangular, low: 12, mode: 15, high: 25}
+    after: [{task: site_prep, type: FS, lag: 2}]
+    cost: {fixed: 8000, per_day: day_rate}
+  framing:
+    duration: {type: pert, low: 15, mode: 18, high: 26}
+    after: [foundation]
+    cost: {fixed: 18 * steel_price, per_day: 1.5 * day_rate}
+  roofing:
+    duration: {type: triangular, low: 5, mode: 6, high: 10}
+    after: [framing]
+    cost: {fixed: 9000, per_day: day_rate}
+  order_windows:
+    description: Lead time from order to delivery
+    duration: {type: normal, mean: 58, std: 8, lower: 40}
+    after: [design]
+    cost: {fixed: 12000}
+  windows:
+    duration: {type: triangular, low: 3, mode: 4, high: 6}
+    after: [order_windows, framing]
+    cost: {per_day: day_rate}
+  plumbing:
+    duration: {type: pert, low: 6, mode: 8, high: 12}
+    after: [{task: framing, type: SS, lag: 10}]
+    cost: {fixed: 6000, per_day: day_rate}
+  electrical:
+    duration: {type: pert, low: 5, mode: 7, high: 11}
+    after:
+      - {task: plumbing, type: SS, lag: 2}
+      - {task: plumbing, type: FF, lag: 1}
+    cost: {fixed: 5000, per_day: day_rate}
+  drywall:
+    duration: {type: pert, low: 8, mode: 10, high: 14}
+    after: [roofing, windows, electrical]
+    cost: {fixed: 4000, per_day: day_rate}
+  finishes:
+    duration: {type: triangular, low: 10, mode: 12, high: 18}
+    after: [drywall]
+    cost: {fixed: 7000, per_day: day_rate}
+  cleanup:
+    description: Site cleanup cannot end before eight days into the finishes
+    duration: 3
+    after: [{task: finishes, type: SF, lag: 8}]
+    cost: {per_day: 0.5 * day_rate}
+  handover:
+    duration: 0
+    after: [finishes, cleanup]
+risks:
+  - name: heavy_rain
+    description: Rain stops outdoor work
+    probability: 0.3
+    delay: {type: uniform, low: 2, high: 6}
+    cost: 4000
+    affects: [foundation, roofing]
+  - name: late_windows
+    description: The window supplier delivers late
+    probability: 0.2
+    delay: {type: triangular, low: 5, mode: 10, high: 20}
+    cost: 1500
+    affects: [order_windows]
+correlations:
+  pairs:
+    - {between: [foundation, framing], value: 0.5}
