@@ -50,6 +50,22 @@ sampling options, [docs/fitting.md](docs/fitting.md) for fitting distributions t
 [docs/simulation.md](docs/simulation.md) for results, convergence and saving runs, and
 [docs/sensitivity.md](docs/sensitivity.md) for finding the inputs that drive an output.
 
+## Decision trees
+
+```python
+from kerteriz import DecisionTree
+
+tree = DecisionTree.from_yaml("examples/drill_or_not/tree.yaml")
+solution = tree.solve()
+print(f"value = {solution.value:.2f}")
+print(tree.render(solution))
+```
+
+The tree is a YAML file of decisions, chance events and values
+([examples/drill_or_not/tree.yaml](examples/drill_or_not/tree.yaml)). `*` marks the chosen
+branches. See [docs/decision-trees.md](docs/decision-trees.md) for the format, risk profiles,
+risk tolerance, sensitivity and the value of information.
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.
