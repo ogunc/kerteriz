@@ -20,10 +20,20 @@ likelihood (`scipy.stats`) and maps the result onto the kerteriz distribution of
 
 - Default candidates are the continuous families `normal`, `lognormal`, `uniform`,
   `triangular`, `beta`, `gamma`, `exponential` and `weibull`. When every value is an integer
-  the default is `poisson` instead (plus `bernoulli` for data that is all 0 or 1). Pass
-  `candidates=[...]` to choose any of these ten families yourself.
+  the default is `poisson` and `negative_binomial` instead (plus `bernoulli` for data that is
+  all 0 or 1). Pass `candidates=[...]` to choose any of these eleven families yourself, or to
+  add `metalog`, which is never fitted by default.
 - `lognormal`, `gamma`, `exponential` and `weibull` are fitted with their location fixed at 0,
   matching the kerteriz parameters. `uniform`, `triangular` and `beta` fit their bounds.
+- `negative_binomial` is fitted by maximum likelihood, starting from the method of moments
+  (`dispersion = mean**2 / (variance - mean)`); its fitted mean is the sample mean. It needs a
+  sample variance larger than the mean, otherwise it is skipped with that reason: such data are
+  not overdispersed, and `poisson` describes them.
+- `metalog` is a 4 term unbounded metalog fitted by linear least squares to the empirical
+  quantiles (the sorted values at the plotting positions `(i - 0.5) / n`), not by maximum
+  likelihood. Its table row has the same columns as the others, with `k = 4`. It follows
+  smooth shapes closely in the body of the data but only approximately in the far tails, and
+  data with gaps or several peaks can give infeasible coefficients; the family is then skipped.
 - The values need at least 5 finite numbers that are not all equal. Anything else, an unknown
   candidate name or an unknown criterion raises `ValueError`.
 
@@ -56,7 +66,8 @@ gamma       <NA>  2             NaN      NaN      NaN    NaN      NaN  needs val
 
 A family the data cannot follow is skipped with its reason instead of failing the whole fit:
 values that are not all positive for `lognormal`, `gamma`, `exponential` and `weibull`,
-non-integers for `poisson`, values other than 0 and 1 for `bernoulli`. A fit that fails, or
+non-integers for `poisson` and `negative_binomial`, a variance not larger than the mean for
+`negative_binomial`, values other than 0 and 1 for `bernoulli`. A fit that fails, or
 that is degenerate (for example a beta whose bound sits on the data where its density is
 infinite), is skipped too. Only when no family at all can be fitted does `fit` raise.
 
@@ -105,26 +116,58 @@ material = fit_percentiles({10: 80, 50: 100, 90: 125}, "lognormal")
 share = fit_percentiles({10: 0.2, 90: 0.6}, "beta", low=0, high=1)
 ```
 
-`fit_percentiles(points, type, low=None, high=None, tolerance=0.01)`:
+`fit_percentiles(points, type, low=None, high=None, tolerance=0.01, *, lower=None, upper=None)`:
 
-- `type` is `normal`, `lognormal`, `triangular`, `pert` (shape 4), `gamma`, `weibull` or `beta`;
-  `beta` needs its fixed `low` and `high`.
+- `type` is `normal`, `lognormal`, `triangular`, `pert` (shape 4), `gamma`, `weibull`, `beta`
+  or `metalog`; `beta` needs its fixed `low` and `high`. `lower` and `upper` are the optional
+  bounds of `metalog` and are not accepted for other types.
 - `points` maps percentiles strictly between 0 and 100 to values that increase with the
   percentile. Give at least as many points as the family has free parameters: 2, or 3 for
-  `triangular` and `pert`.
+  `triangular` and `pert`, and at least 2 for `metalog`.
 - The parameters are found by least squares on the quantiles. With more points than parameters
   the result is a compromise. If any point is missed by more than `tolerance` times the spread
   of the values, `ValueError` lists the wanted and the achieved percentiles, for example:
 
 ```text
 lognormal cannot match the points within tolerance 0.01 of their spread; closest fit:
-p10: wanted 80, got 75.867, p50: wanted 100, got 105.921, p90: wanted 150, got 147.88
+p10: wanted 80, got 75.867, p50: wanted 100, got 105.921, p90: wanted 150, got 147.88. If
+the points are more skewed than lognormal can be, try type 'metalog', which matches up to 5
+percentiles exactly
 ```
 
 Such a message usually means the estimates are more skewed than the family can be (a
 triangular distribution cannot put its 90th percentile more than about 1.6 times as far above
-the median as its 10th percentile is below it). Try a more skewed family, revisit the
-estimates or raise `tolerance`.
+the median as its 10th percentile is below it). Try `metalog` or a more skewed family, revisit
+the estimates or raise `tolerance`.
+
+## Estimates that no classic family matches
+
+The estimate "10 % chance below 80, median 100, 10 % chance above 150" puts the 90th percentile
+2.5 times as far above the median as the 10th percentile is below it. No two parameter family
+above matches all three points. A metalog does:
+
+```python
+from kerteriz import fit_percentiles
+
+labour = fit_percentiles({10: 80, 50: 100, 90: 150}, "metalog")
+# Metalog(coefficients=[100.0, 15.93, 17.07]); mean 108.5, std 30.6
+labour = fit_percentiles({10: 80, 50: 100, 90: 150}, "metalog", lower=0)
+# Metalog(coefficients=[4.605, 0.143, 0.104], lower=0.0); mean 109.6, std 36.0
+```
+
+- The metalog gets one term per point, at most 5, so 2 to 5 points are matched exactly. The
+  coefficients come from linear least squares on the quantile function (on `ln(x - lower)`,
+  `-ln(upper - x)` or `ln((x - lower) / (upper - x))` for the bounded forms). With more than 5
+  points the 5 term fit is a compromise, checked against `tolerance` like the other types.
+- Give `lower` when the quantity cannot go below a value (a cost cannot be negative), and both
+  `lower` and `upper` for a quantity with a hard range such as a share. Every value must lie
+  strictly inside the bounds.
+- Not every set of points has a valid metalog. If the fitted quantile function is not strictly
+  increasing, `ValueError` says so and names a probability where it falls; this happens with
+  very uneven points such as `{10: 80, 50: 100, 60: 140, 90: 150}`. Revisit the estimates or
+  give fewer points.
+- The tails beyond the outermost points follow from the formula, not from the estimate: ask for
+  a 5th and 95th percentile too when the tails matter.
 
 ## The fit input type
 
@@ -153,7 +196,20 @@ inputs:
   (see [simulation.md](simulation.md#data-paths)), so `rerun()` fits the same data again and
   gives identical samples.
 
-In the example model `delay_days` holds whole days, so the fit chooses `poisson`.
+In the example model `delay_days` holds whole days, so the fit compares `poisson` and
+`negative_binomial`. The delays vary much more than a Poisson allows (sample variance 6.95,
+mean 2.47), and `negative_binomial` wins clearly (AIC 128.7 against 147.5):
+
+```text
+                   rank                                          parameters  k     aic     bic
+family
+negative_binomial     1  {'mean': 2.4667, 'dispersion': 1.2296}             2  128.731  131.533
+poisson               2  {'rate': 2.4667}                                   1  147.547  148.948
+```
+
+The fitted delay has a std of 2.72 days instead of the Poisson's 1.57, which widens the total
+cost: with `n=10_000, seed=42` the std of `total` is 37.4 instead of 25.1, and
+`P(total > 200)` is 0.276 instead of 0.273.
 
 ## Correlations from data
 

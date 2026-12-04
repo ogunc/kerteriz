@@ -1,7 +1,8 @@
 # Distributions and sampling
 
 All distributions live in `kerteriz.distributions` and are exported from `kerteriz`. Each one
-wraps a `scipy.stats` distribution and offers the same methods:
+wraps a `scipy.stats` distribution (`Metalog` is computed directly) and offers the same
+methods:
 
 - `ppf(u)`: inverse cdf, vectorized over NumPy arrays
 - `cdf(x)`: cumulative distribution function, vectorized over NumPy arrays
@@ -27,13 +28,60 @@ Invalid parameters raise `ValueError`.
 | `Bernoulli` | `0 <= p <= 1` | `{"type": "bernoulli", "p": 0.3}` |
 | `Binomial` | integer `n >= 0`, `0 <= p <= 1` | `{"type": "binomial", "n": 10, "p": 0.4}` |
 | `Poisson` | `rate > 0` | `{"type": "poisson", "rate": 3.5}` |
+| `NegativeBinomial` | `mean > 0`, `dispersion > 0` | `{"type": "negative_binomial", "mean": 2.5, "dispersion": 1.2}` |
+| `Metalog` | 2 to 5 `coefficients`, optional `lower`, `upper` | `{"type": "metalog", "coefficients": [100, 15.9, 17.1]}` |
 
 `PERT` is a beta distribution scaled to `[low, high]`; with `shape = 4` its mean is
 `(low + 4*mode + high) / 6`.
 
+### Negative binomial
+
+`NegativeBinomial(mean, dispersion)` counts events like `Poisson`, but with more spread:
+`variance = mean + mean**2 / dispersion`. A small `dispersion` means strong overdispersion; as
+`dispersion` grows the distribution approaches a Poisson with the same mean. It wraps
+`scipy.stats.nbinom` with `n = dispersion` and `p = dispersion / (dispersion + mean)`.
+
+Counts such as delay days, defects or claims often vary more than a Poisson allows, because
+the rate itself differs from case to case. A Poisson fitted to such data has the right mean but
+too small a spread, and understates the risk.
+
+### Metalog
+
+`Metalog(coefficients, lower=None, upper=None)` is defined by its quantile function. With
+`y` in (0, 1) and `L = ln(y / (1 - y))`:
+
+```text
+M(y) = a1 + a2*L + a3*(y - 0.5)*L + a4*(y - 0.5) + a5*(y - 0.5)**2
+```
+
+using as many terms as there are coefficients (2 to 5). The bounds choose the form:
+
+| Bounds | `ppf(y)` | Support |
+|---|---|---|
+| none | `M(y)` | all numbers |
+| `lower` | `lower + exp(M(y))` | above `lower` |
+| `upper` | `upper - exp(-M(y))` | below `upper` |
+| both | `(lower + upper*exp(M(y))) / (1 + exp(M(y)))` | between them |
+
+- `ppf` is the closed form above. `cdf` inverts it numerically (vectorized bisection in
+  `L`), and `pdf`/`logpdf` follow from its slope.
+- `mean()` and `std()` are numerical integrals over the probability axis. With `lower` only
+  the upper tail is exponential and can be too heavy for a moment to exist (the mean needs
+  `a2 + a3/2 < 1`, the std `a2 + a3/2 < 0.5`); then the method returns `inf`. The same holds
+  for the lower tail with `upper` only.
+- Coefficients whose quantile function is not strictly increasing are infeasible and raise
+  `ValueError`. The check runs on a fine grid of probabilities, from about `1e-26` to
+  `1 - 1e-26`.
+- `lower` and `upper` are the bounds of the metalog itself. Truncation is not supported for
+  this type.
+
+The metalog follows almost any shape of estimate, which makes it the family of choice for
+expert percentiles that no classic family matches. `fit_percentiles(points, "metalog")`
+builds one, see [fitting.md](fitting.md#estimates-that-no-classic-family-matches).
+
 ### Truncation
 
-Every continuous distribution takes optional keyword bounds `lower` and `upper`. Truncation is
+Every continuous distribution except `Metalog` takes optional keyword bounds `lower` and `upper`. Truncation is
 applied through the cdf range, so `ppf` stays exact and every sample lies inside the bounds. The
 bounds appear in the dict form only when set:
 
