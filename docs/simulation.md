@@ -66,11 +66,11 @@ budget. Skewness and kurtosis are `NaN` for a column with a single value.
 One variable at a time:
 
 ```python
-result.percentile("total", 90)         # P90, q from 0 to 100; a list of q gives an array
-result.value_at("total", 0.9)          # the same value, from a probability (0 to 1)
-result.confidence_interval("total")    # (low, high) of the mean at 95 %, t distribution
-result.histogram("total", bins=50)     # (edges, counts): 51 edges, 50 counts
-result.cdf("total")                    # (values, probabilities): sorted values, i / n
+result.percentile("total", 90)  # P90, q from 0 to 100; a list of q gives an array
+result.value_at("total", 0.9)  # the same value, from a probability (0 to 1)
+result.confidence_interval("total")  # (low, high) of the mean at 95 %, t distribution
+result.histogram("total", bins=50)  # (edges, counts): 51 edges, 50 counts
+result.cdf("total")  # (values, probabilities): sorted values, i / n
 ```
 
 `value_at(name, p)` is the value `x` with `P(X <= x) = p`. Percentiles use NumPy's default
@@ -94,8 +94,8 @@ values (such as `"total"`), an unknown name or any syntax outside the whitelist 
 ## Convergence
 
 ```python
-result.convergence("total")                    # running mean
-result.convergence("total", statistic="p90")   # running P90
+result.convergence("total")  # running mean
+result.convergence("total", statistic="p90")  # running P90
 result.is_converged("total", tolerance=0.01)
 ```
 
@@ -116,8 +116,8 @@ from kerteriz import Result
 
 result.save("runs/project_cost")
 loaded = Result.load("runs/project_cost")
-loaded.summary()          # every statistic works on a loaded result
-again = loaded.rerun()    # same model, n, method and seed: identical samples
+loaded.summary()  # every statistic works on a loaded result
+again = loaded.rerun()  # same model, n, method and seed: identical samples
 ```
 
 `save(folder)` creates the folder if needed and writes:
