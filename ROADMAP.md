@@ -19,7 +19,8 @@ one slice and marks it done here when it finishes.
 - [x] S8 Optimization (deterministic)
 - [x] S9 Optimization under uncertainty
 - [x] S10 Schedule and cost risk
-- [ ] S10b Schedule import (MSPDI XML, XER)
+- [x] S10b Schedule import (MSPDI XML, XER)
+  - [ ] Verify both readers against real exports
 - [ ] S11 Statistics and forecasting
 - [ ] S12 Tabular prediction
 - [ ] S13 CLI

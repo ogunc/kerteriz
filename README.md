@@ -181,6 +181,31 @@ and a task table ranked by how much each task drives the finish. Two parallel pa
 the baseline, built from mean durations, is met in only about a quarter of the runs. See
 [docs/schedule.md](docs/schedule.md).
 
+A plan from a scheduling tool, in the project XML exchange format (MSPDI) or XER, goes to a
+simulation in three lines:
+
+```python
+from kerteriz import read_mspdi
+
+plan = read_mspdi("tests/data/plan.xml")
+sim = plan.schedule.with_uncertainty().simulate(n=10_000, seed=1)
+print(sim.finish_dates())
+```
+
+```text
+p10    2027-05-10
+p50    2027-05-12
+p80    2027-05-13
+p90    2027-05-14
+Name: finish_date, dtype: object
+```
+
+`with_uncertainty` turns every fixed duration into a three point estimate from 0.9 to 1.3 times
+the plan, and `plan.report` lists what the file holds that the schedule does not carry over,
+such as date constraints and resources. The readers were tested on hand written files only;
+check results on real exports against the source tool's own dates. See
+[Importing a plan](docs/schedule.md#importing-a-plan).
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.

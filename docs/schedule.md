@@ -58,6 +58,7 @@ Each task has:
 | `planned` | Baseline duration. Default: the mean of the duration (a formula is evaluated with every uncertain parameter at its mean). |
 | `after` | Predecessors. A name means finish to start with no lag; a dict `{task, type, lag}` gives the link type and a lag in working days, which may be negative. |
 | `cost` | `{fixed, per_day}`, each a number, a distribution or a formula over the parameters; both default to 0. |
+| `label` | Free text, such as the task's name in the plan it was imported from. When any task has a label, the task table and the Gantt table show it in a first column `label`. |
 | `description` | Free text. |
 
 The four link types say which ends of the two tasks are tied, with the lag added:
@@ -367,16 +368,141 @@ consistent schedule; they show how far each task's dates can move. The tables ar
 plotting is left to the caller. Without a start date the date functions raise an error that
 says to add one.
 
+## Importing a plan
+
+A plan made in a scheduling tool can be read from the two common exchange formats, the project
+XML exchange format (MSPDI) and XER, and simulated in three lines:
+
+```python
+from kerteriz import read_mspdi
+
+plan = read_mspdi("tests/data/plan.xml")
+sim = plan.schedule.with_uncertainty().simulate(n=10_000, seed=1)
+print(sim.finish_dates())
+```
+
+```text
+p10    2027-05-10
+p50    2027-05-12
+p80    2027-05-13
+p90    2027-05-14
+Name: finish_date, dtype: object
+```
+
+`read_mspdi(path)` reads the project XML exchange format and `read_xer(path, project=None)` the
+tab separated XER format. A XER file can hold several projects: then `project`, the project's
+short name or id, says which one to read, and without it the reader raises an error that lists
+them. Both readers return an `ImportedSchedule` with the `schedule`, a normal `Schedule`
+that has passed the same checks as a schedule file (a cycle in the plan raises the usual error
+naming its tasks), and a `report` of what was read and what was left out.
+
+The readers were built from the published descriptions of the two formats and tested on hand
+written files ([plan.xml](../tests/data/plan.xml) and [plan.xer](../tests/data/plan.xer)
+describe the same plan). They have not yet been checked against exports from real projects, so
+compare the imported critical path and dates with the dates the source tool computes before
+relying on a result.
+
+### What is carried over
+
+| Item | Project XML exchange format (MSPDI) | XER |
+|---|---|---|
+| Project name | `Title`, else `Name` | Name of the project's top WBS element, else the short name |
+| Start date | `StartDate` | `plan_start_date` |
+| Tasks | Every task row except summary tasks, the project summary row, blank, inactive and external rows | Every activity except WBS summary and level of effort activities |
+| Milestones | Duration 0 | Start and finish milestones, duration 0 |
+| Durations | Work time divided by the file's minutes per day | Original duration hours divided by the hours per day of the activity's calendar, else of the project's default calendar, else 8 |
+| Links | The four types with their lags, converted like durations | The four relationship types with their lag hours, divided by the hours per day of the successor's calendar |
+| Calendar | Working weekdays of the project calendar (and the base calendars it derives from) and its non working exception dates, one-off or daily | Working weekdays and non working exception dates of the project's default calendar |
+| Costs | Task fixed cost | Expenses, summed per activity, as the task's fixed cost |
+| Task keys | `t` and the task UID, such as `t12` | The activity id made into a valid name, such as `A_1000` for `A-1000` |
+| Labels | Task name | Activity name |
+
+Task keys must be valid, unique names, so they are built from the file's identifiers and the
+original names are kept as `label`. The tables of a simulation show the labels.
+
+### What is not carried over
+
+Everything below is listed in the report, one warning per item, with its `kind`:
+
+| Kind | Content |
+|---|---|
+| `date constraint` | Constraints such as "start no earlier than" and deadlines. The schedule starts every task as early as its links allow. |
+| `task calendar` | Tasks with their own calendar. Every task uses the project calendar. |
+| `resource` | Resources and assignments; there is no resource levelling. |
+| `resource cost` | Resource rates and assignment costs; only fixed task costs and expenses are carried over. |
+| `percentage lag` | Lags given as a percentage of the predecessor's duration: the link is kept with lag 0. |
+| `elapsed duration` | Elapsed durations and lags, which count calendar days around the clock: they are converted at the calendar's working days per week divided by 7, so 7 elapsed days are 5 working days in a five day week. |
+| `skipped link` | Links to or from a skipped task, such as a summary task. They are dropped, never kept silently. |
+| `calendar` | A missing or unreadable project calendar (Monday to Friday is used), recurring exceptions other than daily ones, and working exceptions such as a working Saturday. |
+
+Progress (actual dates, remaining durations, percent complete), baselines, notes and custom
+fields are not read: the import is the plan as planned, from its start date.
+
+### The report
+
+```python
+print(plan.report.text())
+```
+
+```text
+project: House extension
+format: project XML exchange format (MSPDI)
+read: 10 tasks (1 milestone), 11 links
+skipped tasks: 1 project summary, 1 summary
+skipped links: 1 to a skipped task
+not carried over: 7
+  - task 6 ('Concrete curing'): the elapsed duration of 7 calendar days is converted to 5 working days
+  - task 7 ('Framing'): the constraint start no earlier than 2027-05-03 is not carried over
+  - task 8 ('Roofing'): the percentage lag after task 7 is not supported; the link is kept with lag 0
+  - task 9 ('Electrical'): its own calendar 'Six day week' is not carried over; the project calendar is used
+  - 1 resource(s) and 1 assignment(s) are not carried over
+  - resource costs (1 resource rate(s), 1 assignment cost(s)) are not carried over; only fixed task costs are
+  - the FS link from the skipped task 'Structure' (4) to 'Site security' (t11) is dropped
+```
+
+The report has the source `format`, the `project` name, the counts `tasks` (milestones
+included), `milestones` and `links`, `skipped_tasks` and `skipped_links` (counts by reason),
+`warnings` (each with `kind` and `message`), `kinds()` (warnings counted by kind) and `text()`.
+
+### Three point estimates
+
+A plan holds one duration per task. `with_uncertainty(low=0.9, mode=1.0, high=1.3,
+type="pert", tasks=None)` returns a new schedule in which every task with a fixed, non zero
+duration gets a three point distribution at those multiples of its duration, `pert` or
+`triangular`, and `planned` set to the original duration, so the baseline stays the plan.
+Milestones and tasks that already have a distribution are left as they are; `tasks` limits the
+change to the named tasks. The multiples are a starting point: replace them with estimates per
+task where they are known.
+
+```python
+schedule = plan.schedule.with_uncertainty(low=0.9, mode=1.0, high=1.5, tasks=["t2"])
+task = schedule.to_dict()["tasks"]["t2"]
+print(task["label"], task["duration"], task["planned"])
+print(schedule.critical_path().duration)
+```
+
+```text
+Permits {'type': 'pert', 'low': 13.5, 'mode': 15.0, 'high': 22.5} 15
+50.0
+```
+
+`schedule.to_yaml("schedule.yaml")` writes the imported schedule as a schedule file, to add
+risks, costs and correlations by hand and load it again with `Schedule.from_yaml`.
+
 ## Python API
 
 - `Schedule.from_yaml(path)`, `Schedule.from_dict(d)`, `to_dict()`, `to_yaml(path=None)`,
   `Schedule.json_schema()`
-- `Schedule.name`, `start`, `task_names`, `risk_names`, `baseline_durations()`,
+- `Schedule.name`, `start`, `task_names`, `risk_names`, `labels()`, `baseline_durations()`,
   `correlation()`
+- `Schedule.with_uncertainty(low=0.9, mode=1.0, high=1.3, type="pert", tasks=None) -> Schedule`
 - `Schedule.critical_path(durations=None) -> CriticalPath` with `table`, `duration`,
   `critical_tasks`, `cost` and `finish_date`
 - `Schedule.date_at(offset, finish=False)`, `Schedule.dates_at(offsets, finish=False)`
 - `Schedule.simulate(n=10000, method="lhs", seed=None) -> ScheduleSimulation` with `result`,
   `tasks`, `baseline`, `baseline_probability`, `finish_date(percentile=80)`,
   `finish_dates(percentiles=(10, 50, 80, 90))` and `gantt(percentile=80)`
+- `read_mspdi(path)` and `read_xer(path, project=None) -> ImportedSchedule` with `schedule`
+  and `report` (an `ImportReport`); a file that cannot be read raises `ScheduleImportError`, a
+  `ScheduleError`
 - `kerteriz.schedule.write_json_schema(path)`; errors are `ScheduleError`, a `ValueError`.
