@@ -8,7 +8,7 @@ one slice and marks it done here when it finishes.
 - [x] S0 Repository foundation
 - [x] S1 Distributions and sampling core (seeded RNG, Monte Carlo, Latin hypercube)
 - [x] S2 Declarative model schema and data sources (CSV, Parquet)
-- [ ] S3 Simulation runner and result statistics (percentiles, convergence)
+- [x] S3 Simulation runner and result statistics (percentiles, convergence)
 - [ ] S4 Correlated inputs (rank correlation, copulas)
 - [ ] S5 Distribution fitting from data
 - [ ] S6 Sensitivity analysis (tornado, variance based)

@@ -26,21 +26,18 @@ audited, reproduced and built by people and AI agents alike.
 ## Quick example
 
 ```python
-import numpy as np
-from kerteriz import Model, sample
+from kerteriz import Model, simulate
 
-model = Model.from_yaml("examples/project_cost/model.yaml")
-draws = sample(model.distributions(), 10_000, method="lhs", seed=42)
-results = model.evaluate(draws)
-
-p10, p50, p90 = np.percentile(results["total"], [10, 50, 90])
-print(f"P10 {p10:.1f}  P50 {p50:.1f}  P90 {p90:.1f}")
+result = simulate(Model.from_yaml("examples/project_cost/model.yaml"), n=10_000, seed=42)
+print(result.summary())
+print(f"P(total > 200) = {result.probability('total > 200'):.3f}")
 ```
 
 The model is a plain YAML file ([examples/project_cost/model.yaml](examples/project_cost/model.yaml))
 with inputs, a CSV data source and output formulas. See [docs/model.md](docs/model.md) for the
-model format and [docs/distributions.md](docs/distributions.md) for all distributions and
-sampling options.
+model format, [docs/distributions.md](docs/distributions.md) for all distributions and
+sampling options, and [docs/simulation.md](docs/simulation.md) for results, convergence and
+saving runs.
 
 **Status: early development**
 
