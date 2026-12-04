@@ -1,0 +1,31 @@
+# Roadmap
+
+This file is the source of truth for progress. Work is split into slices. Each session works on
+one slice and marks it done here when it finishes.
+
+## Slices
+
+- [x] S0 Repository foundation
+- [ ] S1 Distributions and sampling core (seeded RNG, Monte Carlo, Latin hypercube)
+- [ ] S2 Declarative model schema and data sources (CSV, Parquet)
+- [ ] S3 Simulation runner and result statistics (percentiles, convergence)
+- [ ] S4 Correlated inputs (rank correlation, copulas)
+- [ ] S5 Distribution fitting from data
+- [ ] S6 Sensitivity analysis (tornado, variance based)
+- [ ] S7 Decision trees and influence diagrams
+- [ ] S8 Optimization (deterministic)
+- [ ] S9 Optimization under uncertainty
+- [ ] S10 Schedule and cost risk (CPM network plus simulation)
+- [ ] S11 Statistics and forecasting
+- [ ] S12 Tabular prediction
+- [ ] S13 CLI
+- [ ] S14 MCP server for AI agents
+- [ ] S15 Web UI
+- [ ] S16 Spreadsheet import
+
+## Working rules
+
+- One slice per session.
+- Commit per logical unit of work.
+- Tests are required for every slice.
+- Use plain, topic based file names.
