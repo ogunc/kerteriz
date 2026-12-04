@@ -41,6 +41,8 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
+import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, ValidationError
 
@@ -51,11 +53,14 @@ __all__ = [
     "BranchSpec",
     "DecisionTree",
     "NodeSpec",
+    "Solution",
     "TreeError",
     "TreeSpec",
 ]
 
 PROBABILITY_TOLERANCE = 1e-9
+TIE_TOLERANCE = 1e-12  # relative: a later branch must be better by more than this to win
+UTILITIES = ("exponential",)
 SEPARATOR = "/"
 
 
@@ -375,6 +380,39 @@ class DecisionTree:
                 raise TreeError(f"{path}: probabilities sum to {total:.12g}, not 1")
         return _Node(node.type, node.name, path, branches)
 
+    # -- solving ------------------------------------------------------------
+
+    def solve(
+        self,
+        parameters: Mapping[str, float] | None = None,
+        utility: str | None = None,
+        risk_tolerance: float | None = None,
+    ) -> Solution:
+        """Roll the tree back and return the best policy.
+
+        Parameters
+        ----------
+        parameters:
+            Parameter values that override the file values for this call.
+        utility:
+            ``None`` rolls back expected values. ``"exponential"`` rolls back expected utility
+            ``u(x) = 1 - exp(-x / risk_tolerance)`` and reports certainty equivalents. For a
+            ``minimize`` tree the utility is applied to the negated value.
+        risk_tolerance:
+            The risk tolerance of the exponential utility, a positive number in the units of
+            the values. Larger means closer to risk neutral.
+
+        Values are totals: an end point's value is the sum of the branch values on its path, a
+        chance node's value is the probability weighted mean (or certainty equivalent) of its
+        branches, and a decision node's value is that of its best branch. Ties go to the first
+        branch.
+        """
+        params = self._resolve_parameters(parameters)
+        risk = _check_utility(utility, risk_tolerance)
+        root = self._evaluate(params)
+        rolled = _Rollback(root, _sign(self.objective), risk)
+        return Solution._build(root, rolled, self.objective, params, utility, risk)
+
     def __repr__(self) -> str:
         n = sum(1 for _ in _walk(self._evaluate(self.parameters)))
         return f"DecisionTree(name={self.name!r}, objective={self.objective!r}, nodes={n})"
@@ -386,6 +424,211 @@ def _walk(node: _Node):
     for branch in node.branches:
         if branch.node is not None:
             yield from _walk(branch.node)
+
+
+# ---------------------------------------------------------------------------
+# Rollback and solution
+# ---------------------------------------------------------------------------
+
+
+def _sign(objective: str) -> float:
+    return 1.0 if objective == "maximize" else -1.0
+
+
+def _check_utility(utility: str | None, risk_tolerance: Any) -> float | None:
+    if utility is None:
+        if risk_tolerance is not None:
+            raise ValueError("risk_tolerance needs utility='exponential'")
+        return None
+    if utility not in UTILITIES:
+        raise ValueError(f"unknown utility {utility!r}; choose from {', '.join(UTILITIES)}")
+    if not _is_number(risk_tolerance) or risk_tolerance <= 0:
+        raise ValueError(
+            f"utility={utility!r} needs a positive finite risk_tolerance, got {risk_tolerance!r}"
+        )
+    return float(risk_tolerance)
+
+
+def _better(candidate: float, incumbent: float, sign: float) -> bool:
+    return sign * (candidate - incumbent) > TIE_TOLERANCE * max(1.0, abs(incumbent))
+
+
+def _chance_value(values: list[float], probs: list[float], sign: float, risk: float | None):
+    """Expected value, or certainty equivalent under exponential utility."""
+    v = np.array([x for x, p in zip(values, probs, strict=True) if p > 0])
+    p = np.array([q for q in probs if q > 0])
+    mean = float(np.dot(p, v))
+    if risk is None:
+        return mean
+    # CE = mean - sign * R * log(sum p * exp(z)), z = -sign * (v - mean) / R; shifting by the
+    # mean keeps exp() small and expm1/log1p keep precision for large risk tolerances.
+    z = -sign * (v - mean) / risk
+    if z.max() < 700:
+        log_sum = math.log1p(float(np.dot(p, np.expm1(z))))
+    else:
+        top = z.max()
+        log_sum = top + math.log(float(np.dot(p, np.exp(z - top))))
+    return mean - sign * risk * log_sum
+
+
+class _Rollback:
+    """Values of every node and end point, and the chosen branch of every decision node."""
+
+    def __init__(self, root: _Node, sign: float, risk: float | None) -> None:
+        self.sign = sign
+        self.risk = risk
+        self.values: dict[str, float] = {}  # node or end point path -> value
+        self.choices: dict[str, int] = {}  # decision node path -> chosen branch index
+        self.alternatives: dict[str, list[float]] = {}  # decision node path -> branch values
+        self.value = self._roll(root, 0.0)
+
+    def _roll(self, node: _Node, base: float) -> float:
+        values = []
+        for branch in node.branches:
+            total = base + branch.value
+            if branch.node is None:
+                self.values[branch.path] = total
+                values.append(total)
+            else:
+                values.append(self._roll(branch.node, total))
+        if node.type == "chance":
+            probs = [b.probability for b in node.branches]
+            value = _chance_value(values, probs, self.sign, self.risk)  # type: ignore[arg-type]
+        else:
+            best = 0
+            for i in range(1, len(values)):
+                if _better(values[i], values[best], self.sign):
+                    best = i
+            self.choices[node.path] = best
+            self.alternatives[node.path] = values
+            value = values[best]
+        self.values[node.path] = value
+        return value
+
+
+@dataclass(frozen=True)
+class Solution:
+    """The result of :meth:`DecisionTree.solve`.
+
+    Attributes
+    ----------
+    value:
+        Value of the root: an expected value, or a certainty equivalent with a utility.
+    policy:
+        One row per decision node: ``path``, ``node`` name, ``choice`` (the chosen branch),
+        ``value`` (the node's value), ``alternatives`` (branch name to value) and
+        ``probability`` (of reaching the node under the policy).
+    nodes:
+        One row per node and end point, in tree order: ``path``, ``name``, ``type``
+        (``decision``, ``chance`` or ``end``), ``probability`` of being reached under the
+        policy and ``value``.
+    """
+
+    value: float
+    policy: pd.DataFrame
+    nodes: pd.DataFrame
+    objective: str
+    parameters: dict[str, float]
+    utility: str | None = None
+    risk_tolerance: float | None = None
+
+    @classmethod
+    def _build(
+        cls,
+        root: _Node,
+        rolled: _Rollback,
+        objective: str,
+        parameters: dict[str, float],
+        utility: str | None,
+        risk_tolerance: float | None,
+    ) -> Solution:
+        node_rows: list[dict[str, Any]] = []
+        policy_rows: list[dict[str, Any]] = []
+
+        def visit(node: _Node, reach: float) -> None:
+            node_rows.append(
+                {
+                    "path": node.path,
+                    "name": node.name,
+                    "type": node.type,
+                    "probability": reach,
+                    "value": rolled.values[node.path],
+                }
+            )
+            chosen = rolled.choices.get(node.path)
+            if node.type == "decision":
+                policy_rows.append(
+                    {
+                        "path": node.path,
+                        "node": node.name,
+                        "choice": node.branches[chosen].name,  # type: ignore[index]
+                        "value": rolled.values[node.path],
+                        "alternatives": dict(
+                            zip(
+                                (b.name for b in node.branches),
+                                rolled.alternatives[node.path],
+                                strict=True,
+                            )
+                        ),
+                        "probability": reach,
+                    }
+                )
+            for i, branch in enumerate(node.branches):
+                if node.type == "decision":
+                    p = reach if i == chosen else 0.0
+                else:
+                    p = reach * branch.probability  # type: ignore[operator]
+                if branch.node is None:
+                    node_rows.append(
+                        {
+                            "path": branch.path,
+                            "name": branch.name,
+                            "type": "end",
+                            "probability": p,
+                            "value": rolled.values[branch.path],
+                        }
+                    )
+                else:
+                    visit(branch.node, p)
+
+        visit(root, 1.0)
+        policy = pd.DataFrame(
+            policy_rows,
+            columns=["path", "node", "choice", "value", "alternatives", "probability"],
+        )
+        nodes = pd.DataFrame(node_rows, columns=["path", "name", "type", "probability", "value"])
+        return cls(
+            rolled.value, policy, nodes, objective, dict(parameters), utility, risk_tolerance
+        )
+
+    def choices(self) -> dict[str, str]:
+        """Decision node path to chosen branch name."""
+        return dict(zip(self.policy["path"], self.policy["choice"], strict=True))
+
+    def risk_profile(self) -> pd.DataFrame:
+        """Distribution of the end values reachable under the policy.
+
+        Columns ``value``, ``probability`` and ``cumulative`` (probability of a value at or
+        below this one), sorted by value. End points with equal values are merged.
+        """
+        ends = self.nodes[(self.nodes["type"] == "end") & (self.nodes["probability"] > 0)]
+        ends = ends.sort_values("value", kind="stable")
+        values: list[float] = []
+        probs: list[float] = []
+        for value, prob in zip(ends["value"], ends["probability"], strict=True):
+            if values and value - values[-1] <= TIE_TOLERANCE * max(1.0, abs(values[-1])):
+                probs[-1] += prob
+            else:
+                values.append(float(value))
+                probs.append(float(prob))
+        table = pd.DataFrame({"value": values, "probability": probs})
+        table["cumulative"] = table["probability"].cumsum()
+        return table
+
+    def __repr__(self) -> str:
+        choices = ", ".join(f"{k}={v}" for k, v in self.choices().items())
+        kind = "" if self.utility is None else f", utility={self.utility!r}"
+        return f"Solution(value={self.value:.6g}{kind}, policy: {choices})"
 
 
 def write_json_schema(path: str | PathLike[str]) -> None:
