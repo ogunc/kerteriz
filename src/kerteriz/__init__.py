@@ -1,5 +1,6 @@
 from kerteriz.correlation import Correlation, nearest_correlation
 from kerteriz.data import DataSourceError, load_table
+from kerteriz.decision_tree import DecisionTree, EventValue, Solution, TreeError
 from kerteriz.distributions import (
     PERT,
     Bernoulli,
@@ -42,10 +43,12 @@ __all__ = [
     "ContinuousDistribution",
     "Correlation",
     "DataSourceError",
+    "DecisionTree",
     "Discrete",
     "DiscreteDistribution",
     "Distribution",
     "Empirical",
+    "EventValue",
     "Exponential",
     "FitResult",
     "Gamma",
@@ -60,6 +63,8 @@ __all__ = [
     "QQ",
     "Result",
     "SobolResult",
+    "Solution",
+    "TreeError",
     "Triangular",
     "Uniform",
     "Weibull",

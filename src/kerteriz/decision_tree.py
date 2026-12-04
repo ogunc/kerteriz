@@ -545,6 +545,102 @@ class DecisionTree:
             best_outcome=best,
         )
 
+    # -- output -------------------------------------------------------------
+
+    def _output_tree(self, solution: Solution | None) -> tuple[_Node, dict[str, float], dict]:
+        if solution is not None and not isinstance(solution, Solution):
+            raise TypeError(f"solution must be a Solution, got {type(solution).__name__}")
+        params = self.parameters if solution is None else solution.parameters
+        root = self._evaluate(self._resolve_parameters(params))
+        if solution is None:
+            return root, {}, {}
+        values = dict(zip(solution.nodes["path"], solution.nodes["value"], strict=True))
+        return root, values, solution.choices()
+
+    def render(self, solution: Solution | None = None) -> str:
+        """An indented plain text view of the tree.
+
+        Each branch line shows the branch name, its probability (chance branches) and its own
+        value, then the node it leads to, or ``end`` with the total value of the path. With a
+        solution, nodes show their value and chosen decision branches are marked ``*``
+        (other branches ``-``).
+        """
+        root, values, choices = self._output_tree(solution)
+        title = f"{self.name} ({self.objective})"
+        if solution is not None:
+            title += f", value {_fmt(solution.value)}"
+            if solution.utility is not None:
+                title += (
+                    f" (certainty equivalent, {solution.utility} utility, "
+                    f"risk tolerance {_fmt(solution.risk_tolerance)})"  # type: ignore[arg-type]
+                )
+        lines = [title]
+
+        def label(node: _Node) -> str:
+            text = f"{node.name} [{node.type}]"
+            return text + (f" = {_fmt(values[node.path])}" if values else "")
+
+        def visit(node: _Node, base: float, indent: str) -> None:
+            for branch in node.branches:
+                chosen = choices.get(node.path) == branch.name
+                text = f"{indent}{'*' if chosen else '-'} {branch.name}"
+                if branch.probability is not None:
+                    text += f"  p={_fmt(branch.probability)}"
+                text += f"  value {_fmt(branch.value)}"
+                total = base + branch.value
+                if branch.node is None:
+                    lines.append(f"{text} -> end = {_fmt(total)}")
+                else:
+                    lines.append(f"{text} -> {label(branch.node)}")
+                    visit(branch.node, total, indent + "    ")
+
+        lines.append(label(root))
+        visit(root, 0.0, "  ")
+        return "\n".join(lines) + "\n"
+
+    def to_dot(self, solution: Solution | None = None) -> str:
+        """Graphviz DOT text of the tree: boxes for decisions, circles for chance nodes and
+        triangles for end points. With a solution, nodes show their value and chosen decision
+        branches are drawn bold."""
+        root, values, choices = self._output_tree(solution)
+        lines = [f"digraph {_dot_quote(self.name)} {{", "  rankdir=LR;"]
+        shapes = {"decision": "box", "chance": "circle", "end": "triangle"}
+        counter = [0]
+
+        def new_id() -> str:
+            counter[0] += 1
+            return f"n{counter[0] - 1}"
+
+        def add_node(node_id: str, shape: str, text: str) -> None:
+            lines.append(f"  {node_id} [shape={shape}, label={_dot_quote(text)}];")
+
+        def visit(node: _Node, node_id: str, base: float) -> None:
+            for branch in node.branches:
+                total = base + branch.value
+                child_id = new_id()
+                if branch.node is None:
+                    add_node(child_id, shapes["end"], _fmt(total))
+                else:
+                    text = branch.node.name
+                    if values:
+                        text += _DOT_BREAK + _fmt(values[branch.node.path])
+                    add_node(child_id, shapes[branch.node.type], text)
+                edge = branch.name
+                if branch.probability is not None:
+                    edge += f"{_DOT_BREAK}p={_fmt(branch.probability)}"
+                edge += f"{_DOT_BREAK}{_fmt(branch.value)}"
+                style = ", style=bold" if choices.get(node.path) == branch.name else ""
+                lines.append(f"  {node_id} -> {child_id} [label={_dot_quote(edge)}{style}];")
+                if branch.node is not None:
+                    visit(branch.node, child_id, total)
+
+        root_id = new_id()
+        text = root.name + (_DOT_BREAK + _fmt(values[root.path]) if values else "")
+        add_node(root_id, shapes[root.type], text)
+        visit(root, root_id, 0.0)
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
     def __repr__(self) -> str:
         n = sum(1 for _ in _walk(self._evaluate(self.parameters)))
         return f"DecisionTree(name={self.name!r}, objective={self.objective!r}, nodes={n})"
@@ -800,6 +896,20 @@ class EventValue:
             f"value_with={self.value_with:.6g}, value_without={self.value_without:.6g}, "
             f"difference={self.difference:.6g}{best})"
         )
+
+
+def _fmt(x: float) -> str:
+    text = f"{x:.6g}"
+    return "0" if text == "-0" else text
+
+
+_DOT_BREAK = "\\n"  # a line break inside a DOT label
+
+
+def _dot_quote(text: str) -> str:
+    """Quote a DOT string. Line breaks written as ``_DOT_BREAK`` stay line breaks."""
+    escaped = text.replace('"', '\\"')
+    return f'"{escaped}"'
 
 
 def write_json_schema(path: str | PathLike[str]) -> None:
