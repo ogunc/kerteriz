@@ -52,6 +52,7 @@ from kerteriz.model import ModelError, _UniqueKeyLoader
 __all__ = [
     "BranchSpec",
     "DecisionTree",
+    "EventValue",
     "NodeSpec",
     "Solution",
     "TreeError",
@@ -413,6 +414,137 @@ class DecisionTree:
         rolled = _Rollback(root, _sign(self.objective), risk)
         return Solution._build(root, rolled, self.objective, params, utility, risk)
 
+    # -- analysis -----------------------------------------------------------
+
+    def sensitivity(self, parameter: str, values: Any) -> pd.DataFrame:
+        """Solve the tree for each value of one parameter, the others at their file values.
+
+        Returns one row per value, sorted: the parameter value (column named after the
+        parameter), ``value`` (root value), ``choice`` (chosen branch at the root decision) and
+        one column per root alternative with its value. ``table.attrs["switch_points"]`` is a
+        DataFrame of the parameter values where the chosen branch changes (columns: the
+        parameter, ``from``, ``to``), found by bisection between neighbouring values whose
+        choices differ. Several switches between two neighbouring values show as one.
+        """
+        params = self._resolve_parameters(None)
+        if parameter not in params:
+            known = ", ".join(params) or "none"
+            raise TreeError(f"unknown parameter {parameter!r}; parameters are: {known}")
+        root_spec = self.spec.tree
+        if root_spec.type != "decision":
+            raise TreeError("sensitivity needs a decision node at the root of the tree")
+        alternatives = [b.name for b in root_spec.branches]
+        clash = {parameter, "value", "choice"} & set(alternatives)
+        if clash:
+            raise TreeError(
+                f"root branch name(s) {sorted(clash)} clash with sensitivity column names"
+            )
+        grid = np.unique(np.asarray(values, dtype=float).ravel())
+        if grid.size == 0 or not np.isfinite(grid).all():
+            raise ValueError("values must be one or more finite numbers")
+        sign = _sign(self.objective)
+
+        def roll(x: float) -> tuple[_Node, _Rollback]:
+            root = self._evaluate({**params, parameter: x})
+            return root, _Rollback(root, sign, None)
+
+        rows = []
+        choices = []
+        for x in grid:
+            root, rolled = roll(float(x))
+            choice = root.branches[rolled.choices[root.path]].name
+            choices.append(choice)
+            row = {parameter: float(x), "value": rolled.value, "choice": choice}
+            row.update(zip(alternatives, rolled.alternatives[root.path], strict=True))
+            rows.append(row)
+        table = pd.DataFrame(rows, columns=[parameter, "value", "choice", *alternatives])
+
+        switches = []
+        for i in range(len(grid) - 1):
+            if choices[i] == choices[i + 1]:
+                continue
+            lo, hi = float(grid[i]), float(grid[i + 1])
+            to = choices[i + 1]
+            for _ in range(200):
+                if hi - lo <= 1e-12 * max(1.0, abs(lo), abs(hi)):
+                    break
+                mid = 0.5 * (lo + hi)
+                root, rolled = roll(mid)
+                choice = root.branches[rolled.choices[root.path]].name
+                if choice == choices[i]:
+                    lo = mid
+                else:
+                    hi, to = mid, choice
+            switches.append({parameter: 0.5 * (lo + hi), "from": choices[i], "to": to})
+        table.attrs["switch_points"] = pd.DataFrame(switches, columns=[parameter, "from", "to"])
+        return table
+
+    def value_of_information(
+        self, chance_name: str, parameters: Mapping[str, float] | None = None
+    ) -> EventValue:
+        """Expected value of perfect information on the event of the chance node(s) named so.
+
+        The tree is solved once per outcome with the event fixed to that outcome (decisions
+        then know it), and the values are weighted by the outcome probabilities.
+        """
+        return self._event_value(chance_name, parameters, "information")
+
+    def value_of_control(
+        self, chance_name: str, parameters: Mapping[str, float] | None = None
+    ) -> EventValue:
+        """Value of choosing the outcome of the event of the chance node(s) named so."""
+        return self._event_value(chance_name, parameters, "control")
+
+    def _event_value(
+        self, chance_name: str, parameters: Mapping[str, float] | None, kind: str
+    ) -> EventValue:
+        params = self._resolve_parameters(parameters)
+        sign = _sign(self.objective)
+        root = self._evaluate(params)
+        events = [n for n in _walk(root) if n.type == "chance" and n.name == chance_name]
+        if not events:
+            names = sorted({n.name for n in _walk(root) if n.type == "chance"})
+            raise TreeError(
+                f"no chance node named {chance_name!r}; chance nodes are: "
+                f"{', '.join(map(repr, names)) or 'none'}"
+            )
+        without = _Rollback(root, sign, None).value
+        outcomes = [(b.name, b.probability) for b in events[0].branches]
+        rows = []
+        for i, (outcome, probability) in enumerate(outcomes):
+            fixed = self._evaluate(params)
+            for node in _walk(fixed):
+                if node.type == "chance" and node.name == chance_name:
+                    for j, branch in enumerate(node.branches):
+                        branch.probability = 1.0 if j == i else 0.0
+            rows.append(
+                {
+                    "outcome": outcome,
+                    "probability": probability,
+                    "value": _Rollback(fixed, sign, None).value,
+                }
+            )
+        table = pd.DataFrame(rows, columns=["outcome", "probability", "value"])
+        best = None
+        if kind == "information":
+            with_event = math.fsum(r["probability"] * r["value"] for r in rows)
+        else:
+            b = 0
+            for i in range(1, len(rows)):
+                if _better(rows[i]["value"], rows[b]["value"], sign):
+                    b = i
+            best = rows[b]["outcome"]
+            with_event = rows[b]["value"]
+        return EventValue(
+            event=chance_name,
+            kind=kind,
+            value_with=with_event,
+            value_without=without,
+            difference=sign * (with_event - without),
+            outcomes=table,
+            best_outcome=best,
+        )
+
     def __repr__(self) -> str:
         n = sum(1 for _ in _walk(self._evaluate(self.parameters)))
         return f"DecisionTree(name={self.name!r}, objective={self.objective!r}, nodes={n})"
@@ -629,6 +761,45 @@ class Solution:
         choices = ", ".join(f"{k}={v}" for k, v in self.choices().items())
         kind = "" if self.utility is None else f", utility={self.utility!r}"
         return f"Solution(value={self.value:.6g}{kind}, policy: {choices})"
+
+
+@dataclass(frozen=True)
+class EventValue:
+    """Value of information on, or control of, one chance event.
+
+    Attributes
+    ----------
+    event, kind:
+        The chance node name and ``"information"`` or ``"control"``.
+    value_with:
+        Root value with perfect information (expected over the outcomes) or with the best
+        outcome chosen.
+    value_without:
+        Root value of the tree as it is.
+    difference:
+        How much better ``value_with`` is, in the direction of the objective; never negative.
+    outcomes:
+        One row per outcome: ``outcome``, ``probability`` and the root ``value`` with the event
+        fixed to that outcome.
+    best_outcome:
+        For control, the outcome to choose; ``None`` for information.
+    """
+
+    event: str
+    kind: str
+    value_with: float
+    value_without: float
+    difference: float
+    outcomes: pd.DataFrame
+    best_outcome: str | None = None
+
+    def __repr__(self) -> str:
+        best = "" if self.best_outcome is None else f", best_outcome={self.best_outcome!r}"
+        return (
+            f"EventValue(event={self.event!r}, kind={self.kind!r}, "
+            f"value_with={self.value_with:.6g}, value_without={self.value_without:.6g}, "
+            f"difference={self.difference:.6g}{best})"
+        )
 
 
 def write_json_schema(path: str | PathLike[str]) -> None:
