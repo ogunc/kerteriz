@@ -658,7 +658,9 @@ class InfluenceDiagram:
         nodes that a value node depends on. Chance probabilities are conditional on
         everything earlier on the path, so observing an event that depends on an unobserved one
         reverses the dependence by Bayes' rule. Outcomes with probability 0 are dropped, and a
-        chance node with a single remaining outcome is folded into the path. Each value node's
+        chance node with a single remaining outcome is folded into the path. A chance node with
+        no decision after it is left out of a path when no value amount still open on that path
+        changes with its outcome (``walk_away`` in the example ends at once). Each value node's
         amount is placed on the earliest branch where all its parents are known.
         """
         params = self._resolve_parameters(parameters)
@@ -673,6 +675,24 @@ class InfluenceDiagram:
                 return values[name][0]
             return values[name][self._rows[name][tuple(known[p] for p in given)]]
 
+        last_decision = max(
+            i for i, n in enumerate(self._sequence) if isinstance(nodes[n], DecisionNodeSpec)
+        )
+
+        def matters(name: str, known: Mapping[str, str]) -> bool:
+            """Whether an open value amount changes with the outcome of chance node ``name``."""
+            for value in value_nodes:
+                given = self._parents(value)
+                if name not in given or all(p in known for p in given):
+                    continue
+                others = [p for p in given if p not in known and p != name]
+                for combo in itertools.product(*(self._states[p] for p in others)):
+                    fixed = {**known, **dict(zip(others, combo, strict=True))}
+                    amounts = {amount(value, {**fixed, name: s}) for s in self._states[name]}
+                    if len(amounts) > 1:
+                        return True
+            return False
+
         def newly_known(before: Mapping[str, str], after: Mapping[str, str]) -> float:
             total = 0.0
             for name in value_nodes:
@@ -684,37 +704,49 @@ class InfluenceDiagram:
         def label(name: str, known: Mapping[str, str]) -> str:
             return f"{name} | {_states_text(known)}" if known else name
 
-        def build(k: int, known: dict[str, str], carried: float) -> tuple[dict | None, float]:
+        def build(
+            k: int, known: dict[str, str], carried: float, filler: dict[str, str]
+        ) -> tuple[dict | None, float]:
+            # ``known``: states on the path, which condition the probabilities. ``filler``: an
+            # arbitrary state for each chance node left out of the path; no open value amount
+            # changes with it, so it only completes the lookups of those amounts.
             if k == len(self._sequence):
                 return None, carried
             name = self._sequence[k]
             node = nodes[name]
+            lookup = {**filler, **known}
             choices: list[tuple[str, float | None]]
             if isinstance(node, DecisionNodeSpec):
                 choices = [(option, None) for option in node.options]
             else:
+                if k > last_decision and not matters(name, lookup):  # prune: nothing depends on it
+                    filled = {**filler, name: self._states[name][0]}
+                    after = {**filled, **known}
+                    return build(k + 1, known, carried + newly_known(lookup, after), filled)
                 probs = joint.conditional(name, known)
                 choices = [
                     (s, float(p)) for s, p in zip(self._states[name], probs, strict=True) if p > 0
                 ]
                 if len(choices) == 1:  # a certain outcome: fold it into the path
                     after = {**known, name: choices[0][0]}
-                    return build(k + 1, after, carried + newly_known(known, after))
+                    return build(
+                        k + 1, after, carried + newly_known(lookup, {**filler, **after}), filler
+                    )
             branches = []
             for state, probability in choices:
                 after = {**known, name: state}
-                child, extra = build(k + 1, after, 0.0)
+                child, extra = build(k + 1, after, 0.0, filler)
                 branch: dict[str, Any] = {"name": state}
                 if probability is not None:
                     branch["probability"] = probability
-                branch["value"] = carried + newly_known(known, after) + extra
+                branch["value"] = carried + newly_known(lookup, {**filler, **after}) + extra
                 if child is not None:
                     branch["node"] = child
                 branches.append(branch)
             return {"type": node.type, "name": label(name, known), "branches": branches}, 0.0
 
         start = sum(amount(n, {}) for n in value_nodes if not self._parents(n))
-        root, _ = build(0, {}, start)
+        root, _ = build(0, {}, start, {})
         assert root is not None  # there is always a decision node
         return DecisionTree.from_dict(
             {"name": self.name, "objective": self.objective, "tree": root}

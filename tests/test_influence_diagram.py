@@ -130,6 +130,57 @@ def test_certain_outcome_is_folded_into_the_path(example):
     assert {b["name"] for b in seismic["node"]["branches"]} == {"good", "bad"}  # no_result: p 0
 
 
+def test_walk_away_ends_without_a_chance_node(example):
+    root = example.to_tree().to_dict()["tree"]
+    seismic = next(b for b in root["branches"] if b["name"] == "seismic_test")
+    no_test = next(b for b in root["branches"] if b["name"] == "no_test")
+    drills = [r["node"] for r in seismic["node"]["branches"]] + [no_test["node"]]
+    for drill in drills:
+        walk = next(b for b in drill["branches"] if b["name"] == "walk_away")
+        assert "node" not in walk and walk["value"] == 0
+        go = next(b for b in drill["branches"] if b["name"] == "drill")
+        assert go["node"]["type"] == "chance"
+
+
+def test_pruning_keeps_value_and_counts_amounts_of_pruned_parents():
+    d = {
+        "name": "prune",
+        "nodes": {
+            "D": {"type": "decision", "options": ["go", "stop"]},
+            "A": {"type": "chance", "outcomes": {"a1": 0.5, "a2": 0.5}},
+            "B": {
+                "type": "chance",
+                "given": ["A"],
+                "table": [
+                    {"when": {"A": "a1"}, "outcomes": {"b1": 0.9, "b2": 0.1}},
+                    {"when": {"A": "a2"}, "outcomes": {"b1": 0.1, "b2": 0.9}},
+                ],
+            },
+            "V": {
+                "type": "value",
+                "given": ["D", "A", "B"],
+                "table": [
+                    {"when": {"D": "go", "B": "b1"}, "value": 100},
+                    {"when": {"D": "go", "B": "b2"}, "value": 0},
+                    {"when": {"D": "stop"}, "value": 5},
+                ],
+            },
+            "W": {
+                "type": "value",
+                "given": ["A"],
+                "table": [{"when": {"A": "a1"}, "value": 1}, {"when": {"A": "a2"}, "value": 1}],
+            },
+        },
+    }
+    solution, tree = InfluenceDiagram.from_dict(d).solve()
+    assert solution.value == pytest.approx(51)
+    go, stop = tree.to_dict()["tree"]["branches"]
+    assert go["node"]["name"] == "B | D=go"  # A is summed over: nothing depends on it directly
+    assert go["node"]["branches"][0]["probability"] == pytest.approx(0.5)
+    assert go["value"] + go["node"]["branches"][0]["value"] == pytest.approx(101)
+    assert "node" not in stop and stop["value"] == pytest.approx(6)
+
+
 # -- hand computed diagrams ---------------------------------------------------------------------
 
 
@@ -137,7 +188,10 @@ def test_one_decision_one_chance_maximize_and_minimize():
     solution, tree = InfluenceDiagram.from_dict(gamble()).solve()
     assert solution.value == pytest.approx(0.3 * 100 + 0.7 * -20)  # 16 > 10
     assert solution.choices() == {"Choose": "gamble"}
-    assert tree.to_dict()["tree"]["branches"][1]["node"]["name"] == "Coin | Choose=safe"
+    gamble_branch, safe_branch = tree.to_dict()["tree"]["branches"]
+    assert gamble_branch["node"]["name"] == "Coin | Choose=gamble"
+    # no value on the safe path changes with the coin, so the path ends at once
+    assert "node" not in safe_branch and safe_branch["value"] == 10
 
     solution, _ = InfluenceDiagram.from_dict(gamble("minimize")).solve()
     assert solution.value == pytest.approx(10)

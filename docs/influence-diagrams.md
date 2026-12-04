@@ -141,11 +141,10 @@ analysed like any other tree.
   nodes they depend on, for every combination of the decisions those depend on. Diagrams with
   more than 200000 such combinations are refused when loaded. The tree itself can still grow
   large: its size is the product of the options and outcomes along each path.
-
-The derived tree keeps every chance node a value depends on after the last decision, even on
-paths where the value no longer depends on it: in the example, `walk_away` leads to an `Oil`
-node whose branches are both worth -10. This does not change any value or the risk profile,
-whose equal end values are merged.
+- **Pruning.** A chance node after the last decision is left out of a path when no value
+  amount still open on that path changes with its outcome. In the example `walk_away` ends at
+  once with its value instead of leading to an `Oil` node whose branches are worth the same.
+  Pruning changes no value, policy or risk profile; it only keeps the tree small.
 
 ## Solving
 
