@@ -11,11 +11,13 @@ is applied through the cdf range, so ``ppf`` of a truncated distribution stays e
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, ClassVar
 
 import numpy as np
-from scipy import stats
+from scipy import integrate, stats
+from scipy.special import expit as special_expit
 
 __all__ = [
     "Bernoulli",
@@ -29,6 +31,7 @@ __all__ = [
     "Exponential",
     "Gamma",
     "LogNormal",
+    "Metalog",
     "NegativeBinomial",
     "Normal",
     "PERT",
@@ -393,6 +396,224 @@ class Weibull(ContinuousDistribution):
         self._setup(
             stats.weibull_min(c=shape, scale=scale), {"shape": shape, "scale": scale}, lower, upper
         )
+
+
+class Metalog(Distribution):
+    """Metalog distribution: a quantile function with 2 to 5 ``coefficients``.
+
+    With ``y`` in (0, 1) and ``L = ln(y / (1 - y))`` the metalog function is::
+
+        M(y) = a1 + a2*L + a3*(y - 0.5)*L + a4*(y - 0.5) + a5*(y - 0.5)**2
+
+    using as many terms as there are coefficients. The quantile function ``ppf(y)`` is
+
+    - ``M(y)`` without bounds (unbounded),
+    - ``lower + exp(M(y))`` with ``lower`` only (log metalog),
+    - ``upper - exp(-M(y))`` with ``upper`` only,
+    - ``(lower + upper*exp(M(y))) / (1 + exp(M(y)))`` with both (logit metalog).
+
+    ``lower`` and ``upper`` are the bounds of the distribution itself; truncation is not
+    supported for this type. Coefficients whose quantile function is not strictly increasing
+    are rejected. ``cdf`` inverts ``ppf`` numerically; ``mean`` and ``std`` are integrals over
+    the probability axis and are ``inf`` when a tail is too heavy for them to exist.
+    """
+
+    type_name = "metalog"
+    MIN_TERMS: ClassVar[int] = 2
+    MAX_TERMS: ClassVar[int] = 5
+    # Logit grid for the feasibility check and range of the numerical inversion:
+    # |L| <= 60 covers probabilities from about 1e-26 to 1 - 1e-26.
+    _L_MAX: ClassVar[float] = 60.0
+    _GRID: ClassVar[np.ndarray] = np.linspace(-60.0, 60.0, 12001)
+
+    def __init__(
+        self,
+        coefficients: Sequence[float],
+        lower: float | None = None,
+        upper: float | None = None,
+    ) -> None:
+        if isinstance(coefficients, (str, bytes)) or not isinstance(coefficients, Sequence):
+            raise ValueError(f"coefficients must be a list of numbers, got {coefficients!r}")
+        a = [_finite("coefficients", c) for c in coefficients]
+        if not self.MIN_TERMS <= len(a) <= self.MAX_TERMS:
+            raise ValueError(
+                f"metalog needs {self.MIN_TERMS} to {self.MAX_TERMS} coefficients, got {len(a)}"
+            )
+        self.lower = None if lower is None else _finite("lower", lower)
+        self.upper = None if upper is None else _finite("upper", upper)
+        if self.lower is not None and self.upper is not None:
+            _ordered(self.lower, self.upper, "lower", "upper")
+        self._a = np.zeros(self.MAX_TERMS)
+        self._a[: len(a)] = a
+        slope = self._slope(self._GRID)
+        if not np.all(slope > 0):
+            where = float(special_expit(self._GRID[int(np.argmin(slope))]))
+            raise ValueError(
+                f"infeasible metalog coefficients {a}: the quantile function is not strictly "
+                f"increasing (it falls near probability {where:.4g})"
+            )
+        self._params: dict[str, Any] = {"coefficients": a}
+        if self.lower is not None:
+            self._params["lower"] = self.lower
+        if self.upper is not None:
+            self._params["upper"] = self.upper
+
+    @property
+    def coefficients(self) -> list[float]:
+        return list(self._params["coefficients"])
+
+    @property
+    def terms(self) -> int:
+        return len(self._params["coefficients"])
+
+    @property
+    def truncated(self) -> bool:
+        return False
+
+    # -- metalog function in logit space -------------------------------------------------
+
+    def _m(self, L: np.ndarray) -> np.ndarray:
+        """``M`` as a function of the logit ``L`` (precise in both tails)."""
+        a1, a2, a3, a4, a5 = self._a
+        c = 0.5 * np.tanh(L / 2)  # y - 0.5
+        return a1 + a2 * L + a3 * c * L + a4 * c + a5 * c * c
+
+    def _slope(self, L: np.ndarray) -> np.ndarray:
+        """``dM/dL``; the quantile function is increasing where this is > 0."""
+        _, a2, a3, a4, a5 = self._a
+        c = 0.5 * np.tanh(L / 2)
+        w = 0.25 - c * c  # y (1 - y)
+        return a2 + a3 * (c + L * w) + a4 * w + 2 * a5 * c * w
+
+    def _from_m(self, m: np.ndarray) -> np.ndarray:
+        lo, hi = self.lower, self.upper
+        with np.errstate(over="ignore"):
+            if lo is None and hi is None:
+                return m
+            if hi is None:
+                return lo + np.exp(m)
+            if lo is None:
+                return hi - np.exp(-m)
+            return lo + (hi - lo) * special_expit(m)
+
+    def _to_m(self, x: np.ndarray) -> np.ndarray:
+        lo, hi = self.lower, self.upper
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if lo is None and hi is None:
+                return x
+            if hi is None:
+                return np.log(x - lo)
+            if lo is None:
+                return -np.log(hi - x)
+            return np.log(x - lo) - np.log(hi - x)
+
+    # -- interface -----------------------------------------------------------------------
+
+    def ppf(self, u: Any) -> Any:
+        y = np.asarray(u, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            L = np.log(y) - np.log1p(-y)
+            x = self._from_m(self._m(L))  # y = 0 and y = 1 are set below
+        bottom = -np.inf if self.lower is None else self.lower
+        top = np.inf if self.upper is None else self.upper
+        x = np.where(y <= 0, bottom, np.where(y >= 1, top, x))
+        x = np.where((y < 0) | (y > 1) | np.isnan(y), np.nan, x)
+        return x[()] if x.ndim == 0 else x
+
+    def _logit_of(self, x: np.ndarray) -> np.ndarray:
+        """The logit ``L`` with ``ppf(expit(L)) == x``, by bisection (vectorized)."""
+        target = self._to_m(x)
+        lo = np.full(x.shape, -self._L_MAX)
+        hi = np.full(x.shape, self._L_MAX)
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            below = self._m(mid) < target
+            lo = np.where(below, mid, lo)
+            hi = np.where(below, hi, mid)
+        return 0.5 * (lo + hi)
+
+    def cdf(self, x: Any) -> Any:
+        x = np.asarray(x, dtype=float)
+        f = special_expit(self._logit_of(x))
+        if self.lower is not None:
+            f = np.where(x <= self.lower, 0.0, f)
+        if self.upper is not None:
+            f = np.where(x >= self.upper, 1.0, f)
+        f = np.where(np.isnan(x), np.nan, f)
+        return f[()] if f.ndim == 0 else f
+
+    def logpdf(self, x: Any) -> Any:
+        """Log density: ``-log(dppf/dy)`` at ``y = cdf(x)``."""
+        x = np.asarray(x, dtype=float)
+        L = self._logit_of(x)
+        # log dM/dy = log dM/dL - log(y (1 - y)), with log(y (1 - y)) computed stably
+        log_w = -np.abs(L) - 2 * np.log1p(np.exp(-np.abs(L)))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_dm = np.log(self._slope(L)) - log_w
+            m = self._m(L)
+            lo, hi = self.lower, self.upper
+            if lo is None and hi is None:
+                log_dq = log_dm
+            elif hi is None:
+                log_dq = m + log_dm
+            elif lo is None:
+                log_dq = -m + log_dm
+            else:
+                s = special_expit(m)
+                log_dq = math.log(hi - lo) + np.log(s) + np.log1p(-s) + log_dm
+        out = -log_dq
+        outside = np.zeros(x.shape, dtype=bool)
+        if self.lower is not None:
+            outside |= x <= self.lower
+        if self.upper is not None:
+            outside |= x >= self.upper
+        out = np.where(outside, -np.inf, out)
+        return out[()] if out.ndim == 0 else out
+
+    def pdf(self, x: Any) -> Any:
+        return np.exp(self.logpdf(x))
+
+    def _moment_exists(self, power: int) -> bool:
+        """Whether ``E[|X|**power]`` is finite. Only an exponential tail (log metalog upper
+        tail, upper-only metalog lower tail) can be too heavy: ``exp(s*L)`` with tail slope
+        ``s`` of ``M`` has a ``power``-th moment only when ``power * s < 1``."""
+        _, a2, a3, _, _ = self._a
+        if self.lower is not None and self.upper is None:
+            return power * (a2 + a3 / 2) < 1
+        if self.upper is not None and self.lower is None:
+            return power * (a2 - a3 / 2) < 1
+        return True
+
+    def _integrate(self, fn: Callable[[np.ndarray], np.ndarray]) -> float:
+        """``integral of fn(ppf(y)) dy`` over (0, 1), as an integral over the logit
+        ``L`` with ``dy = y (1 - y) dL``, which has no singularities at the ends."""
+
+        def integrand(L: float) -> float:
+            with np.errstate(over="ignore", invalid="ignore"):
+                x = self._from_m(self._m(np.float64(L)))
+                value = float(fn(x)) * math.exp(-abs(L) - 2 * math.log1p(math.exp(-abs(L))))
+            # Far out in a tail whose moment exists the true integrand is ~0, while x itself
+            # may overflow.
+            return value if math.isfinite(value) else 0.0
+
+        total = 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", integrate.IntegrationWarning)
+            for a, b in ((-np.inf, -5.0), (-5.0, 5.0), (5.0, np.inf)):
+                value, _ = integrate.quad(integrand, a, b, limit=200, epsabs=0.0, epsrel=1e-10)
+                total += value
+        return float(total)
+
+    def mean(self) -> float:
+        if not self._moment_exists(1):
+            return math.inf if self.lower is not None else -math.inf
+        return self._integrate(lambda x: x)
+
+    def std(self) -> float:
+        if not self._moment_exists(2):
+            return math.inf
+        m = self.mean()
+        return math.sqrt(max(self._integrate(lambda x: (x - m) ** 2), 0.0))
 
 
 # ---------------------------------------------------------------------------
