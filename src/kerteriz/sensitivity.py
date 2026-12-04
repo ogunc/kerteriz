@@ -442,9 +442,15 @@ def sobol(
     Sobol indices assume independent inputs. A model with correlations raises ``ValueError``;
     use :meth:`kerteriz.Result.sensitivity` on a simulation result instead.
     """
-    # Imported here: SALib loads slowly and only this function needs it.
-    from SALib.analyze import sobol as sobol_analyze
-    from SALib.sample import sobol as sobol_sample
+    # Imported here: SALib is an optional extra, loads slowly and only this function needs it.
+    try:
+        from SALib.analyze import sobol as sobol_analyze
+        from SALib.sample import sobol as sobol_sample
+    except ImportError as exc:
+        raise ImportError(
+            "sobol() needs SALib, an optional dependency; install it with "
+            "`pip install kerteriz[sobol]`"
+        ) from exc
 
     from kerteriz.simulation import _check_seed
 

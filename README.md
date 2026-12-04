@@ -23,6 +23,13 @@ audited, reproduced and built by people and AI agents alike.
 - **Reproducible.** Seed, model file and results are stored together.
 - **Vendor neutral.** No commercial product names or their function names anywhere in the repo.
 
+## Install
+
+```text
+pip install kerteriz          # core
+pip install kerteriz[sobol]   # adds SALib for Sobol sensitivity indices
+```
+
 ## Quick example
 
 ```python

@@ -1,4 +1,6 @@
 import math
+import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -395,6 +397,13 @@ def test_sobol_zero_variance_input_gets_zero_indices():
     assert t.loc["z", "first"] == pytest.approx(0, abs=1e-12)
     assert t.loc["z", "total"] == pytest.approx(0, abs=1e-12)
     assert t.loc["a", "total"] == pytest.approx(1, abs=0.05)
+
+
+def test_sobol_without_salib_names_the_extra(monkeypatch):
+    for module in ("SALib", "SALib.analyze", "SALib.sample"):
+        monkeypatch.setitem(sys.modules, module, None)  # None makes the import fail
+    with pytest.raises(ImportError, match=re.escape("pip install kerteriz[sobol]")):
+        sobol(ishigami(), "y", n=256, seed=1)
 
 
 # -- the example model ----------------------------------------------------------------------------

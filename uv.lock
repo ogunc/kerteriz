@@ -316,15 +316,20 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "salib" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.optional-dependencies]
+sobol = [
+    { name = "salib" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "ruff" },
+    { name = "salib" },
 ]
 
 [package.metadata]
@@ -334,14 +339,16 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "salib", specifier = ">=1.6.0" },
+    { name = "salib", marker = "extra == 'sobol'", specifier = ">=1.6.0" },
     { name = "scipy", specifier = ">=1.17.1" },
 ]
+provides-extras = ["sobol"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest" },
     { name = "ruff" },
+    { name = "salib", specifier = ">=1.6.0" },
 ]
 
 [[package]]

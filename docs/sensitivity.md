@@ -132,6 +132,9 @@ s.n, s.evaluations, s.seed  # 1024, 5120, 1
 2  material  0.019       0.010  0.019       0.003
 ```
 
+SALib is an optional dependency. Install it with `pip install kerteriz[sobol]`; without it,
+`sobol` raises `ImportError` naming that command. Everything else in this page works without it.
+
 `sobol(model, output, n=1024, seed=None, second_order=False, conf_level=0.95,
 num_resamples=100)` builds a Saltelli design with SALib in the unit hypercube, maps each column
 through the input's `ppf`, evaluates the model at every point and estimates the indices with

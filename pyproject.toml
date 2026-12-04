@@ -13,7 +13,6 @@ dependencies = [
     "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
-    "salib>=1.6.0",
     "scipy>=1.17.1",
 ]
 classifiers = [
@@ -25,11 +24,14 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
+[project.optional-dependencies]
+sobol = ["salib>=1.6.0"]
+
 [project.urls]
 Repository = "https://github.com/ogunc/kerteriz"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "salib>=1.6.0"]
 
 [build-system]
 requires = ["hatchling"]
