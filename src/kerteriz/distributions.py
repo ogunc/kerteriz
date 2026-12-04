@@ -25,6 +25,7 @@ __all__ = [
     "Discrete",
     "DiscreteDistribution",
     "Distribution",
+    "Empirical",
     "Exponential",
     "Gamma",
     "LogNormal",
@@ -444,6 +445,55 @@ class Discrete(DiscreteDistribution):
         m = self.mean()
         var = np.dot(self._dist.pk, (self._values - m) ** 2)
         return math.sqrt(max(float(var), 0.0))
+
+
+class Empirical(Distribution):
+    """Distribution of observed data: each value carries probability ``1 / len(values)``.
+
+    ``ppf`` is the empirical quantile (inverse of the empirical cdf), so samples are always
+    observed values. ``mean`` and ``std`` are the data mean and population std.
+    """
+
+    type_name = "empirical"
+    discrete = True
+
+    def __init__(self, values: Sequence[float]) -> None:
+        try:
+            arr = np.asarray(values, dtype=float).ravel()
+        except (TypeError, ValueError):
+            raise ValueError("values must be numbers") from None
+        if arr.size == 0:
+            raise ValueError("values must not be empty")
+        bad = ~np.isfinite(arr)
+        if bad.any():
+            first = int(np.flatnonzero(bad)[0])
+            raise ValueError(
+                f"values must be finite; found {int(bad.sum())} non-finite value(s), "
+                f"first at position {first}: {arr[first]}"
+            )
+        self._data = arr
+        self._sorted = np.sort(arr)
+        self._params = {"values": arr.tolist()}
+
+    @property
+    def values(self) -> np.ndarray:
+        return self._data.copy()
+
+    def ppf(self, u: Any) -> Any:
+        return np.quantile(self._sorted, u, method="inverted_cdf")
+
+    def cdf(self, x: Any) -> Any:
+        f = np.searchsorted(self._sorted, x, side="right") / self._sorted.size
+        return f[()] if np.ndim(f) == 0 else f
+
+    def mean(self) -> float:
+        return float(np.mean(self._data))
+
+    def std(self) -> float:
+        return float(np.std(self._data))
+
+    def __repr__(self) -> str:
+        return f"Empirical(n={self._data.size}, mean={self.mean():.6g}, std={self.std():.6g})"
 
 
 class Bernoulli(DiscreteDistribution):
