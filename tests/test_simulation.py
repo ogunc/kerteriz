@@ -418,3 +418,45 @@ def yaml_load(path):
     import yaml
 
     return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+# -- negative binomial and metalog inputs ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("spec", "check"),
+    [
+        (
+            {"type": "negative_binomial", "mean": 2.5, "dispersion": 1.2},
+            lambda x: np.all(x >= 0) and np.all(x == np.round(x)),
+        ),
+        (
+            {"type": "metalog", "coefficients": [4.6, 0.14, 0.1], "lower": 0.0},
+            lambda x: np.all(x > 0),
+        ),
+    ],
+    ids=["negative_binomial", "metalog"],
+)
+def test_new_input_types_load_round_trip_simulate_and_rerun(tmp_path, spec, check):
+    d = {
+        "name": "new_types",
+        "inputs": {"x": spec, "base": {"type": "normal", "mean": 100, "std": 10}, "k": 12.5},
+        "correlations": {"pairs": [{"between": ["x", "base"], "value": 0.4}]},
+        "outputs": {"total": "base + x * k"},
+    }
+    m = Model.from_dict(d)
+    assert m.to_dict() == d
+    path = tmp_path / "model.yaml"
+    m.to_yaml(path)
+    loaded = Model.from_yaml(path)
+    assert loaded.to_dict() == d
+    assert loaded.distributions() == m.distributions()
+
+    r = simulate(loaded, n=4000, seed=21)
+    assert check(r.samples["x"].to_numpy())
+    pd.testing.assert_frame_equal(simulate(m, n=4000, seed=21).samples, r.samples)
+    pd.testing.assert_frame_equal(r.rerun().samples, r.samples)
+    folder = r.save(tmp_path / "run")
+    saved = Result.load(folder)
+    assert saved.model.distributions() == m.distributions()
+    pd.testing.assert_frame_equal(saved.rerun().samples, r.samples)
