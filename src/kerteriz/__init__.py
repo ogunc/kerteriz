@@ -35,6 +35,7 @@ from kerteriz.expressions import names_in
 from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
 from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
 from kerteriz.model import Model, ModelError
+from kerteriz.optimization import OptimizationResult, optimize
 from kerteriz.sampling import sample, uniforms
 from kerteriz.sensitivity import SobolResult, sobol, spider, tornado
 from kerteriz.simulation import Result, simulate
@@ -70,6 +71,7 @@ __all__ = [
     "ModelError",
     "NegativeBinomial",
     "Normal",
+    "OptimizationResult",
     "ParameterInformation",
     "Poisson",
     "QQ",
@@ -89,6 +91,7 @@ __all__ = [
     "load_table",
     "names_in",
     "nearest_correlation",
+    "optimize",
     "sample",
     "simulate",
     "sobol",

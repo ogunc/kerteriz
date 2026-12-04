@@ -373,27 +373,7 @@ class Result:
 
     def _write_model(self, out: Path) -> dict[str, Any]:
         assert self.model is not None
-        d = self.model.to_dict()
-        data_files: dict[str, Any] = {}
-        sources = d.get("data") or {}
-        if sources:
-            (out / DATA_FOLDER).mkdir(exist_ok=True)
-        for source, entry in sources.items():
-            original = Path(entry["path"])
-            src = original if original.is_absolute() else self.model.base_dir / original
-            saved = f"{DATA_FOLDER}/{source}{src.suffix.lower()}"
-            target = out / saved
-            if src.resolve() != target.resolve():
-                shutil.copyfile(src, target)
-            entry["path"] = saved
-            data_files[source] = {
-                "path": saved,
-                "original_path": str(original.as_posix()),
-                "sha256": _sha256(target),
-            }
-        # validate the rewritten model against the copied files before writing it
-        Model.from_dict(d, base_dir=out).to_yaml(out / MODEL_FILE)
-        return data_files
+        return write_model(self.model, out)
 
     @classmethod
     def load(cls, folder: str | PathLike[str]) -> Result:
@@ -454,3 +434,30 @@ class Result:
             f"seed={self.seed}, inputs={list(self.input_names)}, "
             f"outputs={list(self.output_names)})"
         )
+
+
+def write_model(model: Model, out: Path) -> dict[str, Any]:
+    """Write ``model`` to ``out/model.yaml`` with each data file copied to
+    ``out/data/<source><ext>`` and its path rewritten to that copy. Returns, per data source,
+    the saved path, the original path and the SHA-256 hash of the copy."""
+    d = model.to_dict()
+    data_files: dict[str, Any] = {}
+    sources = d.get("data") or {}
+    if sources:
+        (out / DATA_FOLDER).mkdir(exist_ok=True)
+    for source, entry in sources.items():
+        original = Path(entry["path"])
+        src = original if original.is_absolute() else model.base_dir / original
+        saved = f"{DATA_FOLDER}/{source}{src.suffix.lower()}"
+        target = out / saved
+        if src.resolve() != target.resolve():
+            shutil.copyfile(src, target)
+        entry["path"] = saved
+        data_files[source] = {
+            "path": saved,
+            "original_path": str(original.as_posix()),
+            "sha256": _sha256(target),
+        }
+    # validate the rewritten model against the copied files before writing it
+    Model.from_dict(d, base_dir=out).to_yaml(out / MODEL_FILE)
+    return data_files
