@@ -447,10 +447,11 @@ class Metalog(Distribution):
         self._a[: len(a)] = a
         slope = self._slope(self._GRID)
         if not np.all(slope > 0):
-            where = float(special_expit(self._GRID[int(np.argmin(slope))]))
+            bad = self._GRID[slope <= 0]
+            where = float(special_expit(bad[int(np.argmin(np.abs(bad)))]))  # closest to median
             raise ValueError(
                 f"infeasible metalog coefficients {a}: the quantile function is not strictly "
-                f"increasing (it falls near probability {where:.4g})"
+                f"increasing (for example near probability {where:.4g})"
             )
         self._params: dict[str, Any] = {"coefficients": a}
         if self.lower is not None:
