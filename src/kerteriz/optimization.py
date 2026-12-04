@@ -445,6 +445,7 @@ class _Search:
             callback=callback,
             rng=np.random.default_rng(self.seed),
         )
+        self.record("evolution")  # the final state, also when no generation ran
         message = f"differential evolution: {result.message}"
         if continuous and self.best_x is not None and self.evaluations < self.budget:
             message += "; " + self.local(self.best_x, stage="refine", only_continuous=True)
