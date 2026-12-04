@@ -14,7 +14,8 @@ one slice and marks it done here when it finishes.
 - [x] S5b Fitting follow-ups (negative binomial, metalog)
 - [x] S6 Sensitivity analysis (tornado, variance based)
 - [x] S7 Decision trees
-- [ ] S7b Influence diagrams and simulated decision trees
+- [ ] S7b Simulated decision trees
+- [ ] S7c Influence diagrams
 - [ ] S8 Optimization (deterministic)
 - [ ] S9 Optimization under uncertainty
 - [ ] S10 Schedule and cost risk (CPM network plus simulation)
