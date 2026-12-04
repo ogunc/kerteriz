@@ -6,7 +6,7 @@ Example file::
     objective: maximize            # or minimize
     parameters:
       drill_cost: 70
-      p_oil: 0.4
+      p_oil: {type: beta, a: 4, b: 6}   # uncertain: a distribution, as for a model input
     tree:
       type: decision
       name: Drill
@@ -25,6 +25,10 @@ Example file::
 Branch values add up along a path; a branch without a node is an end point. Values and
 probabilities are numbers or expressions over the parameters, evaluated with the safe expression
 evaluator of :mod:`kerteriz.expressions`.
+
+A parameter is a number or a distribution dict, written like a model input. The base value of
+an uncertain parameter is its mean; :meth:`DecisionTree.solve` and the other analyses use base
+values, and :meth:`DecisionTree.simulate` samples the distributions.
 
 Nodes and end points are named by their path: node and branch names joined by ``/`` from the
 root, such as ``Drill/drill/Outcome/oil``.
@@ -46,11 +50,13 @@ import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, ValidationError
 
+from kerteriz.distributions import Distribution, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.model import ModelError, _UniqueKeyLoader
 
 __all__ = [
     "BranchSpec",
+    "ParameterDistributionSpec",
     "DecisionTree",
     "EventValue",
     "NodeSpec",
@@ -75,6 +81,18 @@ class TreeError(ValueError):
 
 Number = StrictInt | StrictFloat
 Quantity = StrictInt | StrictFloat | str
+
+
+DistributionType = Literal[distribution_types()]  # type: ignore[valid-type]
+
+
+class ParameterDistributionSpec(BaseModel):
+    """An uncertain parameter: ``type`` plus that distribution's parameters, as for a model
+    input. Data backed forms (``fit``, ``empirical`` with ``data``) are not available."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: DistributionType = Field(description="Distribution type.")  # type: ignore[valid-type]
 
 
 class BranchSpec(BaseModel):
@@ -126,15 +144,47 @@ class TreeSpec(BaseModel):
     objective: Literal["maximize", "minimize"] = Field(
         default="maximize", description="Whether decisions maximize or minimize value."
     )
-    parameters: dict[str, Number] = Field(
-        default_factory=dict, description="Named numbers used in values and probabilities."
+    parameters: dict[str, Number | ParameterDistributionSpec] = Field(
+        default_factory=dict,
+        description="Named parameters used in values and probabilities: a plain number, or a "
+        "distribution dict for an uncertain parameter.",
     )
     tree: NodeSpec = Field(description="The root node.")
 
 
+ParameterDistributionSpec.model_rebuild()
 BranchSpec.model_rebuild()
 NodeSpec.model_rebuild()
 TreeSpec.model_rebuild()
+
+
+def _short_repr(value: Any, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _check_parameter_values(parameters: Any) -> None:
+    """Reject parameters that are neither a number nor a distribution dict with one short
+    message, before pydantic reports one error line per union branch."""
+    if not isinstance(parameters, Mapping):
+        return  # pydantic reports the wrong type of the whole section
+    allowed = "a number or a distribution dict such as {type: normal, mean: 0, std: 1}"
+    for name, value in parameters.items():
+        given = f"{_short_repr(value)} ({type(value).__name__})"
+        if isinstance(value, bool) or not isinstance(value, int | float | Mapping):
+            raise TreeError(f"parameters.{name}: got {given}; expected {allowed}")
+        if isinstance(value, Mapping):
+            kind = value.get("type")
+            if isinstance(kind, str) and kind in distribution_types():
+                continue
+            if "type" not in value:
+                reason = "a distribution dict needs a 'type' key"
+            elif not isinstance(kind, str):
+                reason = f"distribution 'type' must be a string, got {_short_repr(kind)}"
+            else:
+                known = ", ".join(sorted(distribution_types()))
+                reason = f"unknown distribution type {kind!r}; known types: {known}"
+            raise TreeError(f"parameters.{name}: got {given}; {reason}")
 
 
 def _format_validation_error(exc: ValidationError) -> str:
@@ -189,6 +239,8 @@ class DecisionTree:
         self.spec = spec
         # branch path -> (value expression, probability expression or None)
         self._expressions: dict[str, tuple[Expression | float, Expression | float | None]] = {}
+        self._distributions: dict[str, Distribution] = {}
+        self._base: dict[str, float] = {}
         self._check()
         self._evaluate(self.parameters)  # probabilities and shared events with file values
 
@@ -198,6 +250,7 @@ class DecisionTree:
     def from_dict(cls, d: Mapping[str, Any]) -> DecisionTree:
         if not isinstance(d, Mapping):
             raise TreeError(f"decision tree must be a mapping, got {type(d).__name__}")
+        _check_parameter_values(d.get("parameters"))
         try:
             spec = TreeSpec.model_validate(dict(d))
         except ValidationError as exc:
@@ -251,8 +304,13 @@ class DecisionTree:
 
     @property
     def parameters(self) -> dict[str, float]:
-        """The parameter values of the file."""
-        return dict(self.spec.parameters)
+        """The base parameter values: the numbers of the file, and the mean of each uncertain
+        parameter."""
+        return dict(self._base)
+
+    def distributions(self) -> dict[str, Distribution]:
+        """Name to distribution of the uncertain parameters, in file order."""
+        return dict(self._distributions)
 
     # -- validation ---------------------------------------------------------
 
@@ -263,6 +321,24 @@ class DecisionTree:
                 raise TreeError(f"parameter name {name!r} is not a valid identifier")
             if name in FUNCTIONS:
                 raise TreeError(f"parameter name {name!r} is reserved for a function")
+        for name, value in self.spec.parameters.items():
+            if isinstance(value, ParameterDistributionSpec):
+                try:
+                    dist = from_dict(value.model_dump(mode="json"))
+                except ValueError as exc:
+                    raise TreeError(f"parameter {name!r}: {exc}") from None
+                mean = dist.mean()
+                if not math.isfinite(mean):
+                    raise TreeError(
+                        f"parameter {name!r}: the distribution has no finite mean, which is "
+                        "needed as its base value"
+                    )
+                self._distributions[name] = dist
+                self._base[name] = float(mean)
+            elif not math.isfinite(value):
+                raise TreeError(f"parameter {name!r} must be finite, got {value}")
+            else:
+                self._base[name] = value
         self._check_node(self.spec.tree, self.spec.tree.name)
 
     def _compile(self, path: str, field: str, quantity: Quantity) -> Expression | float:
@@ -307,7 +383,7 @@ class DecisionTree:
                 self._check_node(branch.node, _join(bpath, branch.node.name))
 
     def _resolve_parameters(self, overrides: Mapping[str, Any] | None) -> dict[str, float]:
-        params = {k: float(v) for k, v in self.spec.parameters.items()}
+        params = {k: float(v) for k, v in self._base.items()}
         if overrides is None:
             return params
         if not isinstance(overrides, Mapping):

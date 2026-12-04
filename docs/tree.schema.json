@@ -100,6 +100,40 @@
       ],
       "title": "NodeSpec",
       "type": "object"
+    },
+    "ParameterDistributionSpec": {
+      "additionalProperties": true,
+      "description": "An uncertain parameter: ``type`` plus that distribution's parameters, as for a model\ninput. Data backed forms (``fit``, ``empirical`` with ``data``) are not available.",
+      "properties": {
+        "type": {
+          "description": "Distribution type.",
+          "enum": [
+            "normal",
+            "lognormal",
+            "uniform",
+            "triangular",
+            "pert",
+            "beta",
+            "gamma",
+            "exponential",
+            "weibull",
+            "metalog",
+            "discrete",
+            "empirical",
+            "bernoulli",
+            "binomial",
+            "poisson",
+            "negative_binomial"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ParameterDistributionSpec",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -130,10 +164,13 @@
           },
           {
             "type": "number"
+          },
+          {
+            "$ref": "#/$defs/ParameterDistributionSpec"
           }
         ]
       },
-      "description": "Named numbers used in values and probabilities.",
+      "description": "Named parameters used in values and probabilities: a plain number, or a distribution dict for an uncertain parameter.",
       "title": "Parameters",
       "type": "object"
     },
