@@ -17,7 +17,7 @@ one slice and marks it done here when it finishes.
 - [x] S7b Simulated decision trees
 - [x] S7c Influence diagrams
 - [x] S8 Optimization (deterministic)
-- [ ] S9 Optimization under uncertainty
+- [x] S9 Optimization under uncertainty
 - [ ] S10 Schedule and cost risk (CPM network plus simulation)
 - [ ] S11 Statistics and forecasting
 - [ ] S12 Tabular prediction

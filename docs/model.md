@@ -37,7 +37,7 @@ This model ships in [examples/project_cost](../examples/project_cost).
 | `correlations` | no | Rank correlations between distribution inputs, see [correlation.md](correlation.md). |
 | `decisions` | no | Decision variables an optimizer may set, used in formulas like inputs, see [optimization.md](optimization.md). |
 | `outputs` | no | Name to a formula over inputs, decisions and other outputs. |
-| `optimize` | no | The objective and constraints of an optimization, see [optimization.md](optimization.md). |
+| `optimize` | no | The objective, constraints and, under uncertainty, simulation settings of an optimization, see [optimization.md](optimization.md). |
 
 Unknown keys are rejected at every level, so a typo fails loudly instead of being ignored.
 

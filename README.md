@@ -112,7 +112,40 @@ The model ([examples/production_mix/model.yaml](examples/production_mix/model.ya
 decision variables (integer quantities of three products and a supplier choice), an objective
 and constraints on machine and labour hours. `optimize` searches the decisions with
 differential evolution, holding the uncertain prices and demand at their means; `result.model`
-carries the best decisions and can be simulated. See [docs/optimization.md](docs/optimization.md).
+carries the best decisions and can be simulated.
+
+Under uncertainty the objective is a statistic of a simulated output, and constraints can
+limit statistics and probabilities such as `prob(profit < 0) <= 0.05`. The order quantity
+example ([examples/order_quantity/model.yaml](examples/order_quantity/model.yaml)) maximizes
+the mean profit of a seasonal order with uncertain demand, price, cost and salvage value:
+
+```python
+from scipy import stats
+
+from kerteriz import Model, optimize
+
+model = Model.from_yaml("examples/order_quantity/model.yaml")
+result = optimize(model, seed=1)
+closed_form = stats.norm.ppf((12 - 5) / (12 - 2), loc=500, scale=100)
+print(f"best order quantity = {result.decisions['order_quantity']:.1f}")
+print(f"closed form quantity = {closed_form:.1f}")
+print(f"mean profit = {result.objective:.2f} in sample")
+print(f"mean profit = {result.objective_out_of_sample:.2f} out of sample")
+print(f"{result.evaluations} evaluations, {result.model_runs} model runs")
+```
+
+```text
+best order quantity = 552.5
+closed form quantity = 552.4
+mean profit = 3152.68 in sample
+mean profit = 3151.57 out of sample
+322 evaluations, 322000 model runs
+```
+
+Every candidate is evaluated on the same 1000 samples (common random numbers); the best
+quantity is then checked on 10000 fresh samples. It matches the critical ratio quantity of
+the textbook solution. `frontier` traces the best mean profit for each level of a risk measure
+such as `std(profit)`. See [docs/optimization.md](docs/optimization.md).
 
 **Status: early development**
 
