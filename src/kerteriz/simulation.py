@@ -270,6 +270,35 @@ class Result:
         final value) over the last quarter of the run."""
         return statistics.is_converged(self.values(name), statistic, tolerance)
 
+    # -- sensitivity ----------------------------------------------------------
+
+    def sensitivity(self, output: str) -> pd.DataFrame:
+        """Which inputs drive ``output``, from the existing samples (no extra model runs).
+
+        One row per sampled input, most important first: ``spearman`` (rank correlation with
+        the output), ``src`` and ``srrc`` (standardized regression coefficients on values and
+        on ranks), ``contribution`` (``srrc**2`` normalized to sum to 1),
+        ``signed_contribution`` and ``note``. The R squared of both regressions are in
+        ``table.attrs["r_squared"]`` and ``table.attrs["r_squared_rank"]``. See
+        :func:`kerteriz.sensitivity.sample_sensitivity`.
+        """
+        from kerteriz.sensitivity import sample_sensitivity
+
+        return sample_sensitivity(self.samples, self.input_names, self.output_names, output)
+
+    def tornado(
+        self, output: str, statistic: str = "mean", low: float = 10, high: float = 90
+    ) -> pd.DataFrame:
+        """Output ``statistic`` over the samples where each input is at or below its ``low``
+        percentile and at or above its ``high`` percentile, with columns ``input``,
+        ``low_value``, ``high_value``, ``base``, ``swing`` and ``note``, sorted by
+        ``|swing|``. See :func:`kerteriz.sensitivity.sample_tornado`."""
+        from kerteriz.sensitivity import sample_tornado
+
+        return sample_tornado(
+            self.samples, self.input_names, self.output_names, output, statistic, low, high
+        )
+
     # -- save, load, rerun --------------------------------------------------
 
     def save(self, folder: str | PathLike[str]) -> Path:
