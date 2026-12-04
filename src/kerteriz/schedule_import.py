@@ -1,6 +1,7 @@
 """Read a project plan into a :class:`kerteriz.Schedule`.
 
-:func:`read_mspdi` reads the project XML exchange format (MSPDI). Both return an
+:func:`read_mspdi` reads the project XML exchange format (MSPDI) and :func:`read_xer` the
+tab separated XER format. Both return an
 :class:`ImportedSchedule`: the ``schedule`` and an ``ImportReport`` of what was read and what
 was left out.
 
@@ -25,12 +26,14 @@ from kerteriz.expressions import FUNCTIONS
 from kerteriz.schedule import DAY_NAMES, RESERVED, Schedule, ScheduleError
 
 __all__ = [
+    "XER_FORMAT",
     "XML_FORMAT",
     "ImportReport",
     "ImportWarning",
     "ImportedSchedule",
     "ScheduleImportError",
     "read_mspdi",
+    "read_xer",
 ]
 
 XML_FORMAT = "project XML exchange format (MSPDI)"
@@ -482,3 +485,346 @@ def _xml_exception(
         )
         return
     plan.holidays.update(_date_range(first, last))
+
+
+# ---------------------------------------------------------------------------
+# XER
+# ---------------------------------------------------------------------------
+
+XER_FORMAT = "XER"
+XER_LINK_TYPES = {"PR_FS": "FS", "PR_SS": "SS", "PR_FF": "FF", "PR_SF": "SF"}
+XER_SKIPPED_TYPES = {"TT_WBS": "WBS summary", "TT_LOE": "level of effort"}
+XER_MILESTONE_TYPES = {"TT_Mile", "TT_FinMile"}
+XER_TASK_TYPES = {"TT_Task", "TT_Rsrc", "TT_WBS", "TT_LOE", *XER_MILESTONE_TYPES}
+XER_DAY_NUMBERS = {
+    "1": "sun",
+    "2": "mon",
+    "3": "tue",
+    "4": "wed",
+    "5": "thu",
+    "6": "fri",
+    "7": "sat",
+}
+XER_DATE_ORIGIN = dt.date(1899, 12, 30)  # calendar exception dates count days from here
+DEFAULT_HOURS_PER_DAY = 8.0
+
+
+def _xer_tables(path: Path) -> dict[str, list[dict[str, str]]]:
+    """The tables of an XER file: name to rows, each row a dict of field to text."""
+    data = _read_bytes(path)
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:  # pragma: no cover - cp1252 leaves few bytes undecodable
+        raise ScheduleImportError(f"{path}: the file is neither UTF-8 nor cp1252 text")
+    lines = text.splitlines()
+    first = next((line for line in lines if line.strip()), "")
+    if not first.startswith("ERMHDR"):
+        raise ScheduleImportError(f"{path}: not an XER file: the first line must start with ERMHDR")
+    tables: dict[str, list[dict[str, str]]] = {}
+    table: str | None = None
+    fields: list[str] | None = None
+    for number, line in enumerate(lines, start=1):
+        if not line.strip() or line.startswith("ERMHDR"):
+            continue
+        parts = line.split("\t")
+        marker = parts[0].strip()
+        if marker == "%T":
+            if len(parts) < 2 or not parts[1].strip():
+                raise ScheduleImportError(f"{path}, line {number}: %T needs a table name")
+            table = parts[1].strip()
+            fields = None
+            tables.setdefault(table, [])
+        elif marker == "%F":
+            if table is None:
+                raise ScheduleImportError(f"{path}, line {number}: %F before any %T table line")
+            fields = [f.strip() for f in parts[1:]]
+        elif marker == "%R":
+            if table is None or fields is None:
+                raise ScheduleImportError(
+                    f"{path}, line {number}: %R before the %T and %F lines of its table"
+                )
+            values = parts[1:]
+            if len(values) > len(fields):
+                raise ScheduleImportError(
+                    f"{path}, line {number}: {len(values)} values for the {len(fields)} "
+                    f"fields of table {table}"
+                )
+            values += [""] * (len(fields) - len(values))
+            tables[table].append(dict(zip(fields, values, strict=True)))
+        elif marker == "%E":
+            break
+        else:
+            raise ScheduleImportError(
+                f"{path}, line {number}: expected a line starting with %T, %F, %R or %E, got "
+                f"{line[:40]!r}"
+            )
+    for required in ("PROJECT", "TASK"):
+        if required not in tables:
+            raise ScheduleImportError(f"{path}: the file has no {required} table")
+    return tables
+
+
+def _xer_float(row: dict[str, str], name: str, where: str) -> float | None:
+    text = row.get(name, "").strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        raise ScheduleImportError(f"{where}: {name} must be a number, got {text!r}") from None
+    if not math.isfinite(value):
+        raise ScheduleImportError(f"{where}: {name} must be finite, got {text!r}")
+    return value
+
+
+def _xer_date(text: str, where: str) -> dt.date | None:
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        return dt.datetime.fromisoformat(text).date()
+    except ValueError:
+        raise ScheduleImportError(f"{where}: invalid date {text!r}") from None
+
+
+class _Node:
+    """A node of the nested calendar data: ``(0||name(params)(children))``."""
+
+    __slots__ = ("name", "params", "children")
+
+    def __init__(self, name: str, params: str, children: list[_Node]) -> None:
+        self.name = name
+        self.params = params
+        self.children = children
+
+    def find(self, name: str) -> _Node | None:
+        for child in self.children:
+            if child.name == name:
+                return child
+            found = child.find(name)
+            if found is not None:
+                return found
+        return None
+
+
+def _parse_calendar_data(text: str) -> _Node:
+    """Parse the nested calendar data text; raises ``ValueError`` when it does not follow the
+    layout."""
+    pos = 0
+
+    def skip() -> None:
+        nonlocal pos
+        while pos < len(text) and (text[pos].isspace() or text[pos] == "\x7f"):
+            pos += 1
+
+    def node() -> _Node:
+        nonlocal pos
+        skip()
+        if text[pos] != "(":
+            raise ValueError(f"expected '(' at {pos}")
+        bars = text.index("||", pos)
+        open_params = text.index("(", bars)
+        name = text[bars + 2 : open_params].strip()
+        close_params = text.index(")", open_params)
+        params = text[open_params + 1 : close_params]
+        pos = close_params + 1
+        skip()
+        if text[pos] != "(":
+            raise ValueError(f"expected '(' at {pos}")
+        pos += 1
+        children = []
+        skip()
+        while text[pos] != ")":
+            children.append(node())
+            skip()
+        pos += 1
+        skip()
+        if text[pos] != ")":
+            raise ValueError(f"expected ')' at {pos}")
+        pos += 1
+        return _Node(name, params, children)
+
+    try:
+        return node()
+    except IndexError:
+        raise ValueError("unexpected end of calendar data") from None
+
+
+def _xer_calendar(row: dict[str, str] | None, plan: _Plan, report: ImportReport) -> None:
+    """Working weekdays and holidays of the project's default calendar."""
+    if row is None:
+        report.warn(
+            "calendar",
+            "the project's default calendar was not found; Monday to Friday without holidays "
+            "is used",
+        )
+        return
+    name = row.get("clndr_name", "") or row.get("clndr_id", "")
+    try:
+        root = _parse_calendar_data(row.get("clndr_data", ""))
+        week = root.find("DaysOfWeek")
+        if week is None:
+            raise ValueError("no DaysOfWeek")
+        days = {XER_DAY_NUMBERS[c.name]: bool(c.children) for c in week.children}
+    except (ValueError, KeyError):
+        report.warn(
+            "calendar",
+            f"the calendar data of the default calendar {name!r} could not be read; Monday to "
+            "Friday without holidays is used",
+        )
+        return
+    working = [day for day in DAY_NAMES if days.get(day, day in DEFAULT_WORKING_DAYS)]
+    if not working:
+        report.warn(
+            "calendar",
+            f"the default calendar {name!r} has no working weekday; Monday to Friday is used",
+        )
+        working = list(DEFAULT_WORKING_DAYS)
+    plan.working_days = working
+    exceptions = root.find("Exceptions")
+    for child in exceptions.children if exceptions is not None else []:
+        match = re.fullmatch(r"\s*d\|(\d+)\s*", child.params)
+        if match is None:
+            report.warn("calendar", f"calendar {name!r}: an unreadable exception is left out")
+            continue
+        day = XER_DATE_ORIGIN + dt.timedelta(days=int(match.group(1)))
+        if child.children:
+            report.warn(
+                "calendar",
+                f"calendar {name!r}: the working exception on {day} is not carried over",
+            )
+        else:
+            plan.holidays.add(day)
+
+
+def read_xer(path: str | PathLike[str], project: str | None = None) -> ImportedSchedule:
+    """Read a plan in the XER format.
+
+    ``project`` selects one project, by short name or id, in a file that holds several; it is
+    required then. Carried over: the project name and planned start; activities, without WBS
+    summary and level of effort activities; milestones as zero duration; original durations
+    and lags in working days, from the hours per day of the activity's calendar (else the
+    project's default calendar, else 8); the four relationship types with their lags; the
+    working weekdays and holidays of the project's default calendar; expenses as task fixed
+    costs. See the report for what is left out.
+    """
+    p = Path(path)
+    tables = _xer_tables(p)
+    where = str(p)
+    projects = tables["PROJECT"]
+    if not projects:
+        raise ScheduleImportError(f"{where}: the PROJECT table is empty")
+    if project is None:
+        if len(projects) > 1:
+            listed = ", ".join(
+                f"{row.get('proj_short_name', '')!r} (id {row.get('proj_id', '')})"
+                for row in projects
+            )
+            raise ScheduleImportError(
+                f"{where} holds {len(projects)} projects; choose one with project=...: {listed}"
+            )
+        chosen = projects[0]
+    else:
+        matches = [
+            row
+            for row in projects
+            if project in (row.get("proj_short_name", ""), row.get("proj_id", ""))
+        ]
+        if not matches:
+            listed = ", ".join(repr(row.get("proj_short_name", "")) for row in projects)
+            raise ScheduleImportError(f"{where}: no project {project!r}; projects: {listed}")
+        chosen = matches[0]
+    proj_id = chosen.get("proj_id", "")
+    name = chosen.get("proj_short_name", "") or p.stem
+    for row in tables.get("PROJWBS", []):
+        if row.get("proj_id") == proj_id and row.get("proj_node_flag") == "Y":
+            name = row.get("wbs_name", "") or name
+            break
+    report = ImportReport(XER_FORMAT, name)
+    plan = _Plan(
+        name=name,
+        start=_xer_date(chosen.get("plan_start_date", ""), f"{where}: plan_start_date"),
+    )
+
+    calendars = {row.get("clndr_id", ""): row for row in tables.get("CALENDAR", [])}
+    default_id = chosen.get("clndr_id", "")
+    if default_id not in calendars:
+        default_id = next(
+            (cid for cid, row in calendars.items() if row.get("default_flag") == "Y"), ""
+        )
+    default = calendars.get(default_id)
+    _xer_calendar(default, plan, report)
+
+    def hours_per_day(calendar_id: str) -> float:
+        for row in (calendars.get(calendar_id), default):
+            if row is not None:
+                value = _xer_float(row, "day_hr_cnt", f"{where}: calendar {calendar_id}")
+                if value is not None and value > 0:
+                    return value
+        return DEFAULT_HOURS_PER_DAY
+
+    costs: dict[str, float] = {}
+    for row in tables.get("PROJCOST", []):
+        if row.get("proj_id") == proj_id:
+            value = _xer_float(row, "target_cost", f"{where}: expense") or 0.0
+            costs[row.get("task_id", "")] = costs.get(row.get("task_id", ""), 0.0) + value
+
+    used: set[str] = set()
+    hours: dict[str, float] = {}
+    for row in tables["TASK"]:
+        if row.get("proj_id") != proj_id:
+            continue
+        task_id = row.get("task_id", "")
+        if not task_id:
+            raise ScheduleImportError(f"{where}: an activity has no task_id")
+        code = row.get("task_code", "") or task_id
+        label = row.get("task_name", "")
+        task_where = f"{where}: activity {code} ({label!r})"
+        if task_id in plan.labels:
+            raise ScheduleImportError(f"{where}: task_id {task_id} is used more than once")
+        plan.labels[task_id] = label
+        hours[task_id] = hours_per_day(row.get("clndr_id", ""))
+        kind = row.get("task_type", "")
+        if kind not in XER_TASK_TYPES:
+            raise ScheduleImportError(f"{task_where}: unknown activity type {kind!r}")
+        if kind in XER_SKIPPED_TYPES:
+            plan.skipped[task_id] = label
+            report.skip_task(XER_SKIPPED_TYPES[kind])
+            continue
+        milestone = kind in XER_MILESTONE_TYPES
+        duration = 0.0
+        if not milestone:
+            value = _xer_float(row, "target_drtn_hr_cnt", task_where) or 0.0
+            if value < 0:
+                raise ScheduleImportError(f"{task_where}: negative original duration {value}")
+            duration = value / hours[task_id]
+        plan.tasks[task_id] = _Task(
+            key=_identifier(code, used),
+            label=label,
+            duration=duration,
+            milestone=milestone,
+            cost=costs.get(task_id, 0.0),
+        )
+
+    for row in tables.get("TASKPRED", []):
+        task_id = row.get("task_id", "")
+        if task_id not in plan.labels:
+            continue  # a relationship of another project
+        pred = row.get("pred_task_id", "")
+        link_where = f"{where}: relationship {row.get('task_pred_id', '')}"
+        if row.get("pred_proj_id", proj_id) not in ("", proj_id):
+            report.skip_link("other project")
+            continue
+        kind = row.get("pred_type", "PR_FS") or "PR_FS"
+        if kind not in XER_LINK_TYPES:
+            raise ScheduleImportError(
+                f"{link_where}: unknown relationship type {kind!r}; expected PR_FS, PR_SS, "
+                "PR_FF or PR_SF"
+            )
+        lag = (_xer_float(row, "lag_hr_cnt", link_where) or 0.0) / hours[task_id]
+        plan.links.append(_Link(task_id, pred, XER_LINK_TYPES[kind], lag))
+    return _assemble(plan, report)
