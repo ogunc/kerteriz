@@ -528,7 +528,7 @@ class _Search:
                     "left": lv,
                     "right": rv,
                     "satisfied": bool(c.violation(lv, rv) <= p.tolerance * scale),
-                    "slack": float(c.slack(lv, rv)),
+                    "slack": float(c.slack(lv, rv)) + 0.0,  # + 0.0 turns -0.0 into 0.0
                 }
             )
         table = pd.DataFrame(rows, columns=["expression", "left", "right", "satisfied", "slack"])
