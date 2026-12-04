@@ -194,6 +194,42 @@ def _check_parameter_values(parameters: Any) -> None:
             raise TreeError(f"parameters.{name}: got {given}; {reason}")
 
 
+def _parameter_values(
+    parameters: Mapping[str, Any],
+) -> tuple[dict[str, Distribution], dict[str, float]]:
+    """Check parameter names and build the uncertain parameters.
+
+    Returns the distributions of the uncertain parameters and the base value of every
+    parameter: the number itself, or the mean of the distribution.
+    """
+    distributions: dict[str, Distribution] = {}
+    base: dict[str, float] = {}
+    for name in parameters:
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise TreeError(f"parameter name {name!r} is not a valid identifier")
+        if name in FUNCTIONS:
+            raise TreeError(f"parameter name {name!r} is reserved for a function")
+    for name, value in parameters.items():
+        if isinstance(value, ParameterDistributionSpec):
+            try:
+                dist = from_dict(value.model_dump(mode="json"))
+            except ValueError as exc:
+                raise TreeError(f"parameter {name!r}: {exc}") from None
+            mean = dist.mean()
+            if not math.isfinite(mean):
+                raise TreeError(
+                    f"parameter {name!r}: the distribution has no finite mean, which is "
+                    "needed as its base value"
+                )
+            distributions[name] = dist
+            base[name] = float(mean)
+        elif not math.isfinite(value):
+            raise TreeError(f"parameter {name!r} must be finite, got {value}")
+        else:
+            base[name] = value
+    return distributions, base
+
+
 def _format_validation_error(exc: ValidationError) -> str:
     lines = []
     for err in exc.errors():
@@ -323,29 +359,7 @@ class DecisionTree:
 
     def _check(self) -> None:
         """Checks that do not depend on parameter values; parses every expression."""
-        for name in self.spec.parameters:
-            if not name.isidentifier() or keyword.iskeyword(name):
-                raise TreeError(f"parameter name {name!r} is not a valid identifier")
-            if name in FUNCTIONS:
-                raise TreeError(f"parameter name {name!r} is reserved for a function")
-        for name, value in self.spec.parameters.items():
-            if isinstance(value, ParameterDistributionSpec):
-                try:
-                    dist = from_dict(value.model_dump(mode="json"))
-                except ValueError as exc:
-                    raise TreeError(f"parameter {name!r}: {exc}") from None
-                mean = dist.mean()
-                if not math.isfinite(mean):
-                    raise TreeError(
-                        f"parameter {name!r}: the distribution has no finite mean, which is "
-                        "needed as its base value"
-                    )
-                self._distributions[name] = dist
-                self._base[name] = float(mean)
-            elif not math.isfinite(value):
-                raise TreeError(f"parameter {name!r} must be finite, got {value}")
-            else:
-                self._base[name] = value
+        self._distributions, self._base = _parameter_values(self.spec.parameters)
         self._check_node(self.spec.tree, self.spec.tree.name)
 
     def _compile(self, path: str, field: str, quantity: Quantity) -> Expression | float:
