@@ -1,5 +1,85 @@
 {
   "$defs": {
+    "CorrelationPairSpec": {
+      "additionalProperties": false,
+      "description": "A rank correlation between two inputs.",
+      "properties": {
+        "between": {
+          "description": "The two distribution inputs.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "title": "Between",
+          "type": "array"
+        },
+        "value": {
+          "description": "Spearman rank correlation.",
+          "maximum": 1,
+          "minimum": -1,
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "between",
+        "value"
+      ],
+      "title": "CorrelationPairSpec",
+      "type": "object"
+    },
+    "CorrelationsSpec": {
+      "additionalProperties": false,
+      "description": "Rank correlations between distribution inputs. Pairs not listed are 0.",
+      "properties": {
+        "method": {
+          "default": "iman_conover",
+          "description": "Dependence method.",
+          "enum": [
+            "iman_conover",
+            "gaussian_copula",
+            "t_copula"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "df": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Degrees of freedom, t_copula only.",
+          "title": "Df"
+        },
+        "adjust": {
+          "default": false,
+          "description": "Replace an invalid matrix by the nearest valid one instead of failing.",
+          "title": "Adjust",
+          "type": "boolean"
+        },
+        "pairs": {
+          "description": "Correlated pairs.",
+          "items": {
+            "$ref": "#/$defs/CorrelationPairSpec"
+          },
+          "minItems": 1,
+          "title": "Pairs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pairs"
+      ],
+      "title": "CorrelationsSpec",
+      "type": "object"
+    },
     "DataSourceSpec": {
       "additionalProperties": false,
       "description": "A tabular data file.",
@@ -91,6 +171,18 @@
       "description": "Inputs: a plain number is a constant, a dict is a distribution.",
       "title": "Inputs",
       "type": "object"
+    },
+    "correlations": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CorrelationsSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Rank correlations between distribution inputs."
     },
     "outputs": {
       "additionalProperties": {

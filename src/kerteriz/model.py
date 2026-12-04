@@ -12,6 +12,10 @@ Example file::
       material: {type: normal, mean: 50, std: 5}
       delay:    {type: empirical, data: history, column: delay_days}
       rate:     12.5                   # a plain number is a constant
+    correlations:                      # optional; Spearman rank correlations
+      method: iman_conover
+      pairs:
+        - {between: [labour, material], value: 0.6}
     outputs:
       total: labour + material + delay * rate
       over_budget: total > 200
@@ -36,11 +40,20 @@ import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, ValidationError
 
+from kerteriz.correlation import DEPENDENCE_METHODS, Correlation
 from kerteriz.data import DataSourceError, load_table, table_column
 from kerteriz.distributions import Distribution, Empirical, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, parse
 
-__all__ = ["DataSourceSpec", "DistributionSpec", "Model", "ModelError", "ModelSpec"]
+__all__ = [
+    "CorrelationPairSpec",
+    "CorrelationsSpec",
+    "DataSourceSpec",
+    "DistributionSpec",
+    "Model",
+    "ModelError",
+    "ModelSpec",
+]
 
 
 class ModelError(ValueError):
@@ -78,6 +91,38 @@ class DistributionSpec(BaseModel):
 
 Constant = StrictInt | StrictFloat
 
+CorrelationMethod = Literal[DEPENDENCE_METHODS]  # type: ignore[valid-type]
+
+
+class CorrelationPairSpec(BaseModel):
+    """A rank correlation between two inputs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    between: list[str] = Field(
+        description="The two distribution inputs.", min_length=2, max_length=2
+    )
+    value: float = Field(description="Spearman rank correlation.", ge=-1, le=1, strict=True)
+
+
+class CorrelationsSpec(BaseModel):
+    """Rank correlations between distribution inputs. Pairs not listed are 0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: CorrelationMethod = Field(  # type: ignore[valid-type]
+        default="iman_conover", description="Dependence method."
+    )
+    df: float | None = Field(
+        default=None, description="Degrees of freedom, t_copula only.", gt=0, strict=True
+    )
+    adjust: bool = Field(
+        default=False,
+        description="Replace an invalid matrix by the nearest valid one instead of failing.",
+        strict=True,
+    )
+    pairs: list[CorrelationPairSpec] = Field(description="Correlated pairs.", min_length=1)
+
 
 class ModelSpec(BaseModel):
     """The model file format."""
@@ -94,6 +139,9 @@ class ModelSpec(BaseModel):
     inputs: dict[str, Constant | DistributionSpec] = Field(
         default_factory=dict,
         description="Inputs: a plain number is a constant, a dict is a distribution.",
+    )
+    correlations: CorrelationsSpec | None = Field(
+        default=None, description="Rank correlations between distribution inputs."
     )
     outputs: dict[str, str] = Field(
         default_factory=dict,
@@ -220,6 +268,7 @@ class Model:
         self._callables: dict[str, _CallableOutput] = {}
         self._expressions: dict[str, Expression] = {}
         self._distributions: dict[str, Distribution] = {}
+        self._correlation: Correlation | None = None
         self._validate()
 
     # -- construction -------------------------------------------------------
@@ -302,6 +351,11 @@ class Model:
         """Uncertain inputs as distributions, in file order, ready for ``sample``."""
         return dict(self._distributions)
 
+    def correlation(self) -> Correlation | None:
+        """The rank correlation between inputs, ready for ``sample(..., correlation=...)``,
+        or ``None`` when the model has no ``correlations`` section."""
+        return self._correlation
+
     # -- validation ---------------------------------------------------------
 
     def _table(self, source: str) -> pd.DataFrame:
@@ -364,6 +418,8 @@ class Model:
             elif not np.isfinite(value):
                 raise ModelError(f"input {name!r}: constant must be finite, got {value}")
 
+        self._correlation = self._build_correlation()
+
         for name, text in spec.outputs.items():
             try:
                 self._expressions[name] = parse(text)
@@ -378,6 +434,28 @@ class Model:
                     f"output {name!r} uses undefined name(s) {', '.join(map(repr, unknown))}"
                 )
         self._order = self._dependency_order()
+
+    def _build_correlation(self) -> Correlation | None:
+        c = self.spec.correlations
+        if c is None:
+            return None
+        for pair in c.pairs:
+            a, b = pair.between
+            for name in (a, b):
+                if name not in self.spec.inputs:
+                    raise ModelError(f"correlations: pair {a}-{b}: {name!r} is not an input")
+                if name not in self._distributions:
+                    raise ModelError(
+                        f"correlations: pair {a}-{b}: input {name!r} is a constant and "
+                        "cannot be correlated"
+                    )
+        used = {name for pair in c.pairs for name in pair.between}
+        names = [n for n in self._distributions if n in used]
+        pairs = [(p.between[0], p.between[1], p.value) for p in c.pairs]
+        try:
+            return Correlation.from_pairs(names, pairs, c.method, c.df, c.adjust)
+        except ValueError as exc:
+            raise ModelError(f"correlations: {exc}") from None
 
     def _dependencies(self) -> dict[str, list[str]]:
         outputs = set(self.output_names)

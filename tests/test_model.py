@@ -470,7 +470,14 @@ def test_example_data_has_about_30_rows():
 def test_json_schema_shape():
     schema = Model.json_schema()
     assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"name", "description", "data", "inputs", "outputs"}
+    assert set(schema["properties"]) == {
+        "name",
+        "description",
+        "data",
+        "inputs",
+        "correlations",
+        "outputs",
+    }
     assert schema["required"] == ["name"]
 
 

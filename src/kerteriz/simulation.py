@@ -107,7 +107,12 @@ def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | Non
     distributions = model.distributions()
     if not distributions and not model.output_names:
         raise ValueError(f"model {model.name!r} has no uncertain inputs and no outputs")
-    draws = sample(distributions, n, method=method, seed=seed) if distributions else {}
+    correlation = model.correlation()
+    draws = (
+        sample(distributions, n, method=method, seed=seed, correlation=correlation)
+        if distributions
+        else {}
+    )
     outputs = model.evaluate(draws)
 
     columns: dict[str, np.ndarray] = dict(draws)
@@ -125,6 +130,7 @@ def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | Non
         "inputs": list(distributions),
         "outputs": list(outputs),
         "constants": dict(model.constants()),
+        "correlation": correlation.to_dict() if correlation is not None else None,
     }
     return Result(samples, info, model=model)
 
@@ -139,7 +145,8 @@ class Result:
         row per sample.
     info:
         Run information: model name, ``n``, ``method``, ``seed``, kerteriz version, UTC
-        timestamp, input names, output names and the constant inputs.
+        timestamp, input names, output names, the constant inputs and the correlation
+        (method, ``df``, names, requested and used matrix; ``None`` without correlations).
     model:
         The model that was run, or ``None`` when it is not available (a loaded result whose
         model has Python callable outputs).
@@ -190,6 +197,21 @@ class Result:
         return self.samples[name].to_numpy()
 
     # -- statistics ---------------------------------------------------------
+
+    def correlation(
+        self, kind: str = "spearman", names: Sequence[str] | None = None
+    ) -> pd.DataFrame:
+        """Achieved correlation matrix of the samples, ``"spearman"`` (rank) or ``"pearson"``.
+
+        Covers every input and output (booleans as 0/1), or only ``names``. A variable with a
+        single value has no correlation (``NaN``).
+        """
+        if kind not in ("spearman", "pearson"):
+            raise ValueError(f"kind must be 'spearman' or 'pearson', got {kind!r}")
+        columns = list(self.samples.columns) if names is None else list(names)
+        for name in columns:
+            self.values(name)  # clear error for unknown names
+        return self.samples[columns].astype(float).corr(method=kind)
 
     def summary(
         self, percentiles: Sequence[float] = statistics.DEFAULT_PERCENTILES
