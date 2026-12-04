@@ -1,0 +1,82 @@
+# Drill for oil, with the option to buy a seismic test first.
+# The test reads "good" or "bad"; reliability is the chance it reads right:
+#   P(good | oil) = P(bad | dry) = reliability.
+# The probabilities after a test result follow from Bayes' rule over the parameters.
+name: drill_or_not
+objective: maximize
+parameters:
+  drill_cost: 70
+  oil_value: 250
+  p_oil: 0.4
+  test_cost: 10
+  reliability: 0.8
+tree:
+  type: decision
+  name: Test
+  branches:
+    - name: seismic_test
+      value: -test_cost
+      node:
+        type: chance
+        name: Test result
+        branches:
+          - name: good
+            probability: p_oil * reliability + (1 - p_oil) * (1 - reliability)
+            node:
+              type: decision
+              name: Drill after good result
+              branches:
+                - name: drill
+                  value: -drill_cost
+                  node:
+                    type: chance
+                    name: Oil after good result
+                    branches:
+                      - name: oil
+                        probability: p_oil * reliability / (p_oil * reliability + (1 - p_oil) * (1 - reliability))
+                        value: oil_value
+                      - name: dry
+                        probability: (1 - p_oil) * (1 - reliability) / (p_oil * reliability + (1 - p_oil) * (1 - reliability))
+                        value: 0
+                - name: walk_away
+                  value: 0
+          - name: bad
+            probability: p_oil * (1 - reliability) + (1 - p_oil) * reliability
+            node:
+              type: decision
+              name: Drill after bad result
+              branches:
+                - name: drill
+                  value: -drill_cost
+                  node:
+                    type: chance
+                    name: Oil after bad result
+                    branches:
+                      - name: oil
+                        probability: p_oil * (1 - reliability) / (p_oil * (1 - reliability) + (1 - p_oil) * reliability)
+                        value: oil_value
+                      - name: dry
+                        probability: (1 - p_oil) * reliability / (p_oil * (1 - reliability) + (1 - p_oil) * reliability)
+                        value: 0
+                - name: walk_away
+                  value: 0
+    - name: no_test
+      value: 0
+      node:
+        type: decision
+        name: Drill
+        branches:
+          - name: drill
+            value: -drill_cost
+            node:
+              type: chance
+              name: Oil
+              branches:
+                - name: oil
+                  probability: p_oil
+                  value: oil_value
+                - name: dry
+                  probability: 1 - p_oil
+                  value: 0
+          - name: walk_away
+            value: 0
