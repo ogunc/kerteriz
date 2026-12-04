@@ -40,6 +40,7 @@ from kerteriz.distributions import (
     Exponential,
     Gamma,
     LogNormal,
+    Metalog,
     NegativeBinomial,
     Normal,
     Poisson,
@@ -53,6 +54,7 @@ __all__ = [
     "CRITERIA",
     "DISCRETE_FAMILIES",
     "FitResult",
+    "OPTIONAL_FAMILIES",
     "PERCENTILE_TYPES",
     "QQ",
     "fit",
@@ -70,7 +72,9 @@ CONTINUOUS_FAMILIES = (
     "weibull",
 )
 DISCRETE_FAMILIES = ("poisson", "negative_binomial", "bernoulli")
-FAMILIES = CONTINUOUS_FAMILIES + DISCRETE_FAMILIES
+# Fitted only when named in ``candidates``.
+OPTIONAL_FAMILIES = ("metalog",)
+FAMILIES = CONTINUOUS_FAMILIES + DISCRETE_FAMILIES + OPTIONAL_FAMILIES
 CRITERIA = ("aic", "bic", "ks")
 MIN_VALUES = 5
 
@@ -238,6 +242,44 @@ def _fit_negative_binomial(x: np.ndarray) -> tuple[Distribution, Any]:
     return dist, stats.nbinom(dispersion, dispersion / (dispersion + mean))
 
 
+METALOG_DATA_TERMS = 4
+
+
+def _metalog_basis(p: np.ndarray, terms: int) -> np.ndarray:
+    """Rows ``[1, L, (p - 0.5) L, p - 0.5, (p - 0.5)**2][:terms]`` with ``L = logit(p)``."""
+    L = np.log(p) - np.log1p(-p)
+    c = p - 0.5
+    return np.column_stack([np.ones_like(p), L, c * L, c, c * c])[:, :terms]
+
+
+def _metalog_target(x: np.ndarray, lower: float | None, upper: float | None) -> np.ndarray:
+    """Values mapped to the metalog function ``M``: the inverse of the bounded transform."""
+    if lower is not None and upper is not None:
+        return np.log(x - lower) - np.log(upper - x)
+    if lower is not None:
+        return np.log(x - lower)
+    if upper is not None:
+        return -np.log(upper - x)
+    return x
+
+
+def _metalog_least_squares(
+    p: np.ndarray, x: np.ndarray, terms: int, lower: float | None, upper: float | None
+) -> Metalog:
+    """Metalog whose quantile function fits ``(p, x)`` by linear least squares.
+
+    Raises ``ValueError`` if the coefficients are infeasible."""
+    coef, *_ = np.linalg.lstsq(_metalog_basis(p, terms), _metalog_target(x, lower, upper))
+    return Metalog([float(c) for c in coef], lower=lower, upper=upper)
+
+
+def _fit_metalog(x: np.ndarray) -> tuple[Distribution, Any]:
+    n = x.size
+    positions = (np.arange(1, n + 1) - 0.5) / n
+    dist = _metalog_least_squares(positions, np.sort(x), METALOG_DATA_TERMS, None, None)
+    return dist, dist  # a Metalog has the cdf and logpdf the scoring needs
+
+
 def _fit_bernoulli(x: np.ndarray) -> tuple[Distribution, Any]:
     p = float(np.mean(x))
     return Bernoulli(p), stats.bernoulli(p)
@@ -257,6 +299,7 @@ _FAMILIES: dict[str, _Family] = {
         _Family("poisson", 1, True, _counts, _fit_poisson),
         _Family("negative_binomial", 2, True, _overdispersed, _fit_negative_binomial),
         _Family("bernoulli", 1, True, _zero_one, _fit_bernoulli),
+        _Family("metalog", METALOG_DATA_TERMS, False, _any, _fit_metalog),
     )
 }
 
@@ -506,7 +549,16 @@ def fit(
 # Fitting from percentile estimates
 # ---------------------------------------------------------------------------
 
-PERCENTILE_TYPES = ("normal", "lognormal", "triangular", "pert", "gamma", "weibull", "beta")
+PERCENTILE_TYPES = (
+    "normal",
+    "lognormal",
+    "triangular",
+    "pert",
+    "gamma",
+    "weibull",
+    "beta",
+    "metalog",
+)
 _FREE_PARAMETERS = {
     "normal": 2,
     "lognormal": 2,
@@ -603,12 +655,55 @@ def _percentile_model(
     return starts, build
 
 
+def _miss_message(kind: str, tolerance: float, p: np.ndarray, x: np.ndarray, got: Any) -> str:
+    listed = ", ".join(
+        f"p{100 * a:g}: wanted {b:g}, got {c:.6g}" for a, b, c in zip(p, x, got, strict=True)
+    )
+    return (
+        f"{kind} cannot match the points within tolerance {tolerance:g} of their spread; "
+        f"closest fit: {listed}"
+    )
+
+
+def _fit_percentiles_metalog(
+    p: np.ndarray, x: np.ndarray, lower: float | None, upper: float | None, tolerance: float
+) -> Metalog:
+    if p.size < Metalog.MIN_TERMS:
+        raise ValueError(f"metalog needs at least {Metalog.MIN_TERMS} points, got {p.size}")
+    if lower is not None and upper is not None and not lower < upper:
+        raise ValueError(f"metalog needs lower < upper, got lower={lower:g}, upper={upper:g}")
+    if (lower is not None and not x[0] > lower) or (upper is not None and not x[-1] < upper):
+        bounds = ", ".join(
+            f"{name}={value:g}" for name, value in (("lower", lower), ("upper", upper))
+            if value is not None
+        )  # fmt: skip
+        raise ValueError(f"metalog needs every value strictly inside its bounds ({bounds})")
+    terms = min(p.size, Metalog.MAX_TERMS)
+    try:
+        dist = _metalog_least_squares(p, x, terms, lower, upper)
+    except ValueError as exc:
+        raise ValueError(
+            f"the {terms} term metalog through these points is infeasible: {exc}. "
+            "Revisit the estimates or give fewer points"
+        ) from None
+    achieved = np.asarray(dist.ppf(p), dtype=float)
+    if not np.all(np.abs(achieved - x) / float(x[-1] - x[0]) <= tolerance):
+        raise ValueError(
+            f"the {terms} term least squares fit misses a point: "
+            + _miss_message("metalog", tolerance, p, x, achieved)
+        )
+    return dist
+
+
 def fit_percentiles(
     points: Mapping[float, float],
     type: str,  # noqa: A002 - matches the dict form key
     low: float | None = None,
     high: float | None = None,
     tolerance: float = 0.01,
+    *,
+    lower: float | None = None,
+    upper: float | None = None,
 ) -> Distribution:
     """Distribution of ``type`` whose percentiles match ``points``.
 
@@ -618,22 +713,39 @@ def fit_percentiles(
         Percentile (strictly between 0 and 100) to value, for example
         ``{10: 80, 50: 100, 90: 150}``. Values must increase with the percentile, and there
         must be at least as many points as the family has free parameters (2, or 3 for
-        ``triangular`` and ``pert``).
+        ``triangular`` and ``pert``; 2 for ``metalog``).
     type:
         ``normal``, ``lognormal``, ``triangular``, ``pert`` (``shape`` 4), ``gamma``,
-        ``weibull`` or ``beta``.
+        ``weibull``, ``beta`` or ``metalog``.
     low, high:
         The fixed bounds of ``beta``; required for ``beta`` and not accepted otherwise.
     tolerance:
         Largest allowed miss at any point, as a fraction of the spread of the values. With more
         points than parameters the fit is a least squares compromise; if it misses by more,
         ``ValueError`` states the percentiles the best fit achieves.
+    lower, upper:
+        Optional bounds of ``metalog`` (not accepted otherwise): none gives the unbounded
+        metalog, ``lower`` the log metalog, both the logit metalog.
 
     The parameters are found by least squares on the quantiles: the squared differences
-    between the distribution's quantiles at the given percentiles and the given values.
+    between the distribution's quantiles at the given percentiles and the given values. For
+    ``metalog`` this is linear least squares with one term per point (at most 5), so up to 5
+    points are matched exactly; ``ValueError`` says so if the result is infeasible (its
+    quantile function is not strictly increasing).
     """
     if type not in PERCENTILE_TYPES:
         raise ValueError(f"type must be one of {PERCENTILE_TYPES}, got {type!r}")
+    if type != "metalog" and (lower is not None or upper is not None):
+        raise ValueError(f"'lower' and 'upper' apply to metalog only, not to {type!r}")
+    if type == "metalog":
+        if low is not None or high is not None:
+            raise ValueError("metalog takes 'lower' and 'upper' as bounds, not 'low' and 'high'")
+        if not tolerance > 0:
+            raise ValueError(f"tolerance must be > 0, got {tolerance!r}")
+        p, x = _check_points(points)
+        lo = None if lower is None else float(lower)
+        hi = None if upper is None else float(upper)
+        return _fit_percentiles_metalog(p, x, lo, hi, tolerance)
     if type == "beta":
         if low is None or high is None:
             raise ValueError("beta needs both 'low' and 'high'")
@@ -677,12 +789,9 @@ def fit_percentiles(
     achieved = np.asarray(dist.ppf(p), dtype=float) if dist is not None else np.full(p.size, np.nan)
     miss = np.abs(achieved - x) / span
     if dist is None or not np.all(miss <= tolerance):
-        got = ", ".join(
-            f"p{100 * a:g}: wanted {b:g}, got {c:.6g}"
-            for a, b, c in zip(p, x, achieved, strict=True)
-        )
         raise ValueError(
-            f"{type} cannot match the points within tolerance {tolerance:g} of their spread; "
-            f"closest fit: {got}"
+            _miss_message(type, tolerance, p, x, achieved)
+            + f". If the points are more skewed than {type} can be, try type 'metalog', "
+            "which matches up to 5 percentiles exactly"
         )
     return dist
