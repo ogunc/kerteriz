@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+
+<circle cx="64" cy="64" r="44.00" fill="none" stroke="#E8EEF5" stroke-width="2.20" stroke-opacity="0.45"/>
+<line x1="64.00" y1="25.00" x2="64.00" y2="15.00" stroke="#E8EEF5" stroke-width="2.20" stroke-opacity="0.45" stroke-linecap="round"/>
+<line x1="103.00" y1="64.00" x2="113.00" y2="64.00" stroke="#E8EEF5" stroke-width="2.20" stroke-opacity="0.45" stroke-linecap="round"/>
+<line x1="64.00" y1="103.00" x2="64.00" y2="113.00" stroke="#E8EEF5" stroke-width="2.20" stroke-opacity="0.45" stroke-linecap="round"/>
+<line x1="25.00" y1="64.00" x2="15.00" y2="64.00" stroke="#E8EEF5" stroke-width="2.20" stroke-opacity="0.45" stroke-linecap="round"/>
+<line x1="20.00" y1="63.35" x2="82.48" y2="74.37" stroke="#E8EEF5" stroke-width="4.40" stroke-linecap="round"/>
+<circle cx="20.00" cy="63.35" r="5.20" fill="#E8EEF5"/>
+<line x1="84.33" y1="24.98" x2="45.38" y2="74.83" stroke="#E8EEF5" stroke-width="4.40" stroke-linecap="round"/>
+<circle cx="84.33" cy="24.98" r="5.20" fill="#E8EEF5"/>
+<line x1="86.33" y1="101.91" x2="62.53" y2="43.02" stroke="#E8EEF5" stroke-width="4.40" stroke-linecap="round"/>
+<circle cx="86.33" cy="101.91" r="5.20" fill="#E8EEF5"/>
+<polygon points="50.20,68.67 65.16,49.52 74.64,72.98" fill="#F5A524" fill-opacity="0.9" stroke="#F5A524" stroke-width="1.60" stroke-linejoin="round"/>
+<circle cx="63.33" cy="63.73" r="2.60" fill="#0E2A47"/>
+</svg>
