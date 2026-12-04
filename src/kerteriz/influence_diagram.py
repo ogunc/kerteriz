@@ -41,11 +41,13 @@ from os import PathLike
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from kerteriz.decision_tree import (
     PROBABILITY_TOLERANCE,
+    DecisionTree,
     Number,
     ParameterDistributionSpec,
     Quantity,
@@ -70,6 +72,7 @@ __all__ = [
 ]
 
 RESERVED_CHARACTERS = "/|=,"  # kept out of names: they build paths and tree node names
+MAX_COMBINATIONS = 200_000  # limit of the joint enumeration of chance nodes and decisions
 
 
 class DiagramError(ValueError):
@@ -225,7 +228,12 @@ class InfluenceDiagram:
         # node -> compiled probabilities per row (chance) or value per row (value)
         self._probabilities: dict[str, list[dict[str, Expression | float]]] = {}
         self._values: dict[str, list[Expression | float]] = {}
+        # tree layout: node order of the tree, and the nodes the joint enumeration covers
+        self._sequence: list[str] = []
+        self._joint_chance: list[str] = []
+        self._joint_decisions: list[str] = []
         self._check()
+        self._layout()
         self._evaluate(self._base)
 
     # -- construction -------------------------------------------------------
@@ -559,6 +567,155 @@ class InfluenceDiagram:
         }
         return probabilities, values
 
+    # -- conversion to a decision tree ----------------------------------------
+
+    def _layout(self) -> None:
+        """Order of the tree and the extent of the joint enumeration; checks the size limit."""
+        nodes = self.spec.nodes
+        chance = self.nodes("chance")
+        placed: list[str] = []
+        sequence: list[str] = []
+        for decision in self.nodes("decision"):
+            observed = [c for c in chance if c in nodes[decision].informed_by]
+            new = [c for c in observed if c not in placed]
+            placed.extend(new)
+            sequence.extend(new)
+            sequence.append(decision)
+        relevant: set[str] = set()
+        for value in self.nodes("value"):
+            relevant.update(a for a in self._ancestors(value) if nodes[a].type == "chance")
+        rest = [c for c in chance if c in relevant and c not in placed]
+        sequence.extend(rest)
+        placed.extend(rest)
+
+        needed = set(placed)
+        for c in placed:
+            needed.update(a for a in self._ancestors(c) if nodes[a].type == "chance")
+        self._sequence = sequence
+        self._joint_chance = [c for c in chance if c in needed]
+        self._joint_decisions = [
+            d
+            for d in self.nodes("decision")
+            if any(d in self._parents(c) for c in self._joint_chance)
+        ]
+        size = math.prod(len(self._states[n]) for n in self._joint_chance + self._joint_decisions)
+        if size > MAX_COMBINATIONS:
+            raise DiagramError(
+                f"the joint enumeration of chance nodes {', '.join(self._joint_chance)}"
+                + (
+                    f" and decisions {', '.join(self._joint_decisions)}"
+                    if self._joint_decisions
+                    else ""
+                )
+                + f" has {size} combinations, more than the limit of {MAX_COMBINATIONS}"
+            )
+
+    def _joint(self, probabilities: Mapping[str, list[list[float]]]) -> _Joint:
+        """Enumerate every combination of chance states, with its probability for every
+        combination of the decisions the chance nodes depend on."""
+        chance, decisions = self._joint_chance, self._joint_decisions
+        index = np.array(
+            list(itertools.product(*(range(len(self._states[c])) for c in chance))),
+            dtype=np.intp,
+        ).reshape(-1, len(chance))
+        joint: dict[tuple[int, ...], np.ndarray] = {}
+        for combo in itertools.product(*(range(len(self._states[d])) for d in decisions)):
+            p = np.ones(len(index))
+            for j, node in enumerate(chance):
+                rows = probabilities[node]
+                parents = self._parents(node)
+                if not parents:
+                    p *= np.asarray(rows[0])[index[:, j]]
+                    continue
+                config = np.zeros(len(index), dtype=np.intp)
+                for parent in parents:
+                    state = (
+                        combo[decisions.index(parent)]
+                        if parent in decisions
+                        else index[:, chance.index(parent)]
+                    )
+                    config = config * len(self._states[parent]) + state
+                table = np.array(
+                    [
+                        rows[self._rows[node][states]]
+                        for states in itertools.product(*(self._states[q] for q in parents))
+                    ]
+                )
+                p *= table[config, index[:, j]]
+            joint[combo] = p
+        return _Joint(self._states, chance, decisions, index, joint)
+
+    def to_tree(self, parameters: Mapping[str, float] | None = None) -> DecisionTree:
+        """Convert the diagram to a :class:`kerteriz.DecisionTree` with numeric values and
+        probabilities, using the base parameter values or ``parameters`` overriding them.
+
+        The tree takes, for each decision in file order, the chance nodes it observes that are
+        not yet placed and then the decision; after the last decision, the remaining chance
+        nodes that a value node depends on. Chance probabilities are conditional on
+        everything earlier on the path, so observing an event that depends on an unobserved one
+        reverses the dependence by Bayes' rule. Outcomes with probability 0 are dropped, and a
+        chance node with a single remaining outcome is folded into the path. Each value node's
+        amount is placed on the earliest branch where all its parents are known.
+        """
+        params = self._resolve_parameters(parameters)
+        probabilities, values = self._evaluate(params)
+        joint = self._joint(probabilities)
+        nodes = self.spec.nodes
+        value_nodes = self.nodes("value")
+
+        def amount(name: str, known: Mapping[str, str]) -> float:
+            given = self._parents(name)
+            if not given:
+                return values[name][0]
+            return values[name][self._rows[name][tuple(known[p] for p in given)]]
+
+        def newly_known(before: Mapping[str, str], after: Mapping[str, str]) -> float:
+            total = 0.0
+            for name in value_nodes:
+                given = self._parents(name)
+                if given and all(p in after for p in given) and not all(p in before for p in given):
+                    total += amount(name, after)
+            return total
+
+        def label(name: str, known: Mapping[str, str]) -> str:
+            return f"{name} | {_states_text(known)}" if known else name
+
+        def build(k: int, known: dict[str, str], carried: float) -> tuple[dict | None, float]:
+            if k == len(self._sequence):
+                return None, carried
+            name = self._sequence[k]
+            node = nodes[name]
+            choices: list[tuple[str, float | None]]
+            if isinstance(node, DecisionNodeSpec):
+                choices = [(option, None) for option in node.options]
+            else:
+                probs = joint.conditional(name, known)
+                choices = [
+                    (s, float(p)) for s, p in zip(self._states[name], probs, strict=True) if p > 0
+                ]
+                if len(choices) == 1:  # a certain outcome: fold it into the path
+                    after = {**known, name: choices[0][0]}
+                    return build(k + 1, after, carried + newly_known(known, after))
+            branches = []
+            for state, probability in choices:
+                after = {**known, name: state}
+                child, extra = build(k + 1, after, 0.0)
+                branch: dict[str, Any] = {"name": state}
+                if probability is not None:
+                    branch["probability"] = probability
+                branch["value"] = carried + newly_known(known, after) + extra
+                if child is not None:
+                    branch["node"] = child
+                branches.append(branch)
+            return {"type": node.type, "name": label(name, known), "branches": branches}, 0.0
+
+        start = sum(amount(n, {}) for n in value_nodes if not self._parents(n))
+        root, _ = build(0, {}, start)
+        assert root is not None  # there is always a decision node
+        return DecisionTree.from_dict(
+            {"name": self.name, "objective": self.objective, "tree": root}
+        )
+
     def __repr__(self) -> str:
         counts = {t: len(self.nodes(t)) for t in ("decision", "chance", "value")}
         return (
@@ -566,6 +723,43 @@ class InfluenceDiagram:
             f"decisions={counts['decision']}, chance={counts['chance']}, "
             f"values={counts['value']})"
         )
+
+
+class _Joint:
+    """The enumerated joint distribution of the chance nodes, per decision combination."""
+
+    def __init__(
+        self,
+        states: Mapping[str, list[str]],
+        chance: list[str],
+        decisions: list[str],
+        index: np.ndarray,
+        joint: dict[tuple[int, ...], np.ndarray],
+    ) -> None:
+        self.states = states
+        self.chance = chance
+        self.decisions = decisions
+        self.index = index
+        self.joint = joint
+
+    def conditional(self, node: str, known: Mapping[str, str]) -> np.ndarray:
+        """Probabilities of the states of ``node`` given the ``known`` states.
+
+        Decisions not yet known take their first option: the events known on a path and the
+        event asked about never depend on a decision made later, so the choice does not matter.
+        """
+        combo = tuple(self.states[d].index(known[d]) if d in known else 0 for d in self.decisions)
+        p = self.joint[combo]
+        mask = np.ones(len(p), dtype=bool)
+        for name, state in known.items():
+            if name in self.chance:
+                mask &= self.index[:, self.chance.index(name)] == self.states[name].index(state)
+        counts = np.bincount(
+            self.index[mask, self.chance.index(node)],
+            weights=p[mask],
+            minlength=len(self.states[node]),
+        )
+        return np.clip(counts / counts.sum(), 0.0, 1.0)
 
 
 def _check_name(kind: str, name: str, node: str) -> None:
