@@ -37,6 +37,7 @@ from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, Informati
 from kerteriz.model import Model, ModelError
 from kerteriz.optimization import Frontier, OptimizationResult, frontier, optimize
 from kerteriz.sampling import sample, uniforms
+from kerteriz.schedule import CriticalPath, Schedule, ScheduleError, ScheduleSimulation
 from kerteriz.sensitivity import SobolResult, sobol, spider, tornado
 from kerteriz.simulation import Result, simulate
 from kerteriz.statistics import CDF, Histogram
@@ -51,6 +52,7 @@ __all__ = [
     "Binomial",
     "ContinuousDistribution",
     "Correlation",
+    "CriticalPath",
     "DataSourceError",
     "DecisionTree",
     "DiagramError",
@@ -77,6 +79,9 @@ __all__ = [
     "Poisson",
     "QQ",
     "Result",
+    "Schedule",
+    "ScheduleError",
+    "ScheduleSimulation",
     "SobolResult",
     "Solution",
     "TreeError",

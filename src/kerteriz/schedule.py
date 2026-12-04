@@ -69,9 +69,11 @@ from pydantic import (
 )
 
 from kerteriz.correlation import Correlation
-from kerteriz.distributions import Distribution, distribution_types, from_dict
+from kerteriz.distributions import Bernoulli, Distribution, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.model import CorrelationsSpec, ModelError, _UniqueKeyLoader
+from kerteriz.sampling import METHODS, sample
+from kerteriz.simulation import Result, _check_seed, _version
 
 __all__ = [
     "LINK_TYPES",
@@ -82,6 +84,7 @@ __all__ = [
     "RiskSpec",
     "Schedule",
     "ScheduleError",
+    "ScheduleSimulation",
     "ScheduleSpec",
     "TaskSpec",
 ]
@@ -91,6 +94,7 @@ DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 RESERVED = ("duration", "cost")  # the project columns of a simulation
 CRITICAL_TOLERANCE = 1e-9  # relative to the project duration: total float this small is zero
 OFFSET_TOLERANCE = 1e-9  # working day offsets within this of a whole number count as whole
+DEFAULT_PERCENTILES = (10, 50, 80, 90)
 
 
 class ScheduleError(ValueError):
@@ -751,6 +755,140 @@ class Schedule:
             ls[i] = finish - d[i]
         return es, ef, ls, lf, total
 
+    # -- simulation -----------------------------------------------------------------
+
+    def simulate(
+        self, n: int = 10_000, method: str = "lhs", seed: int | None = None
+    ) -> ScheduleSimulation:
+        """Sample durations, risks and costs, and run the critical path on every sample.
+
+        Parameters
+        ----------
+        n, method, seed:
+            Number of samples, ``"lhs"`` (default) or ``"mc"``, and a non-negative integer
+            seed. ``None`` draws a seed; it is recorded in ``result.info["seed"]``. The same
+            schedule, ``n``, ``method`` and ``seed`` give identical samples.
+
+        Every uncertain quantity (parameters, durations, costs, risk occurrences, delays and
+        risk costs) is sampled in one call, so Latin hypercube sampling covers each of them
+        and the correlations between task durations apply. Risk delays are added to the
+        affected durations; a negative duration in any sample raises ``ScheduleError``.
+        """
+        if isinstance(n, bool) or not isinstance(n, int | np.integer) or n < 1:
+            raise ValueError(f"n must be a positive integer, got {n!r}")
+        if method not in METHODS:
+            raise ValueError(f"method must be one of {METHODS}, got {method!r}")
+        seed = _check_seed(seed)
+        n = int(n)
+        names = list(self.spec.tasks)
+
+        # every uncertain quantity, in a fixed order; task durations under their own names so
+        # the correlation applies to them
+        dists: dict[str, Distribution] = {}
+        for name, value in self._parameters.items():
+            if value.distribution is not None:
+                dists[name] = value.distribution
+        for name, value in zip(names, self._durations, strict=True):
+            if value.distribution is not None:
+                dists[name] = value.distribution
+        for name, pair in zip(names, self._costs, strict=True):
+            if pair is not None:
+                for part, value in zip(("fixed", "per_day"), pair, strict=True):
+                    if value.distribution is not None:
+                        dists[f"{name}:cost:{part}"] = value.distribution
+        for risk, (delay, cost, _) in zip(self.spec.risks, self._risks, strict=True):
+            if 0 < risk.probability < 1:
+                dists[f"{risk.name}:occurs"] = Bernoulli(float(risk.probability))
+            if delay.distribution is not None:
+                dists[f"{risk.name}:delay"] = delay.distribution
+            if cost.distribution is not None:
+                dists[f"{risk.name}:cost"] = cost.distribution
+        draws = (
+            sample(dists, n, method=method, seed=seed, correlation=self._correlation)
+            if dists
+            else {}
+        )
+
+        env: dict[str, Any] = {}
+        for name, value in self._parameters.items():
+            env[name] = draws[name] if value.distribution is not None else value.constant
+
+        def values(key: str, value: _Value) -> np.ndarray:
+            if value.distribution is not None:
+                out = draws[key]
+            elif value.expression is not None:
+                out = value.expression.evaluate(env)
+            else:
+                out = value.constant
+            return np.broadcast_to(np.asarray(out, dtype=float), (n,)).copy()
+
+        durations = np.array(
+            [values(name, value) for name, value in zip(names, self._durations, strict=True)]
+        )
+        occurs: dict[str, np.ndarray] = {}
+        cost = np.zeros(n)
+        for risk, (delay, risk_cost, affected) in zip(self.spec.risks, self._risks, strict=True):
+            if 0 < risk.probability < 1:
+                happened = draws[f"{risk.name}:occurs"].astype(np.int64)
+            else:
+                happened = np.full(n, int(risk.probability), dtype=np.int64)
+            occurs[risk.name] = happened
+            added = happened * values(f"{risk.name}:delay", delay)
+            for i in affected:
+                durations[i] += added
+            cost += happened * values(f"{risk.name}:cost", risk_cost)
+        for i, name in enumerate(names):
+            bad = ~(durations[i] >= 0)
+            if bad.any():
+                raise ScheduleError(
+                    f"task {name!r}: duration is negative or not a number in {int(bad.sum())} "
+                    f"of {n} samples (smallest {np.nanmin(durations[i]):g}); use a "
+                    "distribution that stays at or above 0, for example with 'lower: 0'"
+                )
+        for i, (name, pair) in enumerate(zip(names, self._costs, strict=True)):
+            if pair is not None:
+                fixed = values(f"{name}:cost:fixed", pair[0])
+                per_day = values(f"{name}:cost:per_day", pair[1])
+                cost += fixed + per_day * durations[i]
+
+        es, ef, ls, lf, total = self._passes(durations)
+        critical = _is_critical(ls - es, total)
+
+        columns: dict[str, np.ndarray] = {}
+        for name, value in self._parameters.items():
+            if value.distribution is not None:
+                columns[name] = draws[name]
+        for i, name in enumerate(names):
+            columns[name] = durations[i]
+        columns.update(occurs)
+        columns["duration"] = total
+        columns["cost"] = cost
+        samples = pd.DataFrame(columns, index=pd.RangeIndex(n))
+        inputs = [c for c in columns if c not in RESERVED]
+        info = {
+            "model": self.name,
+            "kind": "schedule",
+            "n": n,
+            "method": method,
+            "seed": seed,
+            "kerteriz_version": _version(),
+            "timestamp": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "inputs": inputs,
+            "outputs": list(RESERVED),
+            "constants": {
+                name: value.constant
+                for name, value in self._parameters.items()
+                if value.constant is not None
+            },
+            "tasks": names,
+            "risks": list(occurs),
+            "start": self.start.isoformat() if self.start is not None else None,
+            "correlation": (self._correlation.to_dict() if self._correlation is not None else None),
+            "fits": {},
+        }
+        result = Result(samples, info, schedule=self)
+        return ScheduleSimulation(self, result, durations, es, ef, critical)
+
     # -- calendar -----------------------------------------------------------------
 
     def date_at(self, working_day: float, finish: bool = False) -> dt.date:
@@ -840,6 +978,130 @@ class CriticalPath:
         return (
             f"CriticalPath(duration={self.duration:g}, critical_tasks={self.critical_tasks}, "
             f"cost={self.cost:g})"
+        )
+
+
+class ScheduleSimulation:
+    """The outcome of :meth:`Schedule.simulate`.
+
+    Attributes
+    ----------
+    result:
+        A :class:`kerteriz.Result`. Its samples hold the uncertain parameters, one column per
+        task with its simulated duration (risk delays included), one 0/1 column per risk
+        (1 when it occurred), and the outputs ``duration`` (project, working days) and
+        ``cost`` (project total). ``summary``, ``probability``, ``sensitivity`` and
+        ``tornado`` work on it.
+    tasks:
+        DataFrame indexed by task, sorted by ``cruciality``: ``mean_duration``,
+        ``criticality`` (share of samples in which the task has zero total float),
+        ``correlation`` (Pearson correlation of the task duration with the project duration;
+        ``NaN`` for a duration that does not vary), ``cruciality`` (criticality times
+        correlation), and the mean, P10, P50, P80 and P90 of the early start
+        (``start_mean``, ``start_p10``, ...) and of the early finish (``finish_mean``, ...).
+    baseline:
+        The :class:`CriticalPath` of the baseline durations.
+    baseline_probability:
+        Probability of finishing within the baseline duration.
+    """
+
+    def __init__(
+        self,
+        schedule: Schedule,
+        result: Result,
+        durations: np.ndarray,
+        early_start: np.ndarray,
+        early_finish: np.ndarray,
+        critical: np.ndarray,
+    ) -> None:
+        self.schedule = schedule
+        self.result = result
+        self.early_start = early_start
+        self.early_finish = early_finish
+        self.baseline = schedule.critical_path()
+        total = result.values("duration")
+        tolerance = CRITICAL_TOLERANCE * max(1.0, self.baseline.duration)
+        self.baseline_probability = float(np.mean(total <= self.baseline.duration + tolerance))
+
+        rows = {}
+        for i, name in enumerate(schedule.task_names):
+            d = durations[i]
+            varies = np.ptp(d) > 0 and np.ptp(total) > 0
+            correlation = float(np.corrcoef(d, total)[0, 1]) if varies else math.nan
+            criticality = float(np.mean(critical[i]))
+            row = {
+                "mean_duration": float(np.mean(d)),
+                "criticality": criticality,
+                "correlation": correlation,
+                "cruciality": criticality * correlation,
+            }
+            for label, times in (("start", early_start[i]), ("finish", early_finish[i])):
+                row[f"{label}_mean"] = float(np.mean(times))
+                for q, v in zip(
+                    DEFAULT_PERCENTILES, np.percentile(times, DEFAULT_PERCENTILES), strict=True
+                ):
+                    row[f"{label}_p{q}"] = float(v)
+            rows[name] = row
+        table = pd.DataFrame.from_dict(rows, orient="index")
+        table.index.name = "task"
+        self.tasks = table.sort_values(
+            "cruciality", ascending=False, na_position="last", kind="stable"
+        )
+
+    def finish_date(self, percentile: float = 80) -> dt.date:
+        """Calendar date by which the project finishes with the given probability (0 to
+        100): the date of that percentile of the project duration. Needs a start date."""
+        value = self.result.percentile("duration", percentile)
+        return self.schedule.date_at(value, finish=True)
+
+    def finish_dates(self, percentiles: Any = DEFAULT_PERCENTILES) -> pd.Series:
+        """:meth:`finish_date` for several percentiles, as a Series indexed ``p10``, ...
+        Needs a start date."""
+        qs = [float(q) for q in percentiles]
+        values = np.atleast_1d(self.result.percentile("duration", qs))
+        dates = self.schedule.dates_at(values, finish=True)
+        return pd.Series(dates, index=[f"p{q:g}" for q in qs], name="finish_date")
+
+    def gantt(self, percentile: float = 80) -> pd.DataFrame:
+        """Per task: baseline start and finish, and the given percentile of the simulated
+        early start and early finish, as working day offsets and, with a start date, as dates
+        (``..._date`` columns; a start is the first day worked, a finish the last, and both
+        dates of a milestone are the day it completes).
+
+        Each percentile is taken per task over the samples, so the percentile columns are
+        not one consistent schedule. Data only; no plot."""
+        q = float(percentile)
+        if not 0 <= q <= 100:
+            raise ValueError(f"percentile must be between 0 and 100, got {percentile!r}")
+        label = f"p{q:g}"
+        base = self.baseline.table
+        table = pd.DataFrame(
+            {
+                "baseline_start": base["early_start"],
+                "baseline_finish": base["early_finish"],
+                f"{label}_start": np.percentile(self.early_start, q, axis=1),
+                f"{label}_finish": np.percentile(self.early_finish, q, axis=1),
+            },
+            index=base.index,
+        )
+        if self.schedule.start is not None:
+            for prefix in ("baseline", label):
+                start = table[f"{prefix}_start"].to_numpy()
+                finish = table[f"{prefix}_finish"].to_numpy()
+                # a milestone marks a completion: both its dates are the last day worked
+                milestone = finish <= start
+                table[f"{prefix}_start_date"] = [
+                    self.schedule.date_at(t, finish=bool(m))
+                    for t, m in zip(start, milestone, strict=True)
+                ]
+                table[f"{prefix}_finish_date"] = self.schedule.dates_at(finish, finish=True)
+        return table
+
+    def __repr__(self) -> str:
+        return (
+            f"ScheduleSimulation(schedule={self.schedule.name!r}, n={self.result.n}, "
+            f"seed={self.result.seed}, baseline={self.baseline.duration:g}, "
+            f"mean={self.result.values('duration').mean():g})"
         )
 
 

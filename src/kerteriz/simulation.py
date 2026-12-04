@@ -41,6 +41,7 @@ from kerteriz.sampling import METHODS, sample
 
 if TYPE_CHECKING:
     from kerteriz.decision_tree import DecisionTree
+    from kerteriz.schedule import Schedule
 
 __all__ = ["Result", "simulate"]
 
@@ -48,6 +49,7 @@ SAMPLES_FILE = "samples.parquet"
 RUN_FILE = "run.json"
 MODEL_FILE = "model.yaml"
 TREE_FILE = "tree.yaml"
+SCHEDULE_FILE = "schedule.yaml"
 DATA_FOLDER = "data"
 
 
@@ -173,6 +175,10 @@ class Result:
         :attr:`info` also holds ``kind`` (``"decision_tree"``), ``mode``, ``outcomes`` and
         ``base_value``; the inputs are the uncertain parameters and the outputs ``value``
         and, with outcomes, ``payoff``.
+    schedule:
+        The schedule that was simulated, or ``None``. For a schedule run :attr:`info` also
+        holds ``kind`` (``"schedule"``), ``tasks``, ``risks`` and ``start``; see
+        :meth:`kerteriz.Schedule.simulate`.
     """
 
     def __init__(
@@ -181,11 +187,13 @@ class Result:
         info: dict[str, Any],
         model: Model | None = None,
         tree: DecisionTree | None = None,
+        schedule: Schedule | None = None,
     ) -> None:
         self.samples = samples
         self.info = info
         self.model = model
         self.tree = tree
+        self.schedule = schedule
         self._saved: tuple[Path, dict[str, Any]] | None = None
 
     # -- run info -----------------------------------------------------------
@@ -329,6 +337,7 @@ class Result:
         - ``model.yaml``: the model, with each data file copied to ``data/<source><ext>`` and
           its path rewritten to that copy, so the folder is self contained
         - ``tree.yaml`` in place of ``model.yaml`` for a decision tree run
+        - ``schedule.yaml`` in place of ``model.yaml`` for a schedule run
 
         A model with Python callable outputs cannot be written as YAML: ``model.yaml`` is then
         skipped, ``run.json`` says so, and a loaded copy cannot be rerun.
@@ -340,10 +349,14 @@ class Result:
         model_file: str | None = None
         model_note: str | None = None
         tree_file: str | None = None
+        schedule_file: str | None = None
         data_files: dict[str, Any] = {}
         if self.tree is not None:
             self.tree.to_yaml(out / TREE_FILE)
             tree_file = TREE_FILE
+        elif self.schedule is not None:
+            self.schedule.to_yaml(out / SCHEDULE_FILE)
+            schedule_file = SCHEDULE_FILE
         elif self.model is None:
             model_note = "model not available; model.yaml not written"
         else:
@@ -358,12 +371,15 @@ class Result:
             (out / MODEL_FILE).unlink(missing_ok=True)  # never leave a stale model behind
         if tree_file is None:
             (out / TREE_FILE).unlink(missing_ok=True)
+        if schedule_file is None:
+            (out / SCHEDULE_FILE).unlink(missing_ok=True)
 
         run = {
             "run": self.info,
             "model_file": model_file,
             "model_note": model_note,
             "tree_file": tree_file,
+            "schedule_file": schedule_file,
             "data_files": data_files,
             "summary": self.summary().to_dict(orient="index"),
         }
@@ -378,7 +394,7 @@ class Result:
     @classmethod
     def load(cls, folder: str | PathLike[str]) -> Result:
         """Read a result written by :meth:`save`. All statistics work on it; it can be
-        rerun when the folder holds ``model.yaml`` or ``tree.yaml``."""
+        rerun when the folder holds ``model.yaml``, ``tree.yaml`` or ``schedule.yaml``."""
         src = Path(folder)
         run_path = src / RUN_FILE
         if not run_path.is_file():
@@ -393,7 +409,12 @@ class Result:
             from kerteriz.decision_tree import DecisionTree
 
             tree = DecisionTree.from_yaml(src / run["tree_file"])
-        result = cls(samples, run["run"], model=model, tree=tree)
+        schedule = None
+        if run.get("schedule_file"):
+            from kerteriz.schedule import Schedule
+
+            schedule = Schedule.from_yaml(src / run["schedule_file"])
+        result = cls(samples, run["run"], model=model, tree=tree, schedule=schedule)
         result._saved = (src, run)
         return result
 
@@ -402,7 +423,7 @@ class Result:
 
         Gives identical samples. For a loaded result the data files are checked against the
         hashes recorded at save time first. A decision tree run is repeated with the same
-        ``mode`` and ``outcomes`` as well.
+        ``mode`` and ``outcomes`` as well, and a schedule run from its schedule.
         """
         if self.tree is not None:
             return self.tree.simulate(
@@ -412,6 +433,8 @@ class Result:
                 mode=self.info["mode"],
                 outcomes=bool(self.info["outcomes"]),
             ).result
+        if self.schedule is not None:
+            return self.schedule.simulate(self.n, self.method, self.seed).result
         if self.model is None:
             note = self._saved[1].get("model_note") if self._saved else None
             raise ValueError(
