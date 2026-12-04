@@ -1,2 +1,6 @@
-# Auto detect text files and perform LF normalization
+# Auto detect text files and normalize line endings to LF in the repository
 * text=auto
+
+# Binary assets
+*.png binary
+*.ico binary
