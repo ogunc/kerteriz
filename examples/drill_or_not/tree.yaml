@@ -2,12 +2,14 @@
 # The test reads "good" or "bad"; reliability is the chance it reads right:
 #   P(good | oil) = P(bad | dry) = reliability.
 # The probabilities after a test result follow from Bayes' rule over the parameters.
+# p_oil and oil_value are uncertain; their means (0.4 and 250) are the base values that
+# solve() uses, and simulate() samples them.
 name: drill_or_not
 objective: maximize
 parameters:
   drill_cost: 70
-  oil_value: 250
-  p_oil: 0.4
+  oil_value: {type: normal, mean: 250, std: 40, lower: 0}
+  p_oil: {type: beta, a: 4, b: 6}
   test_cost: 10
   reliability: 0.8
 tree:
