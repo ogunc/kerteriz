@@ -1,3 +1,4 @@
+from kerteriz.correlation import Correlation, nearest_correlation
 from kerteriz.data import DataSourceError, load_table
 from kerteriz.distributions import (
     PERT,
@@ -35,6 +36,7 @@ __all__ = [
     "Beta",
     "Binomial",
     "ContinuousDistribution",
+    "Correlation",
     "DataSourceError",
     "Discrete",
     "DiscreteDistribution",
@@ -57,6 +59,7 @@ __all__ = [
     "from_dict",
     "load_table",
     "names_in",
+    "nearest_correlation",
     "sample",
     "simulate",
     "uniforms",
