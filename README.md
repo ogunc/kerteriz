@@ -88,6 +88,32 @@ events and values, what each depends on and what is known when deciding. kerteri
 to a decision tree, computing the probabilities after the test result by Bayes' rule, and
 solves that tree. See [docs/influence-diagrams.md](docs/influence-diagrams.md).
 
+## Optimization
+
+```python
+from kerteriz import Model, optimize
+
+model = Model.from_yaml("examples/production_mix/model.yaml")
+result = optimize(model, seed=42)
+print(result.decisions)
+print(f"profit = {result.objective:.2f}, feasible = {result.feasible}")
+print(result.constraints)
+```
+
+```text
+{'units_a': 120, 'units_b': 71, 'units_c': 26, 'supplier': 3}
+profit = 6398.93, feasible = True
+             expression   left  right  satisfied  slack
+0  machine_hours <= 400  400.0  400.0       True    0.0
+1   labour_hours <= 300  278.5  300.0       True   21.5
+```
+
+The model ([examples/production_mix/model.yaml](examples/production_mix/model.yaml)) has
+decision variables (integer quantities of three products and a supplier choice), an objective
+and constraints on machine and labour hours. `optimize` searches the decisions with
+differential evolution, holding the uncertain prices and demand at their means; `result.model`
+carries the best decisions and can be simulated. See [docs/optimization.md](docs/optimization.md).
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.

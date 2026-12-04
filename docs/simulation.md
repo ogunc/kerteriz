@@ -38,6 +38,7 @@ columns.
 | `timestamp` | UTC time of the run, ISO 8601. |
 | `inputs`, `outputs` | Names of the sampled inputs and of the outputs. |
 | `constants` | The constant inputs and their values. |
+| `decisions` | The decision values used, only for a model with decisions (see [optimization.md](optimization.md)). |
 | `fits` | For every fit input: the chosen `family`, its `parameters`, the `criterion` and the number of values (`n_values`). |
 | `correlation` | `None`, or the dependence method, `df`, the correlated names, the `requested` and the `used` matrix and whether it was `adjusted`; see [correlation.md](correlation.md). |
 

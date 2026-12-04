@@ -35,7 +35,9 @@ This model ships in [examples/project_cost](../examples/project_cost).
 | `data` | no | Named data sources, each `{path: ...}`. |
 | `inputs` | no | Name to a plain number (constant) or a distribution dict. |
 | `correlations` | no | Rank correlations between distribution inputs, see [correlation.md](correlation.md). |
-| `outputs` | no | Name to a formula over inputs and other outputs. |
+| `decisions` | no | Decision variables an optimizer may set, used in formulas like inputs, see [optimization.md](optimization.md). |
+| `outputs` | no | Name to a formula over inputs, decisions and other outputs. |
+| `optimize` | no | The objective and constraints of an optimization, see [optimization.md](optimization.md). |
 
 Unknown keys are rejected at every level, so a typo fails loudly instead of being ignored.
 
@@ -118,13 +120,15 @@ operators, keyword arguments and unknown functions.
 Loading a model checks, with a message naming the culprit:
 
 - names are valid Python identifiers, not keywords and not function names
-- names are unique across inputs and outputs (duplicate YAML keys are rejected too)
+- names are unique across inputs, decisions and outputs (duplicate YAML keys are rejected too)
 - every name used in a formula exists
 - outputs do not refer to each other in a circle
 - empirical and fit inputs refer to a defined data source and an existing numeric column
 - fit inputs name known candidate families and a known criterion, and at least one family fits
 - every distribution dict is accepted by `kerteriz.from_dict`
 - correlation pairs name distribution inputs, are not repeated and form a valid matrix
+- decisions and the `optimize` section are valid, as listed in
+  [optimization.md](optimization.md#validation)
 
 All errors are raised as `kerteriz.ModelError`, a subclass of `ValueError`.
 
@@ -147,8 +151,11 @@ results = model.evaluate(draws)  # dict of output name to array
 - `Model.fits()` returns the `kerteriz.FitResult` of every fit input, by name.
 - `Model.correlation()` returns the `kerteriz.Correlation` for `sample(..., correlation=...)`,
   or `None`.
-- `Model.evaluate(samples)` takes one array per distribution input, adds the constants and
-  returns every output.
+- `Model.evaluate(samples, decisions=None)` takes one array per distribution input, adds the
+  constants and the current decision values and returns every output. `decisions` overrides
+  decision values for one call.
+- `Model.decisions()`, `Model.with_decisions(values)` and `Model.constraints()` give and set
+  the decision values, see [optimization.md](optimization.md).
 - `Model.json_schema()` returns the JSON Schema of the file format.
 
 ### Python callable outputs
