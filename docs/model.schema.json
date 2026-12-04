@@ -302,13 +302,21 @@
     },
     "ObjectiveSpec": {
       "additionalProperties": false,
-      "description": "What the optimizer improves: an output and a direction.\n\nIn this version the output is evaluated with every uncertain input at its mean.",
+      "description": "What the optimizer improves: an output (optionally a statistic of it) or a probability,\nand a direction.\n\nWithout ``statistic`` or ``probability`` and without statistic functions in the\nconstraints, the output is evaluated with every uncertain input at its mean.",
       "properties": {
         "output": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Name of the output to optimize.",
-          "minLength": 1,
-          "title": "Output",
-          "type": "string"
+          "title": "Output"
         },
         "goal": {
           "description": "maximize or minimize.",
@@ -318,10 +326,36 @@
           ],
           "title": "Goal",
           "type": "string"
+        },
+        "statistic": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Statistic of the output over the simulated samples: mean, std or a percentile such as p10.",
+          "title": "Statistic"
+        },
+        "probability": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Instead of output: a condition such as 'profit > 5000' whose probability over the simulated samples is optimized.",
+          "title": "Probability"
         }
       },
       "required": [
-        "output",
         "goal"
       ],
       "title": "ObjectiveSpec",
@@ -329,25 +363,76 @@
     },
     "OptimizeSpec": {
       "additionalProperties": false,
-      "description": "Optimization settings: the objective and the constraints.",
+      "description": "Optimization settings: the objective, the constraints and, under uncertainty, the\nsimulation.",
       "properties": {
         "objective": {
           "$ref": "#/$defs/ObjectiveSpec",
           "description": "The objective."
         },
         "constraints": {
-          "description": "Constraints, each a comparison with <=, >= or == between two formulas.",
+          "description": "Constraints, each a comparison with <=, >= or == between two formulas. A side may use the statistic functions mean(...), std(...), pNN(...) and prob(...).",
           "items": {
             "type": "string"
           },
           "title": "Constraints",
           "type": "array"
+        },
+        "simulation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SimulationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Samples for an objective with a statistic or constraints with statistic functions: n, method and seed."
         }
       },
       "required": [
         "objective"
       ],
       "title": "OptimizeSpec",
+      "type": "object"
+    },
+    "SimulationSpec": {
+      "additionalProperties": false,
+      "description": "Samples used to optimize under uncertainty.",
+      "properties": {
+        "n": {
+          "default": 1000,
+          "description": "Number of samples.",
+          "minimum": 1,
+          "title": "N",
+          "type": "integer"
+        },
+        "method": {
+          "default": "lhs",
+          "description": "lhs (Latin hypercube) or mc (plain Monte Carlo).",
+          "enum": [
+            "lhs",
+            "mc"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Seed of the samples. Default: the optimizer's seed.",
+          "title": "Seed"
+        }
+      },
+      "title": "SimulationSpec",
       "type": "object"
     }
   },

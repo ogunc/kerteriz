@@ -37,6 +37,17 @@ settings of that search::
 
 Decisions are used in formulas like inputs; their current ``value`` acts as a constant when the
 model is evaluated or simulated. See :mod:`kerteriz.optimization`.
+
+To optimize under uncertainty, the objective takes a ``statistic`` (``mean``, ``std`` or a
+percentile such as ``p10``) or is a ``probability``, and constraints may reduce expressions
+over the samples with ``mean(...)``, ``std(...)``, ``pNN(...)`` and ``prob(...)``::
+
+    optimize:
+      objective: {output: profit, goal: maximize, statistic: mean}
+      constraints:
+        - prob(profit < 0) <= 0.05
+        - p95(machine_hours) <= 400
+      simulation: {n: 1000, method: lhs, seed: 1}
 """
 
 from __future__ import annotations
@@ -47,7 +58,7 @@ import inspect
 import json
 import keyword
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from os import PathLike
@@ -62,7 +73,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, Valid
 from kerteriz.correlation import DEPENDENCE_METHODS, Correlation
 from kerteriz.data import DataSourceError, load_table, table_column
 from kerteriz.distributions import Distribution, Empirical, distribution_types, from_dict
-from kerteriz.expressions import FUNCTIONS, Expression, parse
+from kerteriz.expressions import FUNCTIONS, Expression, is_condition, parse, reducer
 from kerteriz.fitting import FitResult, fit
 
 __all__ = [
@@ -79,6 +90,7 @@ __all__ = [
     "ModelSpec",
     "ObjectiveSpec",
     "OptimizeSpec",
+    "SimulationSpec",
     "parse_constraint",
 ]
 
@@ -201,26 +213,70 @@ DecisionSpec = Annotated[
 
 
 class ObjectiveSpec(BaseModel):
-    """What the optimizer improves: an output and a direction.
+    """What the optimizer improves: an output (optionally a statistic of it) or a probability,
+    and a direction.
 
-    In this version the output is evaluated with every uncertain input at its mean.
+    Without ``statistic`` or ``probability`` and without statistic functions in the
+    constraints, the output is evaluated with every uncertain input at its mean.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    output: str = Field(description="Name of the output to optimize.", min_length=1)
+    output: str | None = Field(
+        default=None, description="Name of the output to optimize.", min_length=1
+    )
     goal: Literal["maximize", "minimize"] = Field(description="maximize or minimize.")
+    statistic: str | None = Field(
+        default=None,
+        description=(
+            "Statistic of the output over the simulated samples: mean, std or a percentile "
+            "such as p10."
+        ),
+    )
+    probability: str | None = Field(
+        default=None,
+        description=(
+            "Instead of output: a condition such as 'profit > 5000' whose probability over "
+            "the simulated samples is optimized."
+        ),
+        min_length=1,
+    )
+
+
+class SimulationSpec(BaseModel):
+    """Samples used to optimize under uncertainty."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    n: StrictInt = Field(default=1000, description="Number of samples.", ge=1)
+    method: Literal["lhs", "mc"] = Field(
+        default="lhs", description="lhs (Latin hypercube) or mc (plain Monte Carlo)."
+    )
+    seed: StrictInt | None = Field(
+        default=None, description="Seed of the samples. Default: the optimizer's seed.", ge=0
+    )
 
 
 class OptimizeSpec(BaseModel):
-    """Optimization settings: the objective and the constraints."""
+    """Optimization settings: the objective, the constraints and, under uncertainty, the
+    simulation."""
 
     model_config = ConfigDict(extra="forbid")
 
     objective: ObjectiveSpec = Field(description="The objective.")
     constraints: list[str] = Field(
         default_factory=list,
-        description="Constraints, each a comparison with <=, >= or == between two formulas.",
+        description=(
+            "Constraints, each a comparison with <=, >= or == between two formulas. A side may "
+            "use the statistic functions mean(...), std(...), pNN(...) and prob(...)."
+        ),
+    )
+    simulation: SimulationSpec | None = Field(
+        default=None,
+        description=(
+            "Samples for an objective with a statistic or constraints with statistic "
+            "functions: n, method and seed."
+        ),
     )
 
 
@@ -354,6 +410,11 @@ class Constraint:
     def names(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self.left.names + self.right.names))
 
+    @property
+    def statistical(self) -> bool:
+        """Whether a side uses a statistic function such as ``mean`` or ``prob``."""
+        return bool(self.left.statistics or self.right.statistics)
+
     def violation(self, left: Any, right: Any) -> np.ndarray:
         """How far ``left`` and ``right`` are from meeting the constraint (0 when met)."""
         diff = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
@@ -385,11 +446,12 @@ def parse_constraint(source: str) -> Constraint:
     """Parse a constraint such as ``"machine_hours <= 400"``.
 
     It must be a single comparison with ``<=``, ``>=`` or ``==`` between two formulas in the
-    safe expression language. Raises ``ValueError`` otherwise.
+    safe expression language. Each side may use the statistic functions ``mean``, ``std``,
+    ``pNN`` and ``prob`` (see :mod:`kerteriz.expressions`). Raises ``ValueError`` otherwise.
     """
     if not isinstance(source, str):
         raise ValueError(f"constraint must be a string, got {type(source).__name__}")
-    whole = parse(source)  # checks the syntax and the whitelist
+    whole = parse(source, statistics=True, _constraint=True)  # syntax and whitelist
     body = whole.tree.body
     if not isinstance(body, ast.Compare) or len(body.ops) != 1:
         raise ValueError(
@@ -405,9 +467,72 @@ def parse_constraint(source: str) -> Constraint:
 
     def side(node: ast.AST) -> Expression:
         segment = ast.get_source_segment(whole.source, node) or ast.unparse(node)
-        return parse(segment)
+        return parse(segment, statistics=True)
 
     return Constraint(whole.source, side(body.left), op, side(body.comparators[0]))
+
+
+def parse_condition(source: str, what: str = "probability") -> Expression:
+    """Parse a condition such as ``"profit > 5000"`` (no statistic functions). Raises
+    ``ValueError`` when it is not a condition."""
+    expr = parse(source)
+    if not is_condition(expr.tree):
+        raise ValueError(
+            f"{what} {expr.source!r} must be a condition with true/false values, such as "
+            "'profit > 5000'"
+        )
+    return expr
+
+
+def check_statistic(statistic: Any) -> str:
+    """Return ``statistic`` if it is ``mean``, ``std`` or a percentile such as ``p10``."""
+    if not isinstance(statistic, str):
+        raise ValueError(
+            f"statistic must be 'mean', 'std' or a percentile such as 'p10', got {statistic!r}"
+        )
+    reducer(statistic)  # raises for anything else
+    return statistic
+
+
+def check_uncertainty(
+    objective: str,
+    objective_names: Sequence[str],
+    objective_statistic: bool,
+    constraints: Sequence[Constraint],
+    uncertain: set[str],
+) -> bool:
+    """Decide whether an optimization is under uncertainty and check it.
+
+    It is when the objective has a statistic (or is a probability) or a constraint uses a
+    statistic function. Then every uncertain name, outside a statistic, is an error that asks
+    to wrap it. Returns whether the problem is under uncertainty; raises ``ValueError``."""
+    stochastic = objective_statistic or any(c.statistical for c in constraints)
+    if not stochastic:
+        return False
+    if not objective_statistic:
+        bad = [n for n in objective_names if n in uncertain]
+        if bad:
+            raise ValueError(
+                f"objective {objective!r} depends on uncertain inputs while a constraint uses "
+                "a statistic; give the objective a statistic (mean, std or a percentile such "
+                "as p10) or a probability"
+            )
+    for c in constraints:
+        for side in (c.left, c.right):
+            bad = [n for n in side.outer_names if n in uncertain]
+            if not bad:
+                continue
+            what = f"constraint {c.source!r} uses the uncertain {', '.join(map(repr, bad))}"
+            if side.statistics:
+                raise ValueError(
+                    f"{what} outside a statistic; a statistic combines only with numbers and "
+                    "decisions, so move it inside the statistic function"
+                )
+            raise ValueError(
+                f"{what} outside a statistic; wrap it in mean(...), std(...), a percentile "
+                f"such as p95(...) or prob(...), for example 'mean({side.source}) {c.op} ...'"
+            )
+    return True
 
 
 def _default_value(spec: Any) -> float:
@@ -769,12 +894,47 @@ class Model:
             return []
         if not self.spec.decisions:
             raise ModelError("optimize: the model has no decisions to optimize")
-        if opt.objective.output not in self.spec.outputs:
-            outputs = ", ".join(self.spec.outputs) or "(none)"
+        objective = opt.objective
+        if objective.output is None and objective.probability is None:
+            raise ModelError("optimize: the objective needs an output or a probability")
+        if objective.output is not None and objective.probability is not None:
             raise ModelError(
-                f"optimize: objective output {opt.objective.output!r} is not an output; "
-                f"outputs: {outputs}"
+                "optimize: the objective takes either an output or a probability, not both"
             )
+        if objective.statistic is not None and objective.probability is not None:
+            raise ModelError(
+                "optimize: a probability objective takes no statistic; the statistic belongs "
+                "to an output objective"
+            )
+        objective_names: tuple[str, ...]
+        if objective.output is not None:
+            if objective.output not in self.spec.outputs:
+                outputs = ", ".join(self.spec.outputs) or "(none)"
+                raise ModelError(
+                    f"optimize: objective output {objective.output!r} is not an output; "
+                    f"outputs: {outputs}"
+                )
+            if objective.statistic is not None:
+                try:
+                    check_statistic(objective.statistic)
+                except ValueError as exc:
+                    raise ModelError(f"optimize: objective: {exc}") from None
+            objective_names = (objective.output,)
+            label = objective.output
+        else:
+            assert objective.probability is not None
+            try:
+                condition = parse_condition(objective.probability)
+            except ValueError as exc:
+                raise ModelError(f"optimize: objective: {exc}") from None
+            unknown = [n for n in condition.names if n not in known]
+            if unknown:
+                raise ModelError(
+                    f"optimize: objective probability {condition.source!r} uses undefined "
+                    f"name(s) {', '.join(map(repr, unknown))}"
+                )
+            objective_names = condition.names
+            label = condition.source
         constraints = []
         for i, text in enumerate(opt.constraints):
             try:
@@ -788,7 +948,35 @@ class Model:
                     f"{', '.join(map(repr, unknown))}"
                 )
             constraints.append(c)
+        has_statistic = objective.statistic is not None or objective.probability is not None
+        try:
+            stochastic = check_uncertainty(
+                label, objective_names, has_statistic, constraints, self._uncertain_names()
+            )
+        except ValueError as exc:
+            raise ModelError(f"optimize: {exc}") from None
+        if opt.simulation is not None and not stochastic:
+            raise ModelError(
+                "optimize: the simulation settings are used only when the objective has a "
+                "statistic or a probability or a constraint uses a statistic function; "
+                "without them the inputs are held at their means"
+            )
         return constraints
+
+    def _uncertain_names(self) -> set[str]:
+        """Distribution inputs and the outputs that depend on them, directly or through other
+        outputs. A Python callable output depends on its parameters (on every input when it
+        takes ``**kwargs``)."""
+        uncertain = set(self._distributions)
+        for name in self._order:
+            if name in self._expressions:
+                used: Sequence[str] = self._expressions[name].names
+            else:
+                co = self._callables[name]
+                used = list(co.params) + (list(self._distributions) if co.var_keyword else [])
+            if any(n in uncertain for n in used):
+                uncertain.add(name)
+        return uncertain
 
     def _build_correlation(self) -> Correlation | None:
         c = self.spec.correlations
