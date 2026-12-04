@@ -26,14 +26,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
+import pandas as pd
 
 __all__ = [
     "DEPENDENCE_METHODS",
     "Correlation",
+    "CorrelationEstimate",
     "build_matrix",
+    "from_data",
     "is_valid",
     "nearest_correlation",
     "pearson_to_spearman",
@@ -328,3 +331,72 @@ class Correlation:
         )
 
     __hash__ = None  # type: ignore[assignment]
+
+
+# ---------------------------------------------------------------------------
+# Estimate from data
+# ---------------------------------------------------------------------------
+
+
+class CorrelationEstimate(NamedTuple):
+    """Rank correlations estimated from a table.
+
+    ``pairs`` is in the form of the model file's ``correlations.pairs``; ``matrix`` is the full
+    Spearman matrix; ``rows_used`` and ``rows_dropped`` count the rows kept and the rows dropped
+    for missing values.
+    """
+
+    pairs: list[dict[str, Any]]
+    matrix: pd.DataFrame
+    rows_used: int
+    rows_dropped: int
+
+
+def from_data(
+    table: pd.DataFrame | Mapping[str, Any], columns: Sequence[str], decimals: int | None = None
+) -> CorrelationEstimate:
+    """Spearman rank correlations between ``columns`` of ``table``.
+
+    Rows with a missing value in any of the columns are dropped; how many is reported in the
+    result. Every pair of columns appears in ``pairs`` as ``{"between": [a, b], "value": v}``,
+    ready for a model file's ``correlations`` section; ``decimals`` rounds the values.
+    """
+    frame = table if isinstance(table, pd.DataFrame) else pd.DataFrame(table)
+    columns = list(columns)
+    if len(columns) < 2:
+        raise ValueError(f"from_data needs at least two columns, got {columns}")
+    if len(set(columns)) != len(columns):
+        raise ValueError(f"columns must not repeat, got {columns}")
+    missing = [c for c in columns if c not in frame.columns]
+    if missing:
+        raise ValueError(
+            f"column(s) {', '.join(map(repr, missing))} not found; "
+            f"available: {', '.join(map(str, frame.columns))}"
+        )
+    data = frame[columns]
+    for c in columns:
+        if not (pd.api.types.is_numeric_dtype(data[c]) or pd.api.types.is_bool_dtype(data[c])):
+            raise ValueError(f"column {c!r} is not numeric")
+    data = data.astype(float).replace([np.inf, -np.inf], np.nan)
+    complete = data.dropna()
+    dropped = len(data) - len(complete)
+    if len(complete) < 3:
+        raise ValueError(
+            f"from_data needs at least 3 complete rows, got {len(complete)} "
+            f"({dropped} dropped for missing values)"
+        )
+    constant = [c for c in columns if complete[c].nunique() < 2]
+    if constant:
+        raise ValueError(
+            f"column(s) {', '.join(map(repr, constant))} have a single value; "
+            "no rank correlation exists"
+        )
+    matrix = complete.corr(method="spearman")
+    pairs = []
+    for i, a in enumerate(columns):
+        for b in columns[i + 1 :]:
+            v = float(matrix.loc[a, b])
+            pairs.append(
+                {"between": [a, b], "value": v if decimals is None else round(v, decimals)}
+            )
+    return CorrelationEstimate(pairs, matrix, len(complete), dropped)
