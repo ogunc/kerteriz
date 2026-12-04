@@ -1,0 +1,42 @@
+# The drill_or_not decision as an influence diagram: the same problem as tree.yaml, stated by
+# what depends on what and what is known when each decision is made.
+# The seismic test reads "good" or "bad"; reliability is the chance it reads right.
+name: drill_or_not
+objective: maximize
+parameters:
+  p_oil: 0.4
+  reliability: 0.8
+  test_cost: 10
+  drill_cost: 70
+  oil_value: 250
+nodes:
+  Test:
+    type: decision
+    options: [seismic_test, no_test]
+  Oil:
+    type: chance
+    outcomes: {oil: p_oil, dry: 1 - p_oil}
+  Result:
+    type: chance
+    given: [Test, Oil]
+    table:
+      - {when: {Test: seismic_test, Oil: oil}, outcomes: {good: reliability, bad: 1 - reliability}}
+      - {when: {Test: seismic_test, Oil: dry}, outcomes: {good: 1 - reliability, bad: reliability}}
+      - {when: {Test: no_test}, outcomes: {no_result: 1}}
+  Drill:
+    type: decision
+    options: [drill, walk_away]
+    informed_by: [Result]
+  TestCost:
+    type: value
+    given: [Test]
+    table:
+      - {when: {Test: seismic_test}, value: -test_cost}
+      - {when: {Test: no_test}, value: 0}
+  Profit:
+    type: value
+    given: [Drill, Oil]
+    table:
+      - {when: {Drill: drill, Oil: oil}, value: oil_value - drill_cost}
+      - {when: {Drill: drill, Oil: dry}, value: -drill_cost}
+      - {when: {Drill: walk_away}, value: 0}
