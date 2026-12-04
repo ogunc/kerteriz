@@ -648,7 +648,7 @@ def test_example_model_loads_and_evaluates_with_sampling():
     np.testing.assert_allclose(out["total"], expected)
     np.testing.assert_array_equal(out["over_budget"], expected > 200)
     delay = m.distributions()["delay"]
-    assert m.fits()["delay"].best_name == "poisson"  # integer delay days
+    assert m.fits()["delay"].best_name == "negative_binomial"  # overdispersed delay days
     history = pd.read_csv(EXAMPLE.parent / "data" / "history.csv")
     assert delay.mean() == pytest.approx(history["delay_days"].mean())
     assert np.all(draws["delay"] == np.round(draws["delay"]))

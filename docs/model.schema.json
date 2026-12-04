@@ -118,6 +118,7 @@
             "bernoulli",
             "binomial",
             "poisson",
+            "negative_binomial",
             "fit"
           ],
           "title": "Type",

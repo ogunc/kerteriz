@@ -136,7 +136,8 @@ def test_failed_fit_is_recorded_not_raised(monkeypatch):
 def test_integer_data_uses_discrete_candidates():
     counts = draw(Poisson(3), n=1000)
     result = fit(counts)
-    assert list(result.table.index) == ["poisson"]
+    assert list(result.table.index)[0] == "poisson"
+    assert set(result.table.index) == {"poisson", "negative_binomial"}
     assert result.best.params["rate"] == pytest.approx(np.mean(counts))
     row = result.table.loc["poisson"]
     assert row["test"] == "chi2"
@@ -144,7 +145,7 @@ def test_integer_data_uses_discrete_candidates():
 
     flags = draw(Bernoulli(0.4), n=1000)
     result = fit(flags)
-    assert set(result.table.index) == {"poisson", "bernoulli"}
+    assert set(result.table.index) == {"poisson", "negative_binomial", "bernoulli"}
     assert result.best_name == "bernoulli"
     assert result.best.params["p"] == pytest.approx(np.mean(flags))
 

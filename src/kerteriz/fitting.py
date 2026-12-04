@@ -40,6 +40,7 @@ from kerteriz.distributions import (
     Exponential,
     Gamma,
     LogNormal,
+    NegativeBinomial,
     Normal,
     Poisson,
     Triangular,
@@ -68,7 +69,7 @@ CONTINUOUS_FAMILIES = (
     "exponential",
     "weibull",
 )
-DISCRETE_FAMILIES = ("poisson", "bernoulli")
+DISCRETE_FAMILIES = ("poisson", "negative_binomial", "bernoulli")
 FAMILIES = CONTINUOUS_FAMILIES + DISCRETE_FAMILIES
 CRITERIA = ("aic", "bic", "ks")
 MIN_VALUES = 5
@@ -205,6 +206,38 @@ def _fit_poisson(x: np.ndarray) -> tuple[Distribution, Any]:
     return Poisson(rate), stats.poisson(rate)
 
 
+def _overdispersed(x: np.ndarray) -> str | None:
+    reason = _counts(x)
+    if reason is not None:
+        return reason
+    mean, var = float(np.mean(x)), float(np.var(x, ddof=1))
+    if not var > mean:
+        return (
+            f"needs a sample variance larger than the mean; variance is {var:.4g}, "
+            f"mean is {mean:.4g}"
+        )
+    return None
+
+
+def _fit_negative_binomial(x: np.ndarray) -> tuple[Distribution, Any]:
+    mean = float(np.mean(x))  # the maximum likelihood mean is the sample mean for any dispersion
+    var = float(np.var(x, ddof=1))
+    start = math.log(mean**2 / (var - mean))  # method of moments
+
+    def nll(t: np.ndarray) -> float:
+        r = math.exp(float(t[0]))
+        return -float(np.sum(stats.nbinom.logpmf(x, r, r / (r + mean))))
+
+    sol = optimize.minimize(
+        nll, np.array([start]), method="Nelder-Mead", options={"xatol": 1e-10, "fatol": 1e-12}
+    )
+    dispersion = math.exp(float(sol.x[0]))
+    if not math.isfinite(dispersion) or dispersion > 1e8:
+        raise ValueError("the dispersion grows without bound; the data look Poisson")
+    dist = NegativeBinomial(mean, dispersion)
+    return dist, stats.nbinom(dispersion, dispersion / (dispersion + mean))
+
+
 def _fit_bernoulli(x: np.ndarray) -> tuple[Distribution, Any]:
     p = float(np.mean(x))
     return Bernoulli(p), stats.bernoulli(p)
@@ -222,6 +255,7 @@ _FAMILIES: dict[str, _Family] = {
         _Family("exponential", 1, False, _positive, _fit_exponential),
         _Family("weibull", 2, False, _positive, _fit_weibull),
         _Family("poisson", 1, True, _counts, _fit_poisson),
+        _Family("negative_binomial", 2, True, _overdispersed, _fit_negative_binomial),
         _Family("bernoulli", 1, True, _zero_one, _fit_bernoulli),
     )
 }
@@ -331,7 +365,8 @@ def check_values(values: Any) -> np.ndarray:
 def _candidates(x: np.ndarray, candidates: Sequence[str] | str | None) -> list[str]:
     if candidates is None:
         if _integers(x):
-            return ["poisson", "bernoulli"] if _zero_one(x) is None else ["poisson"]
+            counts = ["poisson", "negative_binomial"]
+            return [*counts, "bernoulli"] if _zero_one(x) is None else counts
         return list(CONTINUOUS_FAMILIES)
     if isinstance(candidates, str):
         candidates = [candidates]
@@ -419,7 +454,8 @@ def fit(
     candidates:
         Family names. Default: every continuous family (``normal``, ``lognormal``, ``uniform``,
         ``triangular``, ``beta``, ``gamma``, ``exponential``, ``weibull``); when every value is
-        an integer, ``poisson`` (and ``bernoulli`` for 0/1 data) instead.
+        an integer, ``poisson`` and ``negative_binomial`` (and ``bernoulli`` for 0/1 data)
+        instead.
     criterion:
         ``"aic"`` (default), ``"bic"`` or ``"ks"``; lower is better for all three.
 

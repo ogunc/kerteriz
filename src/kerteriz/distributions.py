@@ -29,6 +29,7 @@ __all__ = [
     "Exponential",
     "Gamma",
     "LogNormal",
+    "NegativeBinomial",
     "Normal",
     "PERT",
     "Poisson",
@@ -525,6 +526,23 @@ class Poisson(DiscreteDistribution):
         rate = _positive("rate", rate)
         self._dist = stats.poisson(rate)
         self._params = {"rate": rate}
+
+
+class NegativeBinomial(DiscreteDistribution):
+    """Counts with more spread than a Poisson: ``variance = mean + mean**2 / dispersion``.
+
+    A small ``dispersion`` means strong overdispersion; as ``dispersion`` grows the
+    distribution approaches a Poisson with the same mean.
+    """
+
+    type_name = "negative_binomial"
+
+    def __init__(self, mean: float, dispersion: float) -> None:
+        mean = _positive("mean", mean)
+        dispersion = _positive("dispersion", dispersion)
+        # scipy: n successes with success probability p; mean n(1-p)/p, var n(1-p)/p**2
+        self._dist = stats.nbinom(dispersion, dispersion / (dispersion + mean))
+        self._params = {"mean": mean, "dispersion": dispersion}
 
 
 # ---------------------------------------------------------------------------
