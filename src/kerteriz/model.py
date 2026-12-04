@@ -136,6 +136,39 @@ def _format_validation_error(exc: ValidationError) -> str:
     return "invalid model:\n" + "\n".join(lines)
 
 
+def _short_repr(value: Any, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _check_input_values(inputs: Any) -> None:
+    """Reject inputs that are neither a number nor a distribution dict with one short message.
+
+    Run before pydantic so a bad input does not produce one error line per union branch.
+    """
+    if not isinstance(inputs, Mapping):
+        return  # pydantic reports the wrong type of the whole section
+    allowed = "a number (constant) or a distribution dict such as {type: normal, mean: 0, std: 1}"
+    for name, value in inputs.items():
+        given = f"{_short_repr(value)} ({type(value).__name__})"
+        if isinstance(value, bool) or not isinstance(value, int | float | Mapping):
+            raise ModelError(f"input {name!r}: got {given}; expected {allowed}")
+        if isinstance(value, Mapping):
+            kind = value.get("type")
+            if isinstance(kind, str) and kind in distribution_types():
+                continue
+            if "type" in value and not isinstance(kind, str):
+                reason = f"distribution 'type' must be a string, got {_short_repr(kind)}"
+            else:
+                try:
+                    from_dict({"type": kind} if "type" in value else {})
+                except ValueError as exc:
+                    reason = str(exc)
+                else:  # pragma: no cover - from_dict accepts only known types
+                    reason = f"unknown distribution type {kind!r}"
+            raise ModelError(f"input {name!r}: got {given}; {reason}")
+
+
 def _check_name(kind: str, name: Any) -> None:
     if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
         raise ModelError(f"{kind} name {name!r} is not a valid identifier")
@@ -195,6 +228,7 @@ class Model:
     def from_dict(cls, d: Mapping[str, Any], base_dir: str | PathLike[str] | None = None) -> Model:
         if not isinstance(d, Mapping):
             raise ModelError(f"model must be a mapping, got {type(d).__name__}")
+        _check_input_values(d.get("inputs"))
         try:
             spec = ModelSpec.model_validate(dict(d))
         except ValidationError as exc:

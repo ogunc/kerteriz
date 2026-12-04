@@ -305,10 +305,13 @@ def _with(**changes):
         ),
         (_with(inputs={"x": {"type": "normal", "mean": 1}}), "input 'x': invalid parameters"),
         (_with(inputs={"x": {"type": "normal", "mean": 1, "std": 1, "foo": 2}}), "input 'x'"),
-        (_with(inputs={"x": {"type": "lognormalish"}}), "inputs.x.DistributionSpec.type"),
-        (_with(inputs={"x": {"low": 1}}), "inputs.x.DistributionSpec.type: Field required"),
-        (_with(inputs={"x": True}), "inputs.x"),
-        (_with(inputs={"x": "3"}), "inputs.x"),
+        (
+            _with(inputs={"x": {"type": "lognormalish"}}),
+            "input 'x': .*unknown distribution type 'lognormalish'",
+        ),
+        (_with(inputs={"x": {"low": 1}}), "input 'x': .*must contain a 'type' key"),
+        (_with(inputs={"x": True}), "input 'x': got True"),
+        (_with(inputs={"x": "3"}), "input 'x': got '3'"),
         (_with(inputs={"x": float("inf")}), "constant must be finite"),
         # empirical inputs
         (
@@ -324,6 +327,51 @@ def _with(**changes):
 def test_validation_errors(d, match):
     with pytest.raises(ModelError, match=match):
         Model.from_dict(d)
+
+
+@pytest.mark.parametrize(
+    ("value", "parts"),
+    [
+        ("abc", ["got 'abc' (str)", "expected a number (constant) or a distribution dict"]),
+        ([1, 2], ["got [1, 2] (list)", "expected a number"]),
+        (None, ["got None (NoneType)", "expected a number"]),
+        (True, ["got True (bool)", "expected a number"]),
+        (
+            {"type": "nope", "mean": 1},
+            [
+                "got {'type': 'nope', 'mean': 1} (dict)",
+                "unknown distribution type 'nope'",
+                "known types: ",
+            ],
+        ),
+        ({"mean": 1}, ["got {'mean': 1} (dict)", "distribution dict must contain a 'type' key"]),
+        ({"type": 3}, ["distribution 'type' must be a string, got 3"]),
+    ],
+)
+def test_invalid_input_error_is_short_and_specific(value, parts):
+    with pytest.raises(ModelError) as info:
+        Model.from_dict(_with(inputs={"x": value}))
+    message = str(info.value)
+    assert message.startswith("input 'x': ")
+    assert "\n" not in message
+    for part in parts:
+        assert part in message
+    # no pydantic union noise
+    assert "DistributionSpec" not in message
+    assert "valid integer" not in message
+
+
+def test_invalid_input_error_from_yaml(tmp_path):
+    path = tmp_path / "model.yaml"
+    path.write_text("name: m\ninputs:\n  cost: {type: normall, mean: 1, std: 2}\n", "utf-8")
+    with pytest.raises(ModelError, match=r"^input 'cost': .*unknown distribution type 'normall'"):
+        Model.from_yaml(path)
+
+
+def test_long_invalid_input_is_truncated():
+    with pytest.raises(ModelError) as info:
+        Model.from_dict(_with(inputs={"x": "a" * 500}))
+    assert len(str(info.value)) < 200
 
 
 def test_empirical_missing_column(data_model):
