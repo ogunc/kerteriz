@@ -1,0 +1,34 @@
+# How many of three products to make, and from which supplier to buy material.
+# Prices and demand are uncertain; units that find no demand are not sold.
+# Supplier 1 is the current one; 2 and 3 are cheaper per unit but charge a fixed fee.
+name: production_mix
+description: Product quantities and supplier choice that maximize profit within plant capacity
+inputs:
+  price_a:  {type: triangular, low: 40, mode: 50, high: 60}
+  price_b:  {type: normal, mean: 70, std: 5}
+  price_c:  {type: pert, low: 90, mode: 100, high: 120}
+  demand_a: {type: normal, mean: 120, std: 20, lower: 0}
+  demand_b: {type: triangular, low: 40, mode: 80, high: 100}
+  demand_c: {type: uniform, low: 20, high: 60}
+  fixed_cost: 1500
+decisions:
+  units_a:  {type: integer, low: 0, high: 200, value: 50}
+  units_b:  {type: integer, low: 0, high: 150, value: 50}
+  units_c:  {type: integer, low: 0, high: 100, value: 20}
+  supplier: {type: choice, options: [1, 2, 3]}
+outputs:
+  material_factor: where(supplier == 1, 1, where(supplier == 2, 0.9, 0.8))
+  supplier_fee: where(supplier == 1, 0, where(supplier == 2, 300, 900))
+  sold_a: min(units_a, demand_a)
+  sold_b: min(units_b, demand_b)
+  sold_c: min(units_c, demand_c)
+  revenue: price_a * sold_a + price_b * sold_b + price_c * sold_c
+  cost: fixed_cost + supplier_fee + material_factor * (22 * units_a + 30 * units_b + 48 * units_c)
+  profit: revenue - cost
+  machine_hours: 1.5 * units_a + 2 * units_b + 3 * units_c
+  labour_hours: units_a + 1.5 * units_b + 2 * units_c
+optimize:
+  objective: {output: profit, goal: maximize}
+  constraints:
+    - machine_hours <= 400
+    - labour_hours <= 300
