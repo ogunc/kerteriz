@@ -1,6 +1,13 @@
 from kerteriz.correlation import Correlation, nearest_correlation
 from kerteriz.data import DataSourceError, load_table
-from kerteriz.decision_tree import DecisionTree, EventValue, Solution, TreeError
+from kerteriz.decision_tree import (
+    DecisionTree,
+    EventValue,
+    ParameterInformation,
+    Solution,
+    TreeError,
+    TreeSimulation,
+)
 from kerteriz.distributions import (
     PERT,
     Bernoulli,
@@ -59,12 +66,14 @@ __all__ = [
     "ModelError",
     "NegativeBinomial",
     "Normal",
+    "ParameterInformation",
     "Poisson",
     "QQ",
     "Result",
     "SobolResult",
     "Solution",
     "TreeError",
+    "TreeSimulation",
     "Triangular",
     "Uniform",
     "Weibull",

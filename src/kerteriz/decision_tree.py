@@ -41,6 +41,7 @@ import keyword
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
 from typing import Any, Literal
@@ -53,6 +54,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, Valid
 from kerteriz.distributions import Distribution, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.model import ModelError, _UniqueKeyLoader
+from kerteriz.sampling import METHODS, sample
+from kerteriz.simulation import Result, _check_seed, _version
 
 __all__ = [
     "BranchSpec",
@@ -60,14 +63,18 @@ __all__ = [
     "EventValue",
     "NodeSpec",
     "ParameterDistributionSpec",
+    "ParameterInformation",
     "Solution",
     "TreeError",
+    "TreeSimulation",
     "TreeSpec",
 ]
 
 PROBABILITY_TOLERANCE = 1e-9
 TIE_TOLERANCE = 1e-12  # relative: a later branch must be better by more than this to win
 UTILITIES = ("exponential",)
+MODES = ("policy", "reoptimize")
+OUTCOME_STREAM = 2  # spawn key of the random stream that draws paths for the payoff column
 SEPARATOR = "/"
 
 
@@ -717,9 +724,334 @@ class DecisionTree:
         lines.append("}")
         return "\n".join(lines) + "\n"
 
+    # -- simulation ---------------------------------------------------------
+
+    def simulate(
+        self,
+        n: int = 10_000,
+        method: str = "lhs",
+        seed: int | None = None,
+        mode: str = "policy",
+        outcomes: bool = False,
+    ) -> TreeSimulation:
+        """Sample the uncertain parameters and roll the tree back for every sample.
+
+        Parameters
+        ----------
+        n, method, seed:
+            Number of samples, ``"lhs"`` (default) or ``"mc"``, and a non-negative integer
+            seed. ``None`` draws a seed; it is recorded in ``result.info["seed"]``.
+        mode:
+            ``"policy"`` keeps the policy found with the base values and reports its expected
+            value under each parameter sample. ``"reoptimize"`` chooses the best branch of
+            every decision node in every sample and reports the resulting value.
+        outcomes:
+            Also draw one path through the chance nodes per sample, following the mode's
+            choices, and report its end value in the column ``payoff``. The paths come from a
+            separate random stream, so the parameter samples are the same either way.
+
+        All samples are evaluated together with array valued expressions. Values are
+        expected values; utilities are not applied. Uncertain parameters are sampled
+        independently.
+        """
+        if isinstance(n, bool) or not isinstance(n, int | np.integer) or n < 1:
+            raise ValueError(f"n must be a positive integer, got {n!r}")
+        if method not in METHODS:
+            raise ValueError(f"method must be one of {METHODS}, got {method!r}")
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+        if not isinstance(outcomes, bool):
+            raise ValueError(f"outcomes must be True or False, got {outcomes!r}")
+        seed = _check_seed(seed)
+        n = int(n)
+
+        base = self.solve()
+        dists = self._distributions
+        draws = sample(dists, n, method=method, seed=seed) if dists else {}
+        params: dict[str, Any] = {k: float(v) for k, v in self._base.items()}
+        params.update(draws)
+        root = self._evaluate_samples(params, n)
+        fixed = None
+        if mode == "policy":
+            chosen = base.choices()
+            fixed = {
+                node.path: [b.name for b in node.branches].index(chosen[node.path])
+                for node in _walk_samples(root)
+                if node.type == "decision"
+            }
+        value, choices = _roll_samples(root, _sign(self.objective), n, fixed)
+
+        columns: dict[str, np.ndarray] = dict(draws)
+        columns["value"] = value
+        if outcomes:
+            stream = np.random.SeedSequence(seed, spawn_key=(OUTCOME_STREAM,))
+            columns["payoff"] = _draw_payoff(root, choices, n, np.random.default_rng(stream))
+        samples = pd.DataFrame(columns, index=pd.RangeIndex(n))
+
+        info = {
+            "model": self.name,
+            "kind": "decision_tree",
+            "n": n,
+            "method": method,
+            "seed": seed,
+            "mode": mode,
+            "outcomes": outcomes,
+            "kerteriz_version": _version(),
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "inputs": list(draws),
+            "outputs": [c for c in ("value", "payoff") if c in columns],
+            "constants": {k: v for k, v in params.items() if k not in draws},
+            "base_value": base.value,
+            "correlation": None,
+            "fits": {},
+        }
+        result = Result(samples, info, tree=self)
+        frequency = per_sample = None
+        if mode == "reoptimize":
+            frequency = _policy_frequency(root, choices, n)
+            per_sample = pd.DataFrame(
+                {
+                    node.path: pd.Categorical.from_codes(
+                        choices[node.path], [b.name for b in node.branches]
+                    )
+                    for node in _walk_samples(root)
+                    if node.type == "decision"
+                },
+                index=pd.RangeIndex(n),
+            )
+        return TreeSimulation(result, base, mode, frequency, per_sample)
+
+    def value_of_parameter_information(
+        self, n: int = 10_000, method: str = "lhs", seed: int | None = None
+    ) -> ParameterInformation:
+        """What it is worth to learn the uncertain parameters before deciding.
+
+        Runs :meth:`simulate` in both modes on the same parameter samples. The difference
+        between the mean value with every decision reoptimized per sample and the mean value
+        of the base policy is the expected value of perfect information on the parameters.
+        """
+        seed = _check_seed(seed)
+        policy = self.simulate(n, method, seed, mode="policy")
+        reoptimize = self.simulate(n, method, seed, mode="reoptimize")
+        value_policy = float(np.mean(policy.result.values("value")))
+        value_reoptimize = float(np.mean(reoptimize.result.values("value")))
+        return ParameterInformation(
+            value_policy=value_policy,
+            value_reoptimize=value_reoptimize,
+            difference=_sign(self.objective) * (value_reoptimize - value_policy),
+            n=int(n),
+            method=method,
+            seed=seed,
+        )
+
+    def _evaluate_samples(self, params: Mapping[str, Any], n: int) -> _SNode:
+        """Evaluate every value and probability for all samples at once and check them."""
+        root = self._evaluate_samples_node(self.spec.tree, self.spec.tree.name, params, n)
+        events: dict[str, _SNode] = {}
+        for node in _walk_samples(root):
+            if node.type != "chance":
+                continue
+            first = events.setdefault(node.name, node)
+            if first is node:
+                continue
+            # branch names were checked at load time; probabilities may differ per sample
+            for a, b in zip(first.branches, node.branches, strict=True):
+                gap = np.abs(a.probability - b.probability)  # type: ignore[operator]
+                bad = int(np.count_nonzero(gap > PROBABILITY_TOLERANCE))
+                if bad:
+                    raise TreeError(
+                        f"chance nodes named {node.name!r} describe the same event but branch "
+                        f"{a.name!r} has different probabilities at {first.path} and "
+                        f"{node.path} in {bad} of {n} samples"
+                    )
+        return root
+
+    def _evaluate_samples_node(
+        self, node: NodeSpec, path: str, params: Mapping[str, Any], n: int
+    ) -> _SNode:
+        branches = []
+        for branch in node.branches:
+            bpath = _join(path, branch.name)
+            value_expr, prob_expr = self._expressions[bpath]
+            value = _array_of(value_expr, params, n, f"{bpath}: value")
+            probability = None
+            if prob_expr is not None:
+                probability = _array_of(prob_expr, params, n, f"{bpath}: probability")
+            child = None
+            if branch.node is not None:
+                child = self._evaluate_samples_node(
+                    branch.node, _join(bpath, branch.node.name), params, n
+                )
+            branches.append(_SBranch(branch.name, bpath, value, probability, child))
+        if node.type == "chance":
+            probs = np.vstack([b.probability for b in branches])  # type: ignore[misc]
+            outside = int(np.count_nonzero(((probs < 0) | (probs > 1)).any(axis=0)))
+            if outside:
+                raise TreeError(
+                    f"{path}: a probability is outside 0 to 1 in {outside} of {n} samples"
+                )
+            off = int(np.count_nonzero(np.abs(probs.sum(axis=0) - 1) > PROBABILITY_TOLERANCE))
+            if off:
+                raise TreeError(f"{path}: probabilities do not sum to 1 in {off} of {n} samples")
+        return _SNode(node.type, node.name, path, branches)
+
     def __repr__(self) -> str:
         n = sum(1 for _ in _walk(self._evaluate(self.parameters)))
         return f"DecisionTree(name={self.name!r}, objective={self.objective!r}, nodes={n})"
+
+
+@dataclass
+class _SBranch:
+    """A branch evaluated for all samples at once: arrays of length n."""
+
+    name: str
+    path: str
+    value: np.ndarray
+    probability: np.ndarray | None
+    node: _SNode | None
+
+
+@dataclass
+class _SNode:
+    type: str
+    name: str
+    path: str
+    branches: list[_SBranch]
+
+
+def _walk_samples(node: _SNode):
+    """Nodes in pre-order (end points excluded)."""
+    yield node
+    for branch in node.branches:
+        if branch.node is not None:
+            yield from _walk_samples(branch.node)
+
+
+def _array_of(
+    compiled: Expression | float, env: Mapping[str, Any], n: int, what: str
+) -> np.ndarray:
+    if isinstance(compiled, float):
+        arr = np.full(n, compiled)
+    else:
+        raw = np.asarray(compiled.evaluate(env), dtype=float)
+        try:
+            arr = np.broadcast_to(raw, (n,)).copy()
+        except ValueError:
+            raise TreeError(
+                f"{what} {compiled.source!r} does not evaluate to one number per sample"
+            ) from None
+    bad = int(np.count_nonzero(~np.isfinite(arr)))
+    if bad:
+        raise TreeError(f"{what} is not a finite number in {bad} of {n} samples")
+    return arr
+
+
+def _roll_samples(
+    root: _SNode, sign: float, n: int, fixed: Mapping[str, int] | None
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Roll back all samples at once.
+
+    Returns the root value per sample and, per decision node path, the chosen branch index per
+    sample. With ``fixed`` every decision node takes the given branch; otherwise the best
+    branch is chosen in each sample, with the same tie rule as :meth:`DecisionTree.solve`.
+    """
+    choices: dict[str, np.ndarray] = {}
+
+    def roll(node: _SNode, base: np.ndarray) -> np.ndarray:
+        values = []
+        for branch in node.branches:
+            total = base + branch.value
+            values.append(total if branch.node is None else roll(branch.node, total))
+        if node.type == "chance":
+            value = np.zeros(n)
+            for branch, v in zip(node.branches, values, strict=True):
+                value += branch.probability * v  # type: ignore[operator]
+            return value
+        if fixed is not None:
+            i = fixed[node.path]
+            choices[node.path] = np.full(n, i, dtype=np.intp)
+            return values[i]
+        best = values[0].copy()
+        index = np.zeros(n, dtype=np.intp)
+        for i in range(1, len(values)):
+            better = sign * (values[i] - best) > TIE_TOLERANCE * np.maximum(1.0, np.abs(best))
+            index[better] = i
+            best = np.where(better, values[i], best)
+        choices[node.path] = index
+        return best
+
+    return roll(root, np.zeros(n)), choices
+
+
+def _policy_frequency(root: _SNode, choices: Mapping[str, np.ndarray], n: int) -> pd.DataFrame:
+    """Per decision node and branch, the share of samples choosing the branch among the samples
+    where the node is reached with a positive probability under the per sample choices."""
+    rows: list[dict[str, Any]] = []
+
+    def visit(node: _SNode, reached: np.ndarray) -> None:
+        if node.type == "decision":
+            index = choices[node.path]
+            count = int(np.count_nonzero(reached))
+            for i, branch in enumerate(node.branches):
+                chosen = int(np.count_nonzero(reached & (index == i)))
+                rows.append(
+                    {
+                        "path": node.path,
+                        "node": node.name,
+                        "branch": branch.name,
+                        "share": chosen / count if count else math.nan,
+                        "reached": count / n,
+                    }
+                )
+        for i, branch in enumerate(node.branches):
+            if branch.node is None:
+                continue
+            if node.type == "decision":
+                mask = reached & (choices[node.path] == i)
+            else:
+                mask = reached & (branch.probability > 0)  # type: ignore[operator]
+            visit(branch.node, mask)
+
+    visit(root, np.ones(n, dtype=bool))
+    return pd.DataFrame(rows, columns=["path", "node", "branch", "share", "reached"])
+
+
+def _draw_payoff(
+    root: _SNode, choices: Mapping[str, np.ndarray], n: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Draw one path per sample and return its end value.
+
+    Decisions follow ``choices``; a chance node draws a branch with the sample's
+    probabilities. Chance nodes that share a name share one uniform per sample, so the same
+    event has the same outcome wherever it appears.
+    """
+    events = list(dict.fromkeys(nd.name for nd in _walk_samples(root) if nd.type == "chance"))
+    uniform = {name: rng.random(n) for name in events}
+    payoff = np.full(n, np.nan)
+
+    def visit(node: _SNode, mask: np.ndarray, base: np.ndarray) -> None:
+        if node.type == "decision":
+            picked = choices[node.path]
+        else:
+            probs = np.vstack([b.probability for b in node.branches])  # type: ignore[misc]
+            k = len(node.branches)
+            picked = (uniform[node.name][None, :] >= np.cumsum(probs, axis=0)).sum(axis=0)
+            # rounding can leave a uniform above the last cumulative sum: take the last
+            # branch with a positive probability
+            last = k - 1 - np.argmax(probs[::-1] > 0, axis=0)
+            picked = np.where(picked >= k, last, picked)
+        for i, branch in enumerate(node.branches):
+            sub = mask & (picked == i)
+            if not sub.any():
+                continue
+            total = base + branch.value
+            if branch.node is None:
+                payoff[sub] = total[sub]
+            else:
+                visit(branch.node, sub, total)
+
+    visit(root, np.ones(n, dtype=bool), np.zeros(n))
+    return payoff
 
 
 def _walk(node: _Node):
@@ -971,6 +1303,89 @@ class EventValue:
             f"EventValue(event={self.event!r}, kind={self.kind!r}, "
             f"value_with={self.value_with:.6g}, value_without={self.value_without:.6g}, "
             f"difference={self.difference:.6g}{best})"
+        )
+
+
+@dataclass(frozen=True)
+class TreeSimulation:
+    """The result of :meth:`DecisionTree.simulate`.
+
+    Attributes
+    ----------
+    result:
+        A :class:`kerteriz.Result` whose samples hold one column per uncertain parameter, then
+        ``value`` and, with ``outcomes=True``, ``payoff``. Summary, probability, sensitivity,
+        tornado, save, load and rerun all work on it.
+    base:
+        The :class:`Solution` with the base parameter values.
+    mode:
+        ``"policy"`` or ``"reoptimize"``.
+    policy_frequency:
+        Reoptimize mode only: one row per decision node and branch with ``path``, ``node``,
+        ``branch``, ``share`` (of the samples reaching the node, the share choosing the
+        branch) and ``reached`` (share of all samples in which the node is reached with a
+        positive probability). ``None`` in policy mode.
+    choices:
+        Reoptimize mode only: the chosen branch of every decision node (one column per node
+        path) in every sample (one row per sample). ``None`` in policy mode.
+    """
+
+    result: Result
+    base: Solution
+    mode: str
+    policy_frequency: pd.DataFrame | None = None
+    choices: pd.DataFrame | None = None
+
+    @property
+    def seed(self) -> int:
+        return self.result.seed
+
+    @property
+    def n(self) -> int:
+        return self.result.n
+
+    def save(self, folder: str | PathLike[str]) -> Path:
+        """Save :attr:`result` to ``folder``: samples, ``run.json`` and ``tree.yaml``. See
+        :meth:`kerteriz.Result.save`."""
+        return self.result.save(folder)
+
+    def __repr__(self) -> str:
+        mean = float(np.mean(self.result.values("value")))
+        return (
+            f"TreeSimulation(tree={self.result.info['model']!r}, mode={self.mode!r}, "
+            f"n={self.n}, seed={self.seed}, mean_value={mean:.6g}, "
+            f"base_value={self.base.value:.6g})"
+        )
+
+
+@dataclass(frozen=True)
+class ParameterInformation:
+    """The result of :meth:`DecisionTree.value_of_parameter_information`.
+
+    Attributes
+    ----------
+    value_policy:
+        Mean value of the base policy over the parameter samples.
+    value_reoptimize:
+        Mean value when every decision is made knowing the sampled parameters.
+    difference:
+        How much better ``value_reoptimize`` is, in the direction of the objective.
+    n, method, seed:
+        The simulation settings; both modes use the same parameter samples.
+    """
+
+    value_policy: float
+    value_reoptimize: float
+    difference: float
+    n: int
+    method: str
+    seed: int
+
+    def __repr__(self) -> str:
+        return (
+            f"ParameterInformation(value_policy={self.value_policy:.6g}, "
+            f"value_reoptimize={self.value_reoptimize:.6g}, "
+            f"difference={self.difference:.6g}, n={self.n}, seed={self.seed})"
         )
 
 

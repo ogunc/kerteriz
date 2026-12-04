@@ -14,6 +14,9 @@ random one is drawn and recorded in :attr:`Result.info`, so every run can be rep
 :meth:`Result.save` writes a folder with ``samples.parquet``, ``run.json`` and ``model.yaml``
 (plus copies of the model's data files under ``data/``); :meth:`Result.load` reads it back and
 :meth:`Result.rerun` repeats the run.
+
+:meth:`kerteriz.DecisionTree.simulate` returns the same :class:`Result`; its folder holds
+``tree.yaml`` in place of ``model.yaml``.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -36,11 +39,15 @@ from kerteriz import statistics
 from kerteriz.model import Model, ModelError
 from kerteriz.sampling import METHODS, sample
 
+if TYPE_CHECKING:
+    from kerteriz.decision_tree import DecisionTree
+
 __all__ = ["Result", "simulate"]
 
 SAMPLES_FILE = "samples.parquet"
 RUN_FILE = "run.json"
 MODEL_FILE = "model.yaml"
+TREE_FILE = "tree.yaml"
 DATA_FOLDER = "data"
 
 
@@ -145,7 +152,7 @@ def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | Non
 
 
 class Result:
-    """The outcome of :func:`simulate`.
+    """The outcome of :func:`simulate` or of :meth:`kerteriz.DecisionTree.simulate`.
 
     Attributes
     ----------
@@ -159,15 +166,25 @@ class Result:
         per fitted input, the chosen family and its parameters.
     model:
         The model that was run, or ``None`` when it is not available (a loaded result whose
-        model has Python callable outputs).
+        model has Python callable outputs, or a decision tree run).
+    tree:
+        The decision tree that was simulated, or ``None`` for a model run. For a tree run
+        :attr:`info` also holds ``kind`` (``"decision_tree"``), ``mode``, ``outcomes`` and
+        ``base_value``; the inputs are the uncertain parameters and the outputs ``value``
+        and, with outcomes, ``payoff``.
     """
 
     def __init__(
-        self, samples: pd.DataFrame, info: dict[str, Any], model: Model | None = None
+        self,
+        samples: pd.DataFrame,
+        info: dict[str, Any],
+        model: Model | None = None,
+        tree: DecisionTree | None = None,
     ) -> None:
         self.samples = samples
         self.info = info
         self.model = model
+        self.tree = tree
         self._saved: tuple[Path, dict[str, Any]] | None = None
 
     # -- run info -----------------------------------------------------------
@@ -310,6 +327,7 @@ class Result:
         - ``run.json``: :attr:`info`, the :meth:`summary` table and how the model was saved
         - ``model.yaml``: the model, with each data file copied to ``data/<source><ext>`` and
           its path rewritten to that copy, so the folder is self contained
+        - ``tree.yaml`` in place of ``model.yaml`` for a decision tree run
 
         A model with Python callable outputs cannot be written as YAML: ``model.yaml`` is then
         skipped, ``run.json`` says so, and a loaded copy cannot be rerun.
@@ -320,8 +338,12 @@ class Result:
 
         model_file: str | None = None
         model_note: str | None = None
+        tree_file: str | None = None
         data_files: dict[str, Any] = {}
-        if self.model is None:
+        if self.tree is not None:
+            self.tree.to_yaml(out / TREE_FILE)
+            tree_file = TREE_FILE
+        elif self.model is None:
             model_note = "model not available; model.yaml not written"
         else:
             try:
@@ -333,11 +355,14 @@ class Result:
                 data_files = self._write_model(out)
         if model_file is None:
             (out / MODEL_FILE).unlink(missing_ok=True)  # never leave a stale model behind
+        if tree_file is None:
+            (out / TREE_FILE).unlink(missing_ok=True)
 
         run = {
             "run": self.info,
             "model_file": model_file,
             "model_note": model_note,
+            "tree_file": tree_file,
             "data_files": data_files,
             "summary": self.summary().to_dict(orient="index"),
         }
@@ -372,7 +397,7 @@ class Result:
     @classmethod
     def load(cls, folder: str | PathLike[str]) -> Result:
         """Read a result written by :meth:`save`. All statistics work on it; it can be
-        rerun when the folder holds ``model.yaml``."""
+        rerun when the folder holds ``model.yaml`` or ``tree.yaml``."""
         src = Path(folder)
         run_path = src / RUN_FILE
         if not run_path.is_file():
@@ -382,7 +407,12 @@ class Result:
         model = None
         if run.get("model_file"):
             model = Model.from_yaml(src / run["model_file"])
-        result = cls(samples, run["run"], model=model)
+        tree = None
+        if run.get("tree_file"):
+            from kerteriz.decision_tree import DecisionTree
+
+            tree = DecisionTree.from_yaml(src / run["tree_file"])
+        result = cls(samples, run["run"], model=model, tree=tree)
         result._saved = (src, run)
         return result
 
@@ -390,8 +420,17 @@ class Result:
         """Run the same model again with the same ``n``, ``method`` and ``seed``.
 
         Gives identical samples. For a loaded result the data files are checked against the
-        hashes recorded at save time first.
+        hashes recorded at save time first. A decision tree run is repeated with the same
+        ``mode`` and ``outcomes`` as well.
         """
+        if self.tree is not None:
+            return self.tree.simulate(
+                self.n,
+                self.method,
+                self.seed,
+                mode=self.info["mode"],
+                outcomes=bool(self.info["outcomes"]),
+            ).result
         if self.model is None:
             note = self._saved[1].get("model_note") if self._saved else None
             raise ValueError(
