@@ -223,7 +223,8 @@ def xml_file(
             <WeekDay><DayType>7</DayType><DayWorking>0</DayWorking></WeekDay>
           </WeekDays>
         </Calendar>"""
-    xmlns = ' xmlns="http://schemas.microsoft.com/project"' if namespace else ""
+    # any default namespace is accepted; the fixture plan.xml has the format's own
+    xmlns = ' xmlns="urn:example:project"' if namespace else ""
     text = f"""<?xml version="1.0" encoding="UTF-8"?>{head}
 <Project{xmlns}>
   <Name>small.xml</Name>
