@@ -185,13 +185,16 @@ def test_report_of_the_xer_file():
 def test_report_text():
     text = read_mspdi(PLAN_XML).report.text()
     lines = text.splitlines()
-    assert lines[0] == f"imported 'House extension' ({XML_FORMAT})"
-    assert lines[1] == "read: 10 tasks (1 milestone), 11 links"
-    assert lines[2] == "skipped tasks: 1 project summary, 1 summary"
-    assert lines[3] == "skipped links: 1 to a skipped task"
-    assert lines[4] == "not carried over: 7"
-    assert len(lines) == 12
-    assert all(line.startswith("  - ") for line in lines[5:])
+    assert lines[:6] == [
+        "project: House extension",
+        f"format: {XML_FORMAT}",
+        "read: 10 tasks (1 milestone), 11 links",
+        "skipped tasks: 1 project summary, 1 summary",
+        "skipped links: 1 to a skipped task",
+        "not carried over: 7",
+    ]
+    assert len(lines) == 13
+    assert all(line.startswith("  - ") for line in lines[6:])
 
 
 def test_every_warning_kind_is_exercised():

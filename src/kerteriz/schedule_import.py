@@ -113,7 +113,8 @@ class ImportReport:
 
         milestones = f"{self.milestones} milestone{'s' if self.milestones != 1 else ''}"
         lines = [
-            f"imported {self.project!r} ({self.format})",
+            f"project: {self.project}",
+            f"format: {self.format}",
             f"read: {self.tasks} tasks ({milestones}), {self.links} links",
             f"skipped tasks: {counts(self.skipped_tasks)}",
             f"skipped links: {counts(self.skipped_links)}",
