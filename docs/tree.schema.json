@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "BranchSpec": {
+      "additionalProperties": false,
+      "description": "A branch of a decision or chance node. Without ``node`` it is an end point.",
+      "properties": {
+        "name": {
+          "description": "Branch name, unique within its node.",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "probability": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Chance branches only: probability, a number or an expression over the parameters.",
+          "title": "Probability"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "description": "Value added when the branch is taken: a number or an expression over the parameters. Values add up along a path.",
+          "title": "Value"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The node the branch leads to. Omit for an end point."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BranchSpec",
+      "type": "object"
+    },
+    "NodeSpec": {
+      "additionalProperties": false,
+      "description": "A decision node (choose a branch) or a chance node (a branch happens at random).",
+      "properties": {
+        "type": {
+          "description": "Node type.",
+          "enum": [
+            "decision",
+            "chance"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "description": "Node name. Chance nodes that share a name describe the same event.",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "branches": {
+          "description": "At least two branches.",
+          "items": {
+            "$ref": "#/$defs/BranchSpec"
+          },
+          "minItems": 2,
+          "title": "Branches",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "branches"
+      ],
+      "title": "NodeSpec",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The decision tree file format.",
+  "properties": {
+    "name": {
+      "description": "Tree name.",
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "objective": {
+      "default": "maximize",
+      "description": "Whether decisions maximize or minimize value.",
+      "enum": [
+        "maximize",
+        "minimize"
+      ],
+      "title": "Objective",
+      "type": "string"
+    },
+    "parameters": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "description": "Named numbers used in values and probabilities.",
+      "title": "Parameters",
+      "type": "object"
+    },
+    "tree": {
+      "$ref": "#/$defs/NodeSpec",
+      "description": "The root node."
+    }
+  },
+  "required": [
+    "name",
+    "tree"
+  ],
+  "title": "kerteriz decision tree",
+  "type": "object"
+}
