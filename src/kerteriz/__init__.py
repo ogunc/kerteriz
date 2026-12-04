@@ -23,11 +23,14 @@ from kerteriz.distributions import (
 from kerteriz.expressions import names_in
 from kerteriz.model import Model, ModelError
 from kerteriz.sampling import sample, uniforms
+from kerteriz.simulation import Result, simulate
+from kerteriz.statistics import CDF, Histogram
 
 __version__ = "0.0.1"
 
 __all__ = [
     "PERT",
+    "CDF",
     "Bernoulli",
     "Beta",
     "Binomial",
@@ -39,11 +42,13 @@ __all__ = [
     "Empirical",
     "Exponential",
     "Gamma",
+    "Histogram",
     "LogNormal",
     "Model",
     "ModelError",
     "Normal",
     "Poisson",
+    "Result",
     "Triangular",
     "Uniform",
     "Weibull",
@@ -53,5 +58,6 @@ __all__ = [
     "load_table",
     "names_in",
     "sample",
+    "simulate",
     "uniforms",
 ]

@@ -10,23 +10,38 @@ Example::
 
 A run is fully described by the model, ``n``, ``method`` and ``seed``. When no seed is given a
 random one is drawn and recorded in :attr:`Result.info`, so every run can be repeated.
+
+:meth:`Result.save` writes a folder with ``samples.parquet``, ``run.json`` and ``model.yaml``
+(plus copies of the model's data files under ``data/``); :meth:`Result.load` reads it back and
+:meth:`Result.rerun` repeats the run.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import secrets
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from os import PathLike
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from kerteriz import statistics
-from kerteriz.model import Model
+from kerteriz.model import Model, ModelError
 from kerteriz.sampling import METHODS, sample
 
 __all__ = ["Result", "simulate"]
+
+SAMPLES_FILE = "samples.parquet"
+RUN_FILE = "run.json"
+MODEL_FILE = "model.yaml"
+DATA_FOLDER = "data"
 
 
 def _check_seed(seed: Any) -> int:
@@ -41,6 +56,27 @@ def _version() -> str:
     from kerteriz import __version__
 
     return __version__
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _json_safe(value: Any) -> Any:
+    """Replace NaN and infinities (not valid JSON) by None, recursively."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, float | np.floating):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, np.integer):
+        return int(value)
+    return value
 
 
 def simulate(model: Model, n: int = 10_000, method: str = "lhs", seed: int | None = None) -> Result:
@@ -115,6 +151,7 @@ class Result:
         self.samples = samples
         self.info = info
         self.model = model
+        self._saved: tuple[Path, dict[str, Any]] | None = None
 
     # -- run info -----------------------------------------------------------
 
@@ -200,6 +237,115 @@ class Result:
         """True when the running statistic changes by at most ``tolerance`` (relative to its
         final value) over the last quarter of the run."""
         return statistics.is_converged(self.values(name), statistic, tolerance)
+
+    # -- save, load, rerun --------------------------------------------------
+
+    def save(self, folder: str | PathLike[str]) -> Path:
+        """Write the result to ``folder`` (created if needed) and return its path.
+
+        Files:
+
+        - ``samples.parquet``: :attr:`samples`
+        - ``run.json``: :attr:`info`, the :meth:`summary` table and how the model was saved
+        - ``model.yaml``: the model, with each data file copied to ``data/<source><ext>`` and
+          its path rewritten to that copy, so the folder is self contained
+
+        A model with Python callable outputs cannot be written as YAML: ``model.yaml`` is then
+        skipped, ``run.json`` says so, and a loaded copy cannot be rerun.
+        """
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        self.samples.to_parquet(out / SAMPLES_FILE, index=False)
+
+        model_file: str | None = None
+        model_note: str | None = None
+        data_files: dict[str, Any] = {}
+        if self.model is None:
+            model_note = "model not available; model.yaml not written"
+        else:
+            try:
+                self.model.to_yaml()
+            except ModelError as exc:
+                model_note = f"model.yaml not written: {exc}"
+            else:
+                model_file = MODEL_FILE
+                data_files = self._write_model(out)
+        if model_file is None:
+            (out / MODEL_FILE).unlink(missing_ok=True)  # never leave a stale model behind
+
+        run = {
+            "run": self.info,
+            "model_file": model_file,
+            "model_note": model_note,
+            "data_files": data_files,
+            "summary": self.summary().to_dict(orient="index"),
+        }
+        text = json.dumps(_json_safe(run), indent=2, ensure_ascii=False, allow_nan=False)
+        (out / RUN_FILE).write_text(text + "\n", encoding="utf-8")
+        return out
+
+    def _write_model(self, out: Path) -> dict[str, Any]:
+        assert self.model is not None
+        d = self.model.to_dict()
+        data_files: dict[str, Any] = {}
+        sources = d.get("data") or {}
+        if sources:
+            (out / DATA_FOLDER).mkdir(exist_ok=True)
+        for source, entry in sources.items():
+            original = Path(entry["path"])
+            src = original if original.is_absolute() else self.model.base_dir / original
+            saved = f"{DATA_FOLDER}/{source}{src.suffix.lower()}"
+            target = out / saved
+            if src.resolve() != target.resolve():
+                shutil.copyfile(src, target)
+            entry["path"] = saved
+            data_files[source] = {
+                "path": saved,
+                "original_path": str(original.as_posix()),
+                "sha256": _sha256(target),
+            }
+        # validate the rewritten model against the copied files before writing it
+        Model.from_dict(d, base_dir=out).to_yaml(out / MODEL_FILE)
+        return data_files
+
+    @classmethod
+    def load(cls, folder: str | PathLike[str]) -> Result:
+        """Read a result written by :meth:`save`. All statistics work on it; it can be
+        rerun when the folder holds ``model.yaml``."""
+        src = Path(folder)
+        run_path = src / RUN_FILE
+        if not run_path.is_file():
+            raise FileNotFoundError(f"no {RUN_FILE} in {src}")
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        samples = pd.read_parquet(src / SAMPLES_FILE)
+        model = None
+        if run.get("model_file"):
+            model = Model.from_yaml(src / run["model_file"])
+        result = cls(samples, run["run"], model=model)
+        result._saved = (src, run)
+        return result
+
+    def rerun(self) -> Result:
+        """Run the same model again with the same ``n``, ``method`` and ``seed``.
+
+        Gives identical samples. For a loaded result the data files are checked against the
+        hashes recorded at save time first.
+        """
+        if self.model is None:
+            note = self._saved[1].get("model_note") if self._saved else None
+            raise ValueError(
+                "this result cannot be rerun: its model is not available"
+                + (f" ({note})" if note else "")
+            )
+        if self._saved is not None:
+            folder, run = self._saved
+            for source, entry in (run.get("data_files") or {}).items():
+                if _sha256(folder / entry["path"]) != entry["sha256"]:
+                    raise ValueError(
+                        f"data file {entry['path']!r} for source {source!r} changed since the "
+                        "result was saved"
+                    )
+        return simulate(self.model, self.n, self.method, self.seed)
 
     def __repr__(self) -> str:
         return (
