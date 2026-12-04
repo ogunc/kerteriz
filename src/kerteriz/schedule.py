@@ -11,6 +11,7 @@ Example file::
       day_rate: 1200
     tasks:
       design:
+        label: Design and drawings       # optional free text, such as the original task name
         duration: {type: pert, low: 8, mode: 10, high: 15}
         planned: 10
         cost: {fixed: 5000, per_day: day_rate}
@@ -42,7 +43,8 @@ then added to every task in ``affects`` and its cost to the project cost. A task
 
 :meth:`Schedule.critical_path` computes the baseline critical path, :meth:`Schedule.simulate`
 the distribution of the finish and the cost, and :meth:`Schedule.date_at` maps working day
-offsets to calendar dates.
+offsets to calendar dates. :meth:`Schedule.with_uncertainty` turns fixed durations into three
+point estimates.
 """
 
 from __future__ import annotations
@@ -173,6 +175,11 @@ class TaskSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     description: str | None = Field(default=None, description="Free text description.")
+    label: str | None = Field(
+        default=None,
+        description="Free text label, such as the task's name in the plan it was imported "
+        "from; shown in the task tables.",
+    )
     duration: Quantity = Field(
         description="Duration in working days: a number (0 for a milestone), a distribution "
         "or an expression over the parameters."
@@ -429,6 +436,71 @@ class Schedule:
     def correlation(self) -> Correlation | None:
         """The rank correlation between task durations, or ``None``."""
         return self._correlation
+
+    def labels(self) -> dict[str, str] | None:
+        """Task name to label (``""`` for a task without one), or ``None`` when no task has a
+        label."""
+        if all(task.label is None for task in self.spec.tasks.values()):
+            return None
+        return {name: task.label or "" for name, task in self.spec.tasks.items()}
+
+    def with_uncertainty(
+        self,
+        low: float = 0.9,
+        mode: float = 1.0,
+        high: float = 1.3,
+        type: str = "pert",
+        tasks: Any = None,
+    ) -> Schedule:
+        """A new schedule in which every selected task with a fixed, non zero duration gets a
+        three point distribution at ``low``, ``mode`` and ``high`` times that duration, and
+        ``planned`` set to the original duration so the baseline stays as it was.
+
+        ``type`` is ``"pert"`` or ``"triangular"``. ``tasks`` limits the change to the named
+        tasks (default: all). Milestones (duration 0), tasks whose duration is already a
+        distribution or an expression, and tasks not selected are left as they are. This
+        schedule is not changed.
+        """
+        if type not in ("pert", "triangular"):
+            raise ScheduleError(f"type must be 'pert' or 'triangular', got {type!r}")
+        factors = []
+        for label, value in (("low", low), ("mode", mode), ("high", high)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float | np.integer | np.floating)
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ScheduleError(f"{label} must be a non-negative number, got {value!r}")
+            factors.append(float(value))
+        if not factors[0] <= factors[1] <= factors[2] or factors[0] == factors[2]:
+            raise ScheduleError(
+                f"the multiples must satisfy low <= mode <= high and low < high, got low={low}, "
+                f"mode={mode}, high={high}"
+            )
+        if tasks is None:
+            selected = set(self.spec.tasks)
+        else:
+            if isinstance(tasks, str):
+                tasks = [tasks]
+            selected = set()
+            for name in tasks:
+                if name not in self._index:
+                    raise ScheduleError(
+                        f"with_uncertainty: {name!r} is not a task; tasks: "
+                        f"{', '.join(self.spec.tasks)}"
+                    )
+                selected.add(name)
+        d = self.to_dict()
+        for name, task in d["tasks"].items():
+            value = self._durations[self._index[name]]
+            if name not in selected or not value.is_constant or value.constant == 0:
+                continue
+            base = float(value.constant)  # type: ignore[arg-type]
+            lo, mo, hi = (float(f"{f * base:.12g}") for f in factors)
+            task["duration"] = {"type": type, "low": lo, "mode": mo, "high": hi}
+            task["planned"] = int(base) if base.is_integer() else base
+        return Schedule.from_dict(d)
 
     def baseline_durations(self) -> dict[str, float]:
         """Baseline duration of every task: ``planned``, else the duration's mean (an
@@ -1002,6 +1074,7 @@ class ScheduleSimulation:
         ``NaN`` for a duration that does not vary), ``cruciality`` (criticality times
         correlation), and the mean, P10, P50, P80 and P90 of the early start
         (``start_mean``, ``start_p10``, ...) and of the early finish (``finish_mean``, ...).
+        When any task has a label, a first column ``label`` holds the labels.
     baseline:
         The :class:`CriticalPath` of the baseline durations.
     baseline_probability:
@@ -1047,6 +1120,9 @@ class ScheduleSimulation:
             rows[name] = row
         table = pd.DataFrame.from_dict(rows, orient="index")
         table.index.name = "task"
+        labels = schedule.labels()
+        if labels is not None:
+            table.insert(0, "label", pd.Series(labels))
         self.tasks = table.sort_values(
             "cruciality", ascending=False, na_position="last", kind="stable"
         )
@@ -1072,7 +1148,8 @@ class ScheduleSimulation:
         dates of a milestone are the day it completes).
 
         Each percentile is taken per task over the samples, so the percentile columns are
-        not one consistent schedule. Data only; no plot."""
+        not one consistent schedule. When any task has a label, a first column ``label``
+        holds the labels. Data only; no plot."""
         q = float(percentile)
         if not 0 <= q <= 100:
             raise ValueError(f"percentile must be between 0 and 100, got {percentile!r}")
@@ -1098,6 +1175,9 @@ class ScheduleSimulation:
                     for t, m in zip(start, milestone, strict=True)
                 ]
                 table[f"{prefix}_finish_date"] = self.schedule.dates_at(finish, finish=True)
+        labels = self.schedule.labels()
+        if labels is not None:
+            table.insert(0, "label", pd.Series(labels))
         return table
 
     def __repr__(self) -> str:

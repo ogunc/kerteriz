@@ -330,6 +330,19 @@
           "description": "Free text description.",
           "title": "Description"
         },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free text label, such as the task's name in the plan it was imported from; shown in the task tables.",
+          "title": "Label"
+        },
         "duration": {
           "anyOf": [
             {
