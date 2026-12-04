@@ -13,9 +13,13 @@ Dependence methods
 ``iman_conover``
     Normal scores reordered with the Cholesky factor of the target (Iman and Conover, 1982).
 ``gaussian_copula``
-    A multivariate normal sample; each Spearman value is converted to Pearson first.
+    A multivariate normal sample.
 ``t_copula``
     A multivariate t sample with ``df`` degrees of freedom; more joint extremes in the tails.
+
+All three work with normal (or t) scores, whose Pearson correlation ``r`` gives a rank
+correlation of about ``6 / pi * arcsin(r / 2)``. Each Spearman value is therefore converted to
+``r = 2 sin(pi rho / 6)`` first, so the achieved rank correlation matches the stated one.
 """
 
 from __future__ import annotations
@@ -240,13 +244,12 @@ class Correlation:
         problem = _problem(matrix)
         if problem:
             raise ValueError(f"invalid correlation matrix for {', '.join(names)}: {problem}")
-        if self.method != "iman_conover":
-            problem = _problem(spearman_to_pearson(matrix))
-            if problem:
-                raise ValueError(
-                    f"invalid correlation matrix for {', '.join(names)} after converting the "
-                    f"Spearman values to Pearson for {self.method}: {problem}"
-                )
+        problem = _problem(spearman_to_pearson(matrix))
+        if problem:
+            raise ValueError(
+                f"invalid correlation matrix for {', '.join(names)} after converting the "
+                f"Spearman values to Pearson: {problem}"
+            )
         matrix.setflags(write=False)
         requested.setflags(write=False)
         object.__setattr__(self, "names", names)
@@ -278,17 +281,16 @@ class Correlation:
                     f"invalid correlation matrix for {', '.join(names)}: {problem}; {_ADJUST_HINT}"
                 )
             used = nearest_correlation(used)
-        if method != "iman_conover":
-            pearson = spearman_to_pearson(used)
-            problem = _problem(pearson)
-            if problem:
-                if not adjust:
-                    raise ValueError(
-                        f"invalid correlation matrix for {', '.join(names)} after converting "
-                        f"the Spearman values to Pearson for {method}: {problem}; {_ADJUST_HINT}"
-                    )
-                used = pearson_to_spearman(nearest_correlation(pearson))
-                np.fill_diagonal(used, 1.0)
+        pearson = spearman_to_pearson(used)
+        problem = _problem(pearson)
+        if problem:
+            if not adjust:
+                raise ValueError(
+                    f"invalid correlation matrix for {', '.join(names)} after converting "
+                    f"the Spearman values to Pearson: {problem}; {_ADJUST_HINT}"
+                )
+            used = pearson_to_spearman(nearest_correlation(pearson))
+            np.fill_diagonal(used, 1.0)
         return cls(tuple(names), used, method, df, requested)
 
     @property
@@ -298,10 +300,8 @@ class Correlation:
         return not np.array_equal(self.matrix, self.requested)
 
     def dependence_matrix(self) -> np.ndarray:
-        """Matrix that drives the dependence sample: Spearman values for ``iman_conover``,
-        their Pearson equivalents for the copulas."""
-        if self.method == "iman_conover":
-            return np.array(self.matrix)
+        """Pearson matrix of the normal (or t) scores that drive the dependence sample:
+        ``2 sin(pi rho / 6)`` of each Spearman value, for every method."""
         return spearman_to_pearson(self.matrix)
 
     def to_dict(self) -> dict[str, Any]:
