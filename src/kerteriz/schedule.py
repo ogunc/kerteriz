@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import numpy as np
+import pandas as pd
 import yaml
 from pydantic import (
     BaseModel,
@@ -76,6 +77,7 @@ __all__ = [
     "LINK_TYPES",
     "CalendarSpec",
     "CostSpec",
+    "CriticalPath",
     "LinkSpec",
     "RiskSpec",
     "Schedule",
@@ -87,6 +89,8 @@ __all__ = [
 LINK_TYPES = ("FS", "SS", "FF", "SF")
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 RESERVED = ("duration", "cost")  # the project columns of a simulation
+CRITICAL_TOLERANCE = 1e-9  # relative to the project duration: total float this small is zero
+OFFSET_TOLERANCE = 1e-9  # working day offsets within this of a whole number count as whole
 
 
 class ScheduleError(ValueError):
@@ -640,10 +644,202 @@ class Schedule:
             out[name] = base
         return out
 
+    # -- critical path ----------------------------------------------------------
+
+    def critical_path(self, durations: Mapping[str, float] | None = None) -> CriticalPath:
+        """Forward and backward pass with the baseline durations, or with ``durations`` (task
+        name to working days) for the tasks it names. Risks are not applied."""
+        values = self.baseline_durations()
+        if durations is not None:
+            if not isinstance(durations, Mapping):
+                raise ScheduleError("durations must be a mapping of task name to working days")
+            for name, value in durations.items():
+                if name not in self._index:
+                    raise ScheduleError(f"durations: {name!r} is not a task")
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int | float | np.integer | np.floating)
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    raise ScheduleError(
+                        f"durations: task {name!r} needs a non-negative number, got {value!r}"
+                    )
+                values[name] = float(value)
+        d = np.array([[values[name]] for name in self.spec.tasks], dtype=float)
+        es, ef, ls, lf, total = self._passes(d)
+        project = float(total[0])
+        slack = (ls - es)[:, 0]
+        critical = _is_critical(ls - es, total)[:, 0]
+        names = list(self.spec.tasks)
+        table = pd.DataFrame(
+            {
+                "duration": d[:, 0],
+                "early_start": es[:, 0],
+                "early_finish": ef[:, 0],
+                "late_start": ls[:, 0],
+                "late_finish": lf[:, 0],
+                "total_float": slack + 0.0,
+                "critical": critical,
+            },
+            index=pd.Index(names, name="task"),
+        )
+        position = {i: rank for rank, i in enumerate(self._order)}
+        path = sorted(
+            (i for i in range(len(names)) if critical[i]),
+            key=lambda i: (es[i, 0], ef[i, 0], position[i]),
+        )
+        params = self._base_parameters()
+        cost = 0.0
+        for i, name in enumerate(names):
+            pair = self._costs[i]
+            if pair is not None:
+                fixed = self._base_value(f"task {name!r}: cost fixed", pair[0], params)
+                per_day = self._base_value(f"task {name!r}: cost per_day", pair[1], params)
+                cost += fixed + per_day * values[name]
+        finish = self.date_at(project, finish=True) if self.start is not None else None
+        return CriticalPath(table, project, [names[i] for i in path], cost, finish)
+
+    def _passes(
+        self, d: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Forward and backward pass for durations ``d`` of shape (tasks, samples).
+
+        Returns early start, early finish, late start, late finish (each (tasks, samples)) and
+        the project duration (samples,). No task starts before 0 and none finishes after the
+        project duration."""
+        k, n = d.shape
+        preds: list[list[_Link]] = [[] for _ in range(k)]
+        succs: list[list[_Link]] = [[] for _ in range(k)]
+        for link in self._links:
+            preds[link.task].append(link)
+            succs[link.pred].append(link)
+        es = np.zeros((k, n))
+        ef = np.zeros((k, n))
+        for j in self._order:
+            start = np.zeros(n)
+            for link in preds[j]:
+                i = link.pred
+                if link.type == "FS":
+                    bound = ef[i] + link.lag
+                elif link.type == "SS":
+                    bound = es[i] + link.lag
+                elif link.type == "FF":
+                    bound = ef[i] + link.lag - d[j]
+                else:  # SF
+                    bound = es[i] + link.lag - d[j]
+                start = np.maximum(start, bound)
+            es[j] = start
+            ef[j] = start + d[j]
+        total = ef.max(axis=0)
+        ls = np.zeros((k, n))
+        lf = np.zeros((k, n))
+        for i in reversed(self._order):
+            finish = total.copy()
+            for link in succs[i]:
+                j = link.task
+                if link.type == "FS":
+                    bound = ls[j] - link.lag
+                elif link.type == "SS":
+                    bound = ls[j] - link.lag + d[i]
+                elif link.type == "FF":
+                    bound = lf[j] - link.lag
+                else:  # SF
+                    bound = lf[j] - link.lag + d[i]
+                finish = np.minimum(finish, bound)
+            lf[i] = finish
+            ls[i] = finish - d[i]
+        return es, ef, ls, lf, total
+
+    # -- calendar -----------------------------------------------------------------
+
+    def date_at(self, working_day: float, finish: bool = False) -> dt.date:
+        """Calendar date of a working day offset from the start.
+
+        Offsets count working days from the beginning of the first working day on or after
+        ``start``; non working days and holidays are skipped. A start at offset ``t`` falls on
+        working day ``ceil(t)`` (counted from 0), so a fractional offset rounds up to the next
+        working day. With ``finish=True`` the offset is the end of the work: the date is the
+        last working day worked, working day ``ceil(t) - 1`` (the first for ``t = 0``).
+        """
+        value = np.asarray(working_day, dtype=float)
+        if value.ndim != 0:
+            raise ScheduleError("date_at takes a single offset; use dates_at for several")
+        return self.dates_at(value[None], finish=finish)[0]
+
+    def dates_at(self, working_days: Any, finish: bool = False) -> list[dt.date]:
+        """:meth:`date_at` for several offsets."""
+        if self.start is None:
+            raise ScheduleError(
+                f"schedule {self.name!r} has no start date; set 'start: YYYY-MM-DD' to get "
+                "calendar dates"
+            )
+        offsets = np.asarray(working_days, dtype=float).ravel()
+        if not np.all(np.isfinite(offsets)) or np.any(offsets < 0):
+            raise ScheduleError("working day offsets must be finite and not negative")
+        days = np.ceil(offsets - OFFSET_TOLERANCE)
+        if finish:
+            days = days - 1
+        days = np.maximum(days, 0).astype(np.int64)
+        dates = np.busday_offset(
+            np.datetime64(self.start, "D"),
+            days,
+            roll="forward",
+            weekmask=self._weekmask,
+            holidays=np.array(self._holidays, dtype="datetime64[D]"),
+        )
+        return [d.item() for d in dates]
+
     def __repr__(self) -> str:
         return (
             f"Schedule(name={self.name!r}, tasks={len(self.spec.tasks)}, "
             f"risks={len(self.spec.risks)})"
+        )
+
+
+def _is_critical(total_float: np.ndarray, duration: np.ndarray) -> np.ndarray:
+    """Zero total float within the tolerance, relative to the project duration."""
+    return np.abs(total_float) <= CRITICAL_TOLERANCE * np.maximum(1.0, np.abs(duration))
+
+
+class CriticalPath:
+    """The outcome of :meth:`Schedule.critical_path`.
+
+    Attributes
+    ----------
+    table:
+        DataFrame indexed by task, in file order: ``duration``, ``early_start``,
+        ``early_finish``, ``late_start``, ``late_finish``, ``total_float`` and ``critical``
+        (zero total float). Times are working day offsets from the start.
+    duration:
+        Project duration: the latest early finish.
+    critical_tasks:
+        The critical tasks ordered by early start.
+    cost:
+        Baseline cost: every task's ``fixed + per_day * duration`` with uncertain values at
+        their means; risks are not included.
+    finish_date:
+        Calendar date of the finish, ``None`` without a start date.
+    """
+
+    def __init__(
+        self,
+        table: pd.DataFrame,
+        duration: float,
+        critical_tasks: list[str],
+        cost: float,
+        finish_date: dt.date | None,
+    ) -> None:
+        self.table = table
+        self.duration = duration
+        self.critical_tasks = critical_tasks
+        self.cost = cost
+        self.finish_date = finish_date
+
+    def __repr__(self) -> str:
+        return (
+            f"CriticalPath(duration={self.duration:g}, critical_tasks={self.critical_tasks}, "
+            f"cost={self.cost:g})"
         )
 
 
