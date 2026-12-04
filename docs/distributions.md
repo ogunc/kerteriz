@@ -42,7 +42,7 @@ from kerteriz import Normal
 
 d = Normal(100, 15, lower=90)
 d.to_dict()  # {"type": "normal", "mean": 100.0, "std": 15.0, "lower": 90.0}
-d.mean()     # computed numerically for truncated distributions
+d.mean()  # computed numerically for truncated distributions
 ```
 
 ## Sampling
