@@ -27,20 +27,20 @@ audited, reproduced and built by people and AI agents alike.
 
 ```python
 import numpy as np
-from kerteriz import Normal, Triangular, sample
+from kerteriz import Model, sample
 
-inputs = {
-    "materials": Normal(120, 15),
-    "labour": Triangular(60, 80, 130),
-}
-draws = sample(inputs, 10_000, method="lhs", seed=42)
-total = draws["materials"] + draws["labour"]
+model = Model.from_yaml("examples/project_cost/model.yaml")
+draws = sample(model.distributions(), 10_000, method="lhs", seed=42)
+results = model.evaluate(draws)
 
-p10, p50, p90 = np.percentile(total, [10, 50, 90])
+p10, p50, p90 = np.percentile(results["total"], [10, 50, 90])
 print(f"P10 {p10:.1f}  P50 {p50:.1f}  P90 {p90:.1f}")
 ```
 
-See [docs/distributions.md](docs/distributions.md) for all distributions and sampling options.
+The model is a plain YAML file ([examples/project_cost/model.yaml](examples/project_cost/model.yaml))
+with inputs, a CSV data source and output formulas. See [docs/model.md](docs/model.md) for the
+model format and [docs/distributions.md](docs/distributions.md) for all distributions and
+sampling options.
 
 **Status: early development**
 

@@ -1,0 +1,137 @@
+# Model files
+
+A model is a plain text file that a person or an AI agent can read, diff and write. It names
+its data sources, its inputs (constants or distributions) and its outputs (formulas). The
+machine readable JSON Schema of the format is in [model.schema.json](model.schema.json).
+
+```yaml
+name: project_cost
+description: Total cost of a small project
+data:
+  history:
+    path: data/history.csv        # relative to the model file; csv or parquet
+inputs:
+  labour:   {type: pert, low: 80, mode: 100, high: 150}
+  material: {type: normal, mean: 50, std: 5}
+  delay:    {type: empirical, data: history, column: delay_days}
+  rate:     12.5                   # a plain number is a constant
+outputs:
+  total: labour + material + delay * rate
+  over_budget: total > 200
+```
+
+This model ships in [examples/project_cost](../examples/project_cost).
+
+## Sections
+
+| Key | Required | Content |
+|---|---|---|
+| `name` | yes | Model name. |
+| `description` | no | Free text. |
+| `data` | no | Named data sources, each `{path: ...}`. |
+| `inputs` | no | Name to a plain number (constant) or a distribution dict. |
+| `outputs` | no | Name to a formula over inputs and other outputs. |
+
+Unknown keys are rejected at every level, so a typo fails loudly instead of being ignored.
+
+## Inputs
+
+- A plain number is a constant.
+- A dict is a distribution in the dict form described in [distributions.md](distributions.md),
+  for example `{type: triangular, low: 1, mode: 3, high: 8}`. Continuous distributions also
+  accept `lower` and `upper` truncation bounds.
+- `{type: empirical, data: <source>, column: <column>}` uses the observed values of a data
+  column. Each value is equally likely and samples are always observed values. Inline data works
+  too: `{type: empirical, values: [1, 2, 2, 5]}`.
+
+## Data sources
+
+```yaml
+data:
+  history:
+    path: data/history.csv
+  costs:
+    path: data/costs.parquet
+```
+
+The reader is chosen by file extension: `.csv`, or `.parquet` / `.pq`. Relative paths resolve
+against the folder of the model file (or `base_dir` for `Model.from_dict`). A missing file, an
+unknown extension, a missing column, a non numeric column or a missing value in a used column
+raises an error naming the path and column. `kerteriz.load_table(path)` reads a file into a
+pandas DataFrame directly.
+
+## Output formulas
+
+Formulas are parsed with Python's `ast` module and evaluated over NumPy arrays, one value per
+sample. Nothing is passed to `eval` or `exec`. Outputs may use inputs and other outputs, in any
+order; they are evaluated in dependency order.
+
+| Kind | Allowed |
+|---|---|
+| Values | numbers, input and output names |
+| Arithmetic | `+ - * / ** %`, unary minus |
+| Comparison | `< <= > >= == !=`, chains such as `0 < x < 1` |
+| Logic (elementwise) | `and`, `or`, `not` |
+| Grouping | parentheses |
+| Functions | `abs`, `min`, `max`, `sqrt`, `exp`, `log`, `log10`, `floor`, `ceil`, `round(x, digits=0)`, `where(cond, a, b)`, `clip(x, low, high)` |
+
+`min` and `max` take two or more arguments and work elementwise across them, so `max(cost, 0)`
+floors every sample at zero. Comparisons give true/false arrays; in arithmetic they count as 1
+and 0, so `where(late, penalty, 0)` and `late * penalty` agree. Division by zero gives `inf` or
+`nan` rather than an error.
+
+Anything else is rejected with a message naming the offending part: attribute access
+(`x.real`), subscripts (`x[0]`), lambdas, strings, `if`/`else` (use `where`), `//`, bitwise
+operators, keyword arguments and unknown functions.
+
+`kerteriz.names_in("total * rate")` returns the names a formula depends on.
+
+## Validation
+
+Loading a model checks, with a message naming the culprit:
+
+- names are valid Python identifiers, not keywords and not function names
+- names are unique across inputs and outputs (duplicate YAML keys are rejected too)
+- every name used in a formula exists
+- outputs do not refer to each other in a circle
+- empirical inputs refer to a defined data source and an existing numeric column
+- every distribution dict is accepted by `kerteriz.from_dict`
+
+All errors are raised as `kerteriz.ModelError`, a subclass of `ValueError`.
+
+## Python API
+
+```python
+from kerteriz import Model, sample
+
+model = Model.from_yaml("examples/project_cost/model.yaml")
+draws = sample(model.distributions(), 10_000, method="lhs", seed=1)
+results = model.evaluate(draws)  # dict of output name to array
+```
+
+- `Model.from_yaml(path)`, `Model.from_dict(d, base_dir=None)` load and validate.
+- `Model.to_dict()`, `Model.to_yaml(path=None)` write the model back; the content round trips.
+  Comments and inline layout of a hand written file are not kept, and data paths are written
+  unchanged, so write the file to the same folder or adjust the paths.
+- `Model.distributions()` returns the uncertain inputs, ready for `sample`.
+- `Model.constants()` returns the constant inputs.
+- `Model.evaluate(samples)` takes one array per distribution input, adds the constants and
+  returns every output.
+- `Model.json_schema()` returns the JSON Schema of the file format.
+
+### Python callable outputs
+
+For black box calculations, add an output computed by a Python function:
+
+```python
+def margin(total, rate):
+    return 400 - total - rate
+
+
+model.add_output("margin", margin)
+```
+
+The function's parameter names say which inputs and outputs it receives, as keyword arrays; a
+function with `**kwargs` also receives every input. It must return one value per sample (or a
+scalar). Callable outputs live only in Python: `to_yaml` raises `ModelError` for a model that
+has them, and `to_dict` leaves them out.
