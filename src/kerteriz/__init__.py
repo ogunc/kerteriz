@@ -38,6 +38,14 @@ from kerteriz.model import Model, ModelError
 from kerteriz.optimization import Frontier, OptimizationResult, frontier, optimize
 from kerteriz.sampling import sample, uniforms
 from kerteriz.schedule import CriticalPath, Schedule, ScheduleError, ScheduleSimulation
+from kerteriz.schedule_import import (
+    ImportedSchedule,
+    ImportReport,
+    ImportWarning,
+    ScheduleImportError,
+    read_mspdi,
+    read_xer,
+)
 from kerteriz.sensitivity import SobolResult, sobol, spider, tornado
 from kerteriz.simulation import Result, simulate
 from kerteriz.statistics import CDF, Histogram
@@ -66,6 +74,9 @@ __all__ = [
     "Frontier",
     "Gamma",
     "Histogram",
+    "ImportReport",
+    "ImportWarning",
+    "ImportedSchedule",
     "InfluenceDiagram",
     "InformationValue",
     "LogNormal",
@@ -81,6 +92,7 @@ __all__ = [
     "Result",
     "Schedule",
     "ScheduleError",
+    "ScheduleImportError",
     "ScheduleSimulation",
     "SobolResult",
     "Solution",
@@ -99,6 +111,8 @@ __all__ = [
     "names_in",
     "nearest_correlation",
     "optimize",
+    "read_mspdi",
+    "read_xer",
     "sample",
     "simulate",
     "sobol",

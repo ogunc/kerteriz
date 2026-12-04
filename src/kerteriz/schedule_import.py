@@ -27,6 +27,7 @@ from kerteriz.schedule import DAY_NAMES, RESERVED, Schedule, ScheduleError
 
 __all__ = [
     "XER_FORMAT",
+    "WARNING_KINDS",
     "XML_FORMAT",
     "ImportReport",
     "ImportWarning",
@@ -37,6 +38,16 @@ __all__ = [
 ]
 
 XML_FORMAT = "project XML exchange format (MSPDI)"
+WARNING_KINDS = (
+    "date constraint",
+    "task calendar",
+    "resource",
+    "resource cost",
+    "percentage lag",
+    "elapsed duration",
+    "skipped link",
+    "calendar",
+)
 DEFAULT_WORKING_DAYS = list(DAY_NAMES[:5])
 
 
@@ -46,7 +57,8 @@ class ScheduleImportError(ScheduleError):
 
 @dataclass
 class ImportWarning:
-    """Something present in the file that the schedule does not carry over."""
+    """Something present in the file that the schedule does not carry over. ``kind`` is one of
+    :data:`WARNING_KINDS`."""
 
     kind: str
     message: str
@@ -83,7 +95,32 @@ class ImportReport:
     warnings: list[ImportWarning] = field(default_factory=list)
 
     def warn(self, kind: str, message: str) -> None:
+        assert kind in WARNING_KINDS, kind
         self.warnings.append(ImportWarning(kind, message))
+
+    def kinds(self) -> dict[str, int]:
+        """Number of warnings by kind."""
+        out: dict[str, int] = {}
+        for warning in self.warnings:
+            out[warning.kind] = out.get(warning.kind, 0) + 1
+        return out
+
+    def text(self) -> str:
+        """A short plain summary."""
+
+        def counts(d: dict[str, int]) -> str:
+            return ", ".join(f"{n} {reason}" for reason, n in d.items()) or "none"
+
+        milestones = f"{self.milestones} milestone{'s' if self.milestones != 1 else ''}"
+        lines = [
+            f"imported {self.project!r} ({self.format})",
+            f"read: {self.tasks} tasks ({milestones}), {self.links} links",
+            f"skipped tasks: {counts(self.skipped_tasks)}",
+            f"skipped links: {counts(self.skipped_links)}",
+            f"not carried over: {len(self.warnings) or 'nothing'}",
+        ]
+        lines += [f"  - {warning.message}" for warning in self.warnings]
+        return "\n".join(lines)
 
     def skip_task(self, reason: str) -> None:
         self.skipped_tasks[reason] = self.skipped_tasks.get(reason, 0) + 1
@@ -149,6 +186,14 @@ def _identifier(text: str, used: set[str]) -> str:
     return key
 
 
+def _name(plan: _Plan, source: str) -> str:
+    """A task as the file names it: its label and identifier."""
+    label = plan.labels.get(source)
+    if source in plan.tasks:
+        source = plan.tasks[source].key
+    return f"{label!r} ({source})" if label else source
+
+
 def _number(value: float) -> int | float:
     """Round away conversion noise and write whole numbers as integers."""
     value = round(value, 9) + 0.0
@@ -166,9 +211,23 @@ def _assemble(plan: _Plan, report: ImportReport) -> ImportedSchedule:
     for link in plan.links:
         if link.task not in plan.tasks:
             report.skip_link("from a skipped task")
+            if link.task in plan.skipped:
+                report.warn(
+                    "skipped link",
+                    f"the {link.type} link from {_name(plan, link.pred)} to the skipped task "
+                    f"{_name(plan, link.task)} is dropped",
+                )
             continue
         if link.pred not in plan.tasks:
-            report.skip_link("to a skipped task" if link.pred in plan.skipped else "unknown task")
+            if link.pred in plan.skipped:
+                report.skip_link("to a skipped task")
+                report.warn(
+                    "skipped link",
+                    f"the {link.type} link from the skipped task {_name(plan, link.pred)} to "
+                    f"{_name(plan, link.task)} is dropped",
+                )
+            else:
+                report.skip_link("unknown task")
             continue
         entry = {"task": plan.tasks[link.pred].key, "type": link.type, "lag": _number(link.lag)}
         tasks[plan.tasks[link.task].key].setdefault("after", []).append(entry)
@@ -199,6 +258,15 @@ XML_DAY_TYPES = {1: "sun", 2: "mon", 3: "tue", 4: "wed", 5: "thu", 6: "fri", 7: 
 # duration and lag format codes: elapsed units and percentages (with their estimated variants)
 XML_ELAPSED_FORMATS = {4, 6, 8, 10, 12, 20, 36, 38, 40, 42, 44, 52}
 XML_PERCENT_FORMATS = {19, 20, 51, 52}
+XML_CONSTRAINTS = {
+    1: "as late as possible",
+    2: "must start on",
+    3: "must finish on",
+    4: "start no earlier than",
+    5: "start no later than",
+    6: "finish no earlier than",
+    7: "finish no later than",
+}
 _ISO_DURATION = re.compile(
     r"^P(?:(?P<D>\d+(?:\.\d+)?)D)?"
     r"(?:T(?:(?P<H>\d+(?:\.\d+)?)H)?(?:(?P<M>\d+(?:\.\d+)?)M)?(?:(?P<S>\d+(?:\.\d+)?)S)?)?$"
@@ -325,6 +393,10 @@ def read_mspdi(path: str | PathLike[str]) -> ImportedSchedule:
     _xml_calendar(root, plan, report, where)
     elapsed_day = len(plan.working_days) / 7  # working days per elapsed day
 
+    project_calendar = _child(root, "CalendarUID")
+    calendar_names = {
+        _child(c, "UID"): _child(c, "Name") or "" for c in root.findall("Calendars/Calendar")
+    }
     used: set[str] = set()
     for element in root.findall("Tasks/Task"):
         uid = _child(element, "UID")
@@ -362,8 +434,14 @@ def read_mspdi(path: str | PathLike[str]) -> ImportedSchedule:
             fmt = _int(element, "DurationFormat", task_where, 7)
             if fmt in XML_ELAPSED_FORMATS:
                 duration = minutes / 1440 * elapsed_day
+                report.warn(
+                    "elapsed duration",
+                    f"task {uid} ({label!r}): the elapsed duration of {minutes / 1440:g} "
+                    f"calendar days is converted to {_number(duration)} working days",
+                )
             else:
                 duration = minutes / minutes_per_day
+        _xml_task_warnings(element, uid, label, project_calendar, calendar_names, report)
         fixed = _float(element, "FixedCost", task_where) or 0.0
         plan.tasks[uid] = _Task(
             key=_identifier(f"t{uid}", used),
@@ -372,7 +450,69 @@ def read_mspdi(path: str | PathLike[str]) -> ImportedSchedule:
             milestone=milestone,
             cost=fixed / 100,  # currency values are stored in hundredths
         )
+    _xml_resource_warnings(root, where, report)
     return _assemble(plan, report)
+
+
+def _xml_task_warnings(
+    element: ET.Element,
+    uid: str,
+    label: str,
+    project_calendar: str | None,
+    calendar_names: dict[str | None, str],
+    report: ImportReport,
+) -> None:
+    where = f"task {uid} ({label!r})"
+    constraint = _child(element, "ConstraintType")
+    if constraint not in (None, "0"):
+        kind = XML_CONSTRAINTS.get(int(constraint), f"type {constraint}")
+        date = _child(element, "ConstraintDate")
+        on = f" {date[:10]}" if date and kind != "as late as possible" else ""
+        report.warn("date constraint", f"{where}: the constraint {kind}{on} is not carried over")
+    deadline = _child(element, "Deadline")
+    if deadline is not None:
+        report.warn("date constraint", f"{where}: the deadline {deadline[:10]} is not carried over")
+    calendar = _child(element, "CalendarUID")
+    if calendar not in (None, "-1", project_calendar):
+        name = calendar_names.get(calendar) or calendar
+        report.warn(
+            "task calendar",
+            f"{where}: its own calendar {name!r} is not carried over; the project calendar is used",
+        )
+
+
+def _xml_resource_warnings(root: ET.Element, where: str, report: ImportReport) -> None:
+    resources = [
+        r
+        for r in root.findall("Resources/Resource")
+        if _child(r, "UID") != "0" and not _flag(r, "IsNull")
+    ]
+    assignments = root.findall("Assignments/Assignment")
+    if resources or assignments:
+        report.warn(
+            "resource",
+            f"{len(resources)} resource(s) and {len(assignments)} assignment(s) are not "
+            "carried over",
+        )
+    rated = [
+        r
+        for r in resources
+        if any(
+            (_float(r, tag, f"{where}: resource {_child(r, 'UID')}") or 0) > 0
+            for tag in ("StandardRate", "OvertimeRate", "CostPerUse")
+        )
+    ]
+    costed = [
+        a
+        for a in assignments
+        if (_float(a, "Cost", f"{where}: assignment {_child(a, 'UID')}") or 0) > 0
+    ]
+    if rated or costed:
+        report.warn(
+            "resource cost",
+            f"resource costs ({len(rated)} resource rate(s), {len(costed)} assignment "
+            "cost(s)) are not carried over; only fixed task costs are",
+        )
 
 
 def _xml_link(
@@ -408,6 +548,12 @@ def _xml_link(
         lag = 0.0
     elif fmt in XML_ELAPSED_FORMATS:
         lag = tenths / 10 / 1440 * elapsed_day
+        report.warn(
+            "elapsed duration",
+            f"task {uid} ({plan.labels.get(uid, '')!r}): the elapsed lag of "
+            f"{tenths / 14400:g} calendar days after task {pred} is converted to "
+            f"{_number(lag)} working days",
+        )
     else:
         lag = tenths / 10 / minutes_per_day
     return _Link(uid, pred, XML_LINK_TYPES[code], lag)
@@ -504,6 +650,17 @@ XER_DAY_NUMBERS = {
     "5": "thu",
     "6": "fri",
     "7": "sat",
+}
+XER_CONSTRAINTS = {
+    "CS_ALAP": "as late as possible",
+    "CS_MEO": "finish on",
+    "CS_MEOA": "finish on or after",
+    "CS_MEOB": "finish on or before",
+    "CS_MANDFIN": "mandatory finish",
+    "CS_MANDSTART": "mandatory start",
+    "CS_MSO": "start on",
+    "CS_MSOA": "start on or after",
+    "CS_MSOB": "start on or before",
 }
 XER_DATE_ORIGIN = dt.date(1899, 12, 30)  # calendar exception dates count days from here
 DEFAULT_HOURS_PER_DAY = 8.0
@@ -795,6 +952,7 @@ def read_xer(path: str | PathLike[str], project: str | None = None) -> ImportedS
             plan.skipped[task_id] = label
             report.skip_task(XER_SKIPPED_TYPES[kind])
             continue
+        _xer_task_warnings(row, code, label, default_id, calendars, report)
         milestone = kind in XER_MILESTONE_TYPES
         duration = 0.0
         if not milestone:
@@ -827,4 +985,51 @@ def read_xer(path: str | PathLike[str], project: str | None = None) -> ImportedS
             )
         lag = (_xer_float(row, "lag_hr_cnt", link_where) or 0.0) / hours[task_id]
         plan.links.append(_Link(task_id, pred, XER_LINK_TYPES[kind], lag))
+
+    assignments = [r for r in tables.get("TASKRSRC", []) if r.get("task_id") in plan.tasks]
+    if assignments:
+        report.warn(
+            "resource",
+            f"{len({r.get('rsrc_id') for r in assignments})} resource(s) and "
+            f"{len(assignments)} assignment(s) are not carried over",
+        )
+        costed = [
+            r
+            for r in assignments
+            if (_xer_float(r, "target_cost", f"{where}: assignment") or 0) > 0
+        ]
+        if costed:
+            report.warn(
+                "resource cost",
+                f"resource costs ({len(costed)} assignment cost(s)) are not carried over; "
+                "only expenses are",
+            )
     return _assemble(plan, report)
+
+
+def _xer_task_warnings(
+    row: dict[str, str],
+    code: str,
+    label: str,
+    default_id: str,
+    calendars: dict[str, dict[str, str]],
+    report: ImportReport,
+) -> None:
+    where = f"activity {code} ({label!r})"
+    for type_field, date_field in (("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")):
+        constraint = row.get(type_field, "").strip()
+        if constraint:
+            kind = XER_CONSTRAINTS.get(constraint, constraint)
+            date = row.get(date_field, "").strip()
+            on = f" {date[:10]}" if date and constraint != "CS_ALAP" else ""
+            report.warn(
+                "date constraint", f"{where}: the constraint {kind}{on} is not carried over"
+            )
+    calendar = row.get("clndr_id", "").strip()
+    if calendar and calendar != default_id:
+        name = calendars.get(calendar, {}).get("clndr_name") or calendar
+        report.warn(
+            "task calendar",
+            f"{where}: its own calendar {name!r} is not carried over; the project's default "
+            "calendar is used",
+        )
