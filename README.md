@@ -71,6 +71,23 @@ the last line shows how often each first step is best. See
 [docs/decision-trees.md](docs/decision-trees.md) for the format, risk profiles, risk
 tolerance, sensitivity, the value of information and simulation.
 
+## Influence diagrams
+
+```python
+from kerteriz import InfluenceDiagram
+
+diagram = InfluenceDiagram.from_yaml("examples/drill_or_not/diagram.yaml")
+solution, tree = diagram.solve()
+print(f"value = {solution.value:.2f}")
+print(tree.render(solution))
+```
+
+The same decision stated as an influence diagram
+([examples/drill_or_not/diagram.yaml](examples/drill_or_not/diagram.yaml)): decisions, chance
+events and values, what each depends on and what is known when deciding. kerteriz converts it
+to a decision tree, computing the probabilities after the test result by Bayes' rule, and
+solves that tree. See [docs/influence-diagrams.md](docs/influence-diagrams.md).
+
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.

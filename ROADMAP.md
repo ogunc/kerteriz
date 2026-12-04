@@ -15,7 +15,7 @@ one slice and marks it done here when it finishes.
 - [x] S6 Sensitivity analysis (tornado, variance based)
 - [x] S7 Decision trees
 - [x] S7b Simulated decision trees
-- [ ] S7c Influence diagrams
+- [x] S7c Influence diagrams
 - [ ] S8 Optimization (deterministic)
 - [ ] S9 Optimization under uncertainty
 - [ ] S10 Schedule and cost risk (CPM network plus simulation)
