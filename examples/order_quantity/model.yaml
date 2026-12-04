@@ -1,0 +1,19 @@
+# How many units to order before the season, when demand is not known yet.
+# Units sold earn the price; units left over are sold off at the salvage value.
+# The best quantity balances the cost of ordering too many against that of ordering too few.
+name: order_quantity
+description: Order quantity that maximizes the mean profit under uncertain demand and prices
+inputs:
+  demand:     {type: normal, mean: 500, std: 100}
+  unit_cost:  {type: uniform, low: 4.5, high: 5.5}
+  price:      {type: triangular, low: 10, mode: 12, high: 14}
+  salvage:    {type: uniform, low: 1.5, high: 2.5}
+decisions:
+  order_quantity: {type: continuous, low: 0, high: 1000, value: 500}
+outputs:
+  sold: min(order_quantity, demand)
+  left_over: max(order_quantity - demand, 0)
+  profit: price * sold + salvage * left_over - unit_cost * order_quantity
+optimize:
+  objective: {output: profit, goal: maximize, statistic: mean}
+  simulation: {n: 1000, method: lhs, seed: 1}

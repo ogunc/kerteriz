@@ -6,10 +6,12 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from scipy import stats
 from scipy.optimize import linprog
 
-from kerteriz import Model, ModelError, OptimizationResult, optimize, simulate
+from kerteriz import Model, ModelError, OptimizationResult, frontier, optimize, simulate
 from kerteriz.model import parse_constraint, write_json_schema
+from kerteriz.optimization import search_samples
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "production_mix" / "model.yaml"
@@ -595,3 +597,559 @@ def test_example_beats_a_coarse_grid():
             "profit"
         ][0]
     )
+
+
+# -- optimization under uncertainty --------------------------------------------------------------
+
+ORDER = ROOT / "examples" / "order_quantity" / "model.yaml"
+
+STOCH = {
+    "name": "stoch",
+    "inputs": {"demand": {"type": "normal", "mean": 100, "std": 10}, "rate": 2},
+    "decisions": {
+        "q": {"type": "continuous", "low": 0, "high": 200},
+        "shift": {"type": "integer", "low": 0, "high": 3},
+    },
+    "outputs": {"profit": "rate * min(q, demand) - q", "hours": "2 * q + shift"},
+    "optimize": {
+        "objective": {"output": "profit", "goal": "maximize", "statistic": "mean"},
+        "constraints": [
+            "prob(profit < 0) <= 0.05",
+            "p95(hours) <= 400",
+            "q + shift >= 10",
+            "2 * mean(profit) - shift >= 1",
+        ],
+        "simulation": {"n": 500, "method": "lhs", "seed": 1},
+    },
+}
+
+
+def stoch(**changes):
+    d = yaml.safe_load(yaml.safe_dump(STOCH))  # deep copy
+    for path, value in changes.items():
+        keys = path.split("__")
+        target = d
+        for key in keys[:-1]:
+            target = target[key]
+        if value is None:
+            del target[keys[-1]]
+        else:
+            target[keys[-1]] = value
+    return d
+
+
+def order_model(extra_outputs=None):
+    d = Model.from_yaml(ORDER).to_dict()
+    d["outputs"].update(extra_outputs or {"quantity": "order_quantity"})
+    return Model.from_dict(d, base_dir=ORDER.parent)
+
+
+def order_profit(samples, q):
+    """Profit of the order quantity example for quantities ``q`` (k, 1) on the samples."""
+    return (
+        samples["price"] * np.minimum(q, samples["demand"])
+        + samples["salvage"] * np.maximum(q - samples["demand"], 0)
+        - samples["unit_cost"] * q
+    )
+
+
+ALLOCATION = {
+    "name": "allocation",
+    "inputs": {
+        "return_a": {"type": "normal", "mean": 0.10, "std": 0.20},
+        "return_b": {"type": "normal", "mean": 0.06, "std": 0.10},
+    },
+    "correlations": {
+        "method": "gaussian_copula",
+        "pairs": [{"between": ["return_a", "return_b"], "value": 0.3}],
+    },
+    "decisions": {
+        "weight_a": {"type": "continuous", "low": 0, "high": 1, "value": 0.5},
+        "weight_b": {"type": "continuous", "low": 0, "high": 1, "value": 0.5},
+    },
+    "outputs": {"portfolio": "weight_a * return_a + weight_b * return_b"},
+    "optimize": {
+        "objective": {"output": "portfolio", "goal": "maximize", "statistic": "mean"},
+        "constraints": ["weight_a + weight_b <= 1"],
+        "simulation": {"n": 2000, "method": "lhs", "seed": 3},
+    },
+}
+
+
+def test_models_without_statistics_behave_as_before():
+    model = Model.from_yaml(EXAMPLE)
+    result = optimize(model, seed=42)
+    # the numbers documented for the deterministic optimizer
+    assert result.decisions == {"units_a": 120, "units_b": 71, "units_c": 26, "supplier": 3}
+    assert result.objective == pytest.approx(6398.933333333332, rel=1e-12)
+    assert result.stochastic is False and result.simulation is None
+    assert result.objective_label == "profit" and result.statistic is None
+    assert result.model_runs == result.evaluations
+    assert list(result.constraints.columns) == ["expression", "left", "right", "satisfied", "slack"]
+    assert "stochastic" not in result.info and "model_runs" not in result.info
+    assert set(result.info["objective"]) == {"output", "goal", "value"}
+    assert result.inputs["price_b"] == pytest.approx(70) and "means" in result.note
+    for kwargs in ({"n": 100}, {"sampling": "mc"}, {"simulation_seed": 1}, {"verify_seed": 2}):
+        with pytest.raises(ValueError, match="apply only when"):
+            optimize(model, seed=1, max_evaluations=10, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"optimize__objective__statistic": "p101"}, "statistic must be 'mean', 'std'"),
+        ({"optimize__objective__statistic": "median"}, "statistic must be 'mean', 'std'"),
+        ({"optimize__objective__statistic": 5}, "statistic"),
+        ({"optimize__objective__probability": "profit > 1"}, "either an output or a probab"),
+        (
+            {"optimize__objective__output": None, "optimize__objective__probability": "q > 1"},
+            "a probability objective takes no statistic",
+        ),
+        (
+            {"optimize__objective__output": None, "optimize__objective__statistic": None},
+            "needs an output or a probability",
+        ),
+        (
+            {
+                "optimize__objective__output": None,
+                "optimize__objective__statistic": None,
+                "optimize__objective__probability": "profit + 1",
+            },
+            "must be a condition",
+        ),
+        (
+            {
+                "optimize__objective__output": None,
+                "optimize__objective__statistic": None,
+                "optimize__objective__probability": "loss > 1",
+            },
+            "undefined name",
+        ),
+        (
+            {
+                "optimize__objective__output": None,
+                "optimize__objective__statistic": None,
+                "optimize__objective__probability": "mean(profit) > 1",
+            },
+            r"statistic function mean\(\) is only allowed in optimization constraints",
+        ),
+        ({"optimize__constraints": ["profit >= 0"]}, r"uses the uncertain 'profit' outside"),
+        ({"optimize__constraints": ["profit >= 0"]}, r"wrap it in mean\(\.\.\.\)"),
+        ({"optimize__constraints": ["mean(profit) + demand >= 0"]}, "move it inside"),
+        ({"optimize__constraints": ["mean(profit) >= demand"]}, r"uses the uncertain 'demand'"),
+        ({"optimize__constraints": ["max(mean(profit), 1) >= 0"]}, r"inside max\(\)"),
+        ({"optimize__constraints": ["mean(mean(profit)) >= 0"]}, "cannot be nested"),
+        ({"optimize__constraints": ["mean(p95(profit) + 1) >= 0"]}, "cannot be nested"),
+        ({"optimize__constraints": ["prob(profit < 0 and mean(q) > 1) <= 1"]}, "nested"),
+        ({"optimize__constraints": ["where(q > 1, mean(profit), 0) >= 0"]}, r"inside where"),
+        ({"optimize__constraints": ["(not prob(profit < 0)) >= 0"]}, "inside 'not'"),
+        ({"optimize__constraints": ["(mean(profit) > 1) >= 0"]}, "inside a comparison"),
+        ({"optimize__constraints": ["prob(profit + 1) <= 0.1"]}, "needs a condition"),
+        ({"optimize__constraints": ["p101(profit) <= 1"]}, "p0 to p100"),
+        ({"optimize__constraints": ["mean(profit, q) <= 1"]}, "exactly 1 argument"),
+        ({"optimize__constraints": ["mean() <= 1"]}, "exactly 1 argument"),
+        ({"optimize__constraints": ["mean(loss) <= 1"]}, "undefined name"),
+        ({"optimize__constraints": ["median(profit) <= 1"]}, "unknown function 'median'"),
+        ({"optimize__constraints": ["mean(profit) < 1"]}, "must use <=, >= or =="),
+        (
+            {"optimize__objective__statistic": None},
+            "objective 'profit' depends on uncertain inputs",
+        ),
+        (
+            {
+                "optimize__objective__statistic": None,
+                "optimize__constraints": ["q + shift >= 10"],
+            },
+            "simulation settings are used only",
+        ),
+        ({"optimize__simulation__n": 0}, "greater than or equal to 1"),
+        ({"optimize__simulation__n": 1.5}, "simulation.n"),
+        ({"optimize__simulation__method": "sobol"}, "'lhs' or 'mc'"),
+        ({"optimize__simulation__seed": -1}, "greater than or equal to 0"),
+        ({"optimize__simulation__size": 10}, "size"),
+        ({"outputs__avg": "mean(profit)"}, "only allowed in optimization constraints"),
+    ],
+)
+def test_statistic_validation_errors(changes, match):
+    with pytest.raises(ModelError, match=match):
+        Model.from_dict(stoch(**changes))
+
+
+def test_statistic_forms_that_are_allowed():
+    model = Model.from_dict(STOCH)
+    statistical = [c.statistical for c in model.constraints()]
+    assert statistical == [True, True, False, True]
+    c = model.constraints()[3]
+    assert c.left.statistics == ("mean",) and c.left.outer_names == ("shift",)
+    # a probability objective, a deterministic objective with statistic constraints, a percentile
+    for objective in (
+        {"probability": "profit > 50 and q < 150", "goal": "maximize"},
+        {"output": "hours", "goal": "minimize"},
+        {"output": "profit", "goal": "maximize", "statistic": "p2.5"},
+        {"output": "profit", "goal": "maximize", "statistic": "std"},
+    ):
+        Model.from_dict(stoch(optimize__objective=objective))
+    # arithmetic between statistics, numbers and decisions
+    Model.from_dict(stoch(optimize__constraints=["-mean(profit) * (1 + p5(q)) / shift <= 0"]))
+    # inputs, decisions and outputs named like statistic functions are plain names
+    Model.from_dict(
+        {
+            "name": "names",
+            "inputs": {"mean": {"type": "normal", "mean": 0, "std": 1}, "p10": 2},
+            "decisions": {"std": {"type": "continuous", "low": 0, "high": 1}},
+            "outputs": {"prob": "mean + p10 * std"},
+            "optimize": {
+                "objective": {"output": "prob", "goal": "maximize", "statistic": "mean"},
+                "constraints": ["p10(prob) >= std - 5", "mean(mean) <= p10"],
+            },
+        }
+    )
+
+
+def test_optimize_argument_errors_under_uncertainty():
+    model = Model.from_dict(STOCH)
+    for kwargs, match in [
+        ({"n": 0}, "n must be a positive integer"),
+        ({"sampling": "sobol"}, "sampling must be one of"),
+        ({"simulation_seed": -2}, "seed"),
+        ({"verify_n": 0}, "verify_n"),
+        ({"chunk_size": 0}, "chunk_size"),
+        ({"verify_seed": 1}, "verify_seed must differ"),
+        ({"statistic": "median"}, "statistic must be"),
+        ({"objective": "std(profit) + demand"}, "outside a statistic"),
+        ({"objective": "profit + 1"}, "statistic expression such as"),
+        ({"objective": "std(profit)", "statistic": "mean"}, "give no statistic"),
+        ({"objective": "profit", "probability": "profit > 1"}, "not both"),
+        ({"statistic": "mean", "probability": "profit > 1"}, "takes no statistic"),
+        ({"probability": "profit + 1"}, "must be a condition"),
+        ({"probability": "loss > 1"}, "undefined name"),
+        ({"constraints": ["mean(loss) >= 1"]}, "undefined name"),
+        ({"constraints": ["profit >= 1"]}, "wrap it"),
+        ({"constraints": ["prob(profit) <= 0.1"]}, "needs a condition with true/false values"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            optimize(model, seed=1, max_evaluations=50, **kwargs)
+    numeric = Model.from_dict(stoch(outputs__flag="where(profit > 0, 1, 0)"))
+    with pytest.raises(ValueError, match="must give true/false values"):
+        optimize(numeric, seed=1, max_evaluations=50, probability="flag")
+
+
+def test_statistics_yaml_round_trip_and_schema(tmp_path):
+    model = Model.from_dict(STOCH)
+    model.to_yaml(tmp_path / "model.yaml")
+    loaded = Model.from_yaml(tmp_path / "model.yaml")
+    assert loaded.to_dict() == model.to_dict() == STOCH
+    probability = Model.from_dict(
+        stoch(optimize__objective={"probability": "profit > 50", "goal": "maximize"})
+    )
+    probability.to_yaml(tmp_path / "probability.yaml")
+    assert Model.from_yaml(tmp_path / "probability.yaml").to_dict() == probability.to_dict()
+
+    fresh = tmp_path / "model.schema.json"
+    write_json_schema(fresh)
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    assert schema == json.loads(fresh.read_text(encoding="utf-8"))
+    assert {"statistic", "probability", "output"} <= set(
+        schema["$defs"]["ObjectiveSpec"]["properties"]
+    )
+    assert "simulation" in schema["$defs"]["OptimizeSpec"]["properties"]
+    assert {"n", "method", "seed"} == set(schema["$defs"]["SimulationSpec"]["properties"])
+
+
+def test_order_quantity_mean_profit_matches_the_critical_ratio():
+    model = Model.from_yaml(ORDER)
+    result = optimize(model, seed=1)
+    assert result.stochastic and result.feasible
+    assert result.objective_label == "mean(profit)" and result.statistic == "mean"
+    # critical ratio (price - cost) / (price - salvage) with mean prices, independent of demand
+    ratio = (12 - 5) / (12 - 2)
+    closed = stats.norm.ppf(ratio, 500, 100)
+    # over seeds the optimum of 1000 samples varies by about 0.4 units; allow five times that
+    assert result.decisions["order_quantity"] == pytest.approx(closed, abs=2.0)
+    # the local method finds the same optimum from the model's current value
+    local = optimize(model, "local", seed=1)
+    assert local.decisions["order_quantity"] == pytest.approx(closed, abs=2.0)
+    assert local.objective == pytest.approx(result.objective, rel=1e-6)
+
+
+def test_smallest_quantity_for_a_service_level_is_the_95th_percentile():
+    model = order_model()
+    result = optimize(
+        model,
+        seed=2,
+        objective="quantity",
+        goal="minimize",
+        constraints=["prob(demand > order_quantity) <= 0.05"],
+    )
+    assert result.feasible and result.objective_label == "quantity"
+    q = result.decisions["order_quantity"]
+    demand = np.sort(search_samples(model, 1000, "lhs", 1)["demand"])
+    # in sample: just above the 950th of 1000 sorted demands
+    assert demand[949] <= q < demand[949] + 0.01
+    assert result.constraints.loc[0, "left"] == pytest.approx(0.05)
+    # the Latin hypercube puts that sample within one 1/1000 stratum of the true percentile,
+    # about 1 unit wide here
+    assert q == pytest.approx(stats.norm.ppf(0.95, 500, 100), abs=1.0)
+
+
+@pytest.mark.parametrize("form", ["p10", "probability"])
+def test_percentile_and_probability_objectives_match_a_grid_search(form):
+    model = Model.from_yaml(ORDER)
+    if form == "p10":
+        result = optimize(model, seed=1, statistic="p10")
+    else:
+        result = optimize(model, seed=1, probability="profit > 2800")
+    samples = search_samples(model, 1000, "lhs", 1)
+    grid = np.linspace(0, 1000, 4001)[:, None]
+    profit = order_profit(samples, grid)
+    values = np.percentile(profit, 10, axis=1) if form == "p10" else (profit > 2800).mean(axis=1)
+    q = result.decisions["order_quantity"]
+    at_q = order_profit(samples, np.array([[q]]))[0]
+    direct = np.percentile(at_q, 10) if form == "p10" else (at_q > 2800).mean()
+    assert result.objective == pytest.approx(direct, rel=1e-12)
+    # at least as good as every grid point (the optimum may lie between grid points)
+    assert result.objective >= values.max() - 1e-9
+    if form == "p10":
+        assert result.objective_label == "p10(profit)"
+        assert q == pytest.approx(grid[values.argmax(), 0], abs=0.5)
+    else:
+        assert result.objective_label == "prob(profit > 2800)"
+        assert result.probability == "profit > 2800" and result.statistic is None
+        assert result.objective_output is None
+
+
+def test_two_asset_minimum_std_for_a_target_mean():
+    model = Model.from_dict(ALLOCATION)
+    result = optimize(
+        model,
+        seed=1,
+        objective="portfolio",
+        goal="minimize",
+        statistic="std",
+        constraints=["mean(portfolio) >= 0.07", "weight_a + weight_b <= 1"],
+    )
+    assert result.feasible
+    weights = np.array([result.decisions["weight_a"], result.decisions["weight_b"]])
+    target = 0.07
+
+    def analytic(mu, cov):
+        inv_mu = np.linalg.solve(cov, mu)
+        return target * inv_mu / (mu @ inv_mu)
+
+    # with the moments of the shared samples the in sample optimum is exact
+    samples = search_samples(model, 2000, "lhs", 3)
+    x = np.column_stack([samples["return_a"], samples["return_b"]])
+    np.testing.assert_allclose(weights, analytic(x.mean(axis=0), np.cov(x.T)), atol=1e-3)
+    # against the true moments (Pearson correlation of the Gaussian copula), within the
+    # sampling error of 2000 samples
+    pearson = 2 * np.sin(np.pi * 0.3 / 6)
+    cov = np.array([[0.04, pearson * 0.02], [pearson * 0.02, 0.01]])
+    np.testing.assert_allclose(weights, analytic(np.array([0.10, 0.06]), cov), atol=0.01)
+    assert result.objective == pytest.approx(np.sqrt(weights @ cov @ weights), rel=0.02)
+
+
+def test_efficient_frontier_of_two_assets():
+    model = Model.from_dict(ALLOCATION)
+    table, results = frontier(model, "std(portfolio)", points=6, seed=1)
+    assert isinstance(table, pd.DataFrame) and len(results) == 6
+    assert list(table.columns) == [
+        "risk_limit",
+        "risk",
+        "objective",
+        "feasible",
+        "dominated",
+        "weight_a",
+        "weight_b",
+    ]
+    assert table["feasible"].all() and not table["dominated"].any()
+    assert (np.diff(table["risk_limit"]) > 0).all()
+    assert (np.diff(table["risk"]) >= -1e-9).all()
+    assert (np.diff(table["objective"]) >= -1e-9).all()
+    # every point respects its limit (within the tolerance)
+    assert (table["risk"] <= table["risk_limit"] + 1e-6).all()
+
+    lowest = optimize(model, seed=1, objective="std(portfolio)", goal="minimize")
+    best = optimize(model, seed=1)
+    assert table["risk"].iloc[0] == pytest.approx(lowest.objective, abs=1e-6)
+    assert table["risk_limit"].iloc[0] == lowest.objective
+    assert table["objective"].iloc[-1] == pytest.approx(best.objective, rel=1e-6)
+    assert table["weight_a"].iloc[-1] == pytest.approx(best.decisions["weight_a"], abs=1e-4)
+    assert table["weight_a"].iloc[0] == pytest.approx(lowest.decisions["weight_a"], abs=1e-4)
+    # below the budget limit the frontier is the line through cash and the tangency portfolio
+    samples = search_samples(model, 2000, "lhs", 3)
+    x = np.column_stack([samples["return_a"], samples["return_b"]])
+    mu, cov = x.mean(axis=0), np.cov(x.T)
+    sharpe = np.sqrt(mu @ np.linalg.solve(cov, mu))
+    assert table["objective"].iloc[1] == pytest.approx(sharpe * table["risk"].iloc[1], rel=1e-3)
+    assert table.attrs["risk"] == "std(portfolio)" and table.attrs["goal"] == "maximize"
+    assert all(r.stochastic and r.simulation_seed == 3 for r in results)
+
+
+def test_frontier_marks_dominated_points_and_checks_its_arguments():
+    model = Model.from_dict(ALLOCATION)
+    table = pd.DataFrame(
+        {
+            "risk": [0.1, 0.2, 0.3, 0.25],
+            "objective": [1.0, 2.0, 2.0, 0.5],
+            "feasible": [True, True, True, False],
+        }
+    )
+    from kerteriz.optimization import _dominated
+
+    assert _dominated(table, "maximize").tolist() == [False, False, True, False]
+    assert _dominated(table, "minimize").tolist() == [False, True, True, False]
+    for kwargs, match in [
+        ({"risk": "std(portfolio)", "points": 1}, "points"),
+        ({"risk": "portfolio"}, "must use a statistic function"),
+        ({"risk": 3}, "risk must be"),
+        ({"risk": "std(portfolio)", "constraints": "weight_a <= 1"}, "list of formulas"),
+        ({"risk": "std(portfolio)", "statistic": None, "objective": "portfolio"}, "uncertain"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            frontier(model, **kwargs)
+
+
+def test_common_random_numbers_and_identical_reruns():
+    from kerteriz.optimization import _Objective, _Simulation, _StochasticProblem
+
+    model = Model.from_yaml(ORDER)
+    settings = _Simulation(500, "lhs", 7, 1000, 8, 1_000_000)
+    target = _Objective("statistic", "mean(profit)", "profit", "mean")
+    problem = _StochasticProblem(model, target, "maximize", [], 1e-6, settings)
+    first = problem.compute(np.array([[400.0], [520.0], [900.0]]))[0]
+    second = problem.compute(np.array([[520.0], [10.0]]))[0]
+    assert first[1] == second[0]  # the same decisions, other candidates, the same objective
+    samples = search_samples(model, 500, "lhs", 7)
+    assert first[1] == pytest.approx(order_profit(samples, np.array([[520.0]]))[0].mean())
+
+    a = optimize(model, seed=5, simulation_seed=9, n=300, max_evaluations=600)
+    b = optimize(model, seed=5, simulation_seed=9, n=300, max_evaluations=600)
+    assert a.decisions == b.decisions and a.objective == b.objective
+    assert a.objective_out_of_sample == b.objective_out_of_sample
+    pd.testing.assert_frame_equal(a.history, b.history)
+    pd.testing.assert_frame_equal(a.constraints, b.constraints)
+    other = optimize(model, seed=5, simulation_seed=10, n=300, max_evaluations=600)
+    assert other.objective != a.objective
+    # the simulation seed defaults to the file's, then to the optimizer's seed
+    assert optimize(model, seed=5, n=100, max_evaluations=100).simulation_seed == 1
+    no_seed = Model.from_dict(stoch(optimize__simulation=None))
+    assert optimize(no_seed, seed=12, max_evaluations=100).simulation_seed == 12
+
+
+def test_verification_on_a_fresh_sample(tmp_path):
+    model = order_model()
+    result = optimize(model, seed=1, constraints=["prob(demand > order_quantity) <= 0.4"])
+    assert result.n == 1000 and result.sampling == "lhs"
+    assert result.simulation_seed == 1 and result.verify_seed == 2 and result.verify_n == 10_000
+    assert result.model_runs == result.evaluations * 1000
+    sim = result.simulation
+    assert sim.n == 10_000 and sim.seed == 2 and sim.method == "lhs"
+    assert sim.info["decisions"] == result.decisions
+    assert result.objective_out_of_sample == pytest.approx(sim.values("profit").mean())
+    assert result.objective_out_of_sample != result.objective
+    assert result.objective_out_of_sample == pytest.approx(result.objective, rel=0.01)
+    columns = [
+        "expression",
+        "left",
+        "right",
+        "satisfied",
+        "slack",
+        "left_out_of_sample",
+        "right_out_of_sample",
+        "satisfied_out_of_sample",
+        "slack_out_of_sample",
+        "fails_out_of_sample",
+    ]
+    assert list(result.constraints.columns) == columns
+    row = result.constraints.iloc[0]
+    assert row["left_out_of_sample"] == pytest.approx(sim.probability("demand > quantity"))
+    assert result.fails_out_of_sample is False or result.fails_out_of_sample is True
+    custom = optimize(model, seed=1, verify_n=500, verify_seed=77, max_evaluations=200)
+    assert custom.simulation.n == 500 and custom.simulation.seed == 77
+
+    folder = result.save(tmp_path / "run")
+    info = json.loads((folder / "run.json").read_text(encoding="utf-8"))["run"]
+    assert info["stochastic"] is True
+    assert (info["n"], info["sampling"], info["simulation_seed"]) == (1000, "lhs", 1)
+    assert (info["verify_n"], info["verify_seed"]) == (10_000, 2)
+    assert info["evaluations"] == result.evaluations
+    assert info["model_runs"] == result.evaluations * 1000
+    assert info["objective"]["statistic"] == "mean"
+    assert info["objective"]["value_out_of_sample"] == pytest.approx(result.objective_out_of_sample)
+    assert info["constraints"][0]["fails_out_of_sample"] == bool(row["fails_out_of_sample"])
+    assert Model.from_yaml(folder / "model.yaml").decisions() == result.decisions
+
+
+def test_a_tight_constraint_that_fails_out_of_sample_is_flagged():
+    # the largest quantity below every one of 20 demands: no demand of the 20 is below it,
+    # but a fresh sample has demands below it
+    model = order_model()
+    result = optimize(
+        model,
+        seed=1,
+        objective="quantity",
+        goal="maximize",
+        constraints=["prob(demand < order_quantity) <= 0"],
+        n=20,
+    )
+    assert result.feasible
+    row = result.constraints.iloc[0]
+    assert row["satisfied"] and not row["satisfied_out_of_sample"]
+    assert row["left_out_of_sample"] > 0.005 and row["fails_out_of_sample"]
+    assert result.fails_out_of_sample is True
+    assert "fail out of sample" in result.message
+    loose = optimize(
+        model,
+        seed=1,
+        objective="quantity",
+        goal="maximize",
+        constraints=["prob(demand < order_quantity) <= 0.5", "order_quantity <= 300"],
+        n=20,
+        max_evaluations=300,
+    )
+    assert loose.fails_out_of_sample is False and "out of sample" not in loose.message
+
+
+def test_chunked_evaluation_matches_unchunked():
+    model = Model.from_dict(STOCH)
+    sizes = []
+    original = model.evaluate
+
+    def counting(samples, decisions=None):
+        sizes.append(len(next(iter(samples.values()))))
+        return original(samples, decisions)
+
+    model.evaluate = counting
+    whole = optimize(model, seed=3, max_evaluations=400)
+    biggest = max(sizes[:-2])  # the last two calls are the verification
+    sizes.clear()
+    chunked = optimize(model, seed=3, max_evaluations=400, chunk_size=1000)
+    assert max(sizes[:-2]) <= 1000 < biggest
+    assert chunked.decisions == whole.decisions and chunked.objective == whole.objective
+    pd.testing.assert_frame_equal(chunked.history, whole.history)
+    pd.testing.assert_frame_equal(chunked.constraints, whole.constraints)
+    # a chunk smaller than one candidate's samples still evaluates one candidate at a time
+    single = optimize(model, seed=3, max_evaluations=400, chunk_size=1)
+    assert single.decisions == whole.decisions
+
+
+def test_python_callable_output_under_uncertainty():
+    d = Model.from_yaml(ORDER).to_dict()
+    del d["outputs"]["profit"]
+    d["optimize"]["objective"]["output"] = "sold"
+    model = Model.from_dict(d)
+    calls = []
+
+    def profit(price, sold, salvage, left_over, unit_cost, order_quantity):
+        calls.append(np.size(price))
+        return price * sold + salvage * left_over - unit_cost * order_quantity
+
+    model.add_output("profit", profit)
+    result = optimize(model, seed=1, objective="profit", statistic="mean", n=400)
+    assert set(calls[:-2]) == {400}  # one call per candidate, then the verification
+    assert len(calls) == result.evaluations + 2
+    reference = optimize(Model.from_yaml(ORDER), seed=1, n=400)
+    assert result.decisions["order_quantity"] == pytest.approx(
+        reference.decisions["order_quantity"], abs=1e-3
+    )
+    assert result.objective == pytest.approx(reference.objective, rel=1e-9)
