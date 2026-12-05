@@ -32,6 +32,65 @@ pip install kerteriz[stats]   # adds statsmodels for regression and forecasting
 pip install kerteriz[predict] # adds scikit-learn for tabular prediction
 ```
 
+## Command line
+
+Every analysis also runs from a terminal with the `kerteriz` command; add `--json` for one
+JSON document that a program or an AI agent can parse.
+
+```console
+$ kerteriz validate examples/project_cost/model.yaml
+valid model file: examples/project_cost/model.yaml
+name: project_cost
+inputs: 4
+outputs: 2
+decisions: 0
+constraints: 0
+$ kerteriz simulate examples/project_cost/model.yaml --seed 1 --probability "total > 250"
+model: project_cost
+samples: 10000 (lhs), seed 1
+
+               mean      std     min      p5     p10     p25     p50     p75     p90     p95     max
+variable                                                                                            
+labour          105  12.6779 80.2437 86.3059 89.0461 95.1265 103.824 113.746 122.727 127.732 146.481
+material    50.0001  4.99961 31.3375 41.7778 43.5943 46.6283 50.0002 53.3724 56.4072 58.2237 69.0724
+delay        2.4665  2.72294       0       0       0       0       2       4       6       8      26
+total       185.831  37.4231 113.442 139.768 146.615 159.791 178.666 203.257 233.449 257.933 485.699
+over_budget   0.275 0.446537       0       0       0       0       0       1       1       1       1
+
+P(total > 250) = 0.0631
+$ kerteriz solve examples/drill_or_not/tree.yaml
+tree: drill_or_not (maximize)
+value: 39.2 (expected value)
+
+policy:
+                   node       choice   value  probability                  alternatives
+                   Test seismic_test    39.2            1 seismic_test 39.2, no_test 30
+Drill after good result        drill 101.818         0.44  drill 101.818, walk_away -10
+ Drill after bad result    walk_away     -10         0.56 drill -44.2857, walk_away -10
+                  Drill        drill      30            0         drill 30, walk_away 0
+
+drill_or_not (maximize), value 39.2
+Test [decision] = 39.2
+  * seismic_test  value -10 -> Test result [chance] = 39.2
+      - good  p=0.44  value 0 -> Drill after good result [decision] = 101.818
+          * drill  value -70 -> Oil after good result [chance] = 101.818
+              - oil  p=0.727273  value 250 -> end = 170
+              - dry  p=0.272727  value 0 -> end = -80
+          - walk_away  value 0 -> end = -10
+      - bad  p=0.56  value 0 -> Drill after bad result [decision] = -10
+          - drill  value -70 -> Oil after bad result [chance] = -44.2857
+              - oil  p=0.142857  value 250 -> end = 170
+              - dry  p=0.857143  value 0 -> end = -80
+          * walk_away  value 0 -> end = -10
+  - no_test  value 0 -> Drill [decision] = 30
+      * drill  value -70 -> Oil [chance] = 30
+          - oil  p=0.4  value 250 -> end = 180
+          - dry  p=0.6  value 0 -> end = -70
+      - walk_away  value 0 -> end = 0
+```
+
+See [docs/cli.md](docs/cli.md) for every command, the exit codes and the JSON output.
+
 ## Quick example
 
 ```python
