@@ -710,12 +710,13 @@ class Forecast:
         bench = _benchmark(s.season)
         if bench not in acc.index or acc.loc[bench, "skipped"]:
             bench = "naive"
+        scale = "seasonal naive" if s.season and len(s) - self.holdout > s.season else "naive"
         err = f"scaled error {fmt(chosen['mase'], 3)}"
         if bench != self.chosen and bench in acc.index and not acc.loc[bench, "skipped"]:
             err += f", {bench.replace('_', ' ')} {fmt(acc.loc[bench, 'mase'], 3)}"
         lines.append(
             f"Holdout of the last {self.holdout} values: {err} (1 is the typical one step "
-            "error of the naive method on the fitted part)."
+            f"error of the {scale} method on the fitted part)."
         )
         pct = f"{self.level:.0%}"
         for row in (first, last):
