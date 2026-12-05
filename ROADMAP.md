@@ -26,7 +26,8 @@ one slice and marks it done here when it finishes.
 - [x] S12 Tabular prediction
 - [x] S13 CLI
 - [x] S14 MCP server for AI agents
-- [ ] S15 Web UI
+- [ ] S15a Charts and HTML reports
+- [ ] S15b Interactive web app
 - [ ] S16 Spreadsheet import
 
 ## Working rules
