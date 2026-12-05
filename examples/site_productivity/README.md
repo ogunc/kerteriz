@@ -3,6 +3,7 @@
 `data.csv` holds 120 synthetic days of work on construction sites, generated with a fixed seed
 from known coefficients, for trying the statistics and regression functions
 ([docs/statistics.md](../../docs/statistics.md)).
+The seed was chosen for a clear demonstration; real data will often be less tidy.
 
 | Column | Meaning |
 |---|---|
