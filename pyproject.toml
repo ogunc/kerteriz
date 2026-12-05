@@ -27,12 +27,13 @@ classifiers = [
 [project.optional-dependencies]
 sobol = ["salib>=1.6.0"]
 stats = ["statsmodels>=0.14.4"]
+predict = ["scikit-learn>=1.7"]
 
 [project.urls]
 Repository = "https://github.com/ogunc/kerteriz"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "salib>=1.6.0", "statsmodels>=0.14.4"]
+dev = ["pytest", "ruff", "salib>=1.6.0", "scikit-learn>=1.7", "statsmodels>=0.14.4"]
 
 [build-system]
 requires = ["hatchling"]
