@@ -215,8 +215,13 @@ def table_text(frame: Any) -> str:
     if len(frame) == 0:
         return "(none)"
     frame = frame.copy()
-    for column in [c for c in frame.columns if str(frame[c].dtype) == "object"]:
-        frame[column] = frame[column].map(lambda v: "" if v is None else v)
+    for column in frame.columns:
+        dtype = str(frame[column].dtype)
+        if dtype == "object":
+            frame[column] = frame[column].map(lambda v: "" if v is None else v)
+        elif dtype in ("Int64", "Float64", "boolean"):  # nullable: show missing as n/a
+            values = frame[column].astype(object)
+            frame[column] = values.where(frame[column].notna(), "n/a")
     index = frame.index
     default = type(index).__name__ == "RangeIndex" and index.start == 0 and index.name is None
     return frame.to_string(float_format=number, na_rep="n/a", index=not default)
@@ -1058,6 +1063,172 @@ def _register_import_schedule(sub: Any, common: argparse.ArgumentParser) -> None
         metavar="LOW,MODE,HIGH",
         help="give each fixed duration a PERT estimate at these factors, such as 0.9,1,1.3",
     )
+
+
+# ---------------------------------------------------------------------------
+# fit, describe, forecast, predict
+# ---------------------------------------------------------------------------
+
+
+def _fit(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    import yaml
+
+    from kerteriz.datastats import is_numeric
+    from kerteriz.fitting import CRITERIA, FAMILIES, fit
+
+    table = load_data(args.data, [args.column])
+    series = table[args.column]
+    if not is_numeric(series):
+        raise invalid(f"column {args.column!r} is not numeric (dtype {series.dtype})")
+    candidates = name_list(args.candidates)
+    unknown = [c for c in candidates or () if c not in FAMILIES]
+    if unknown:
+        raise invalid(
+            f"unknown candidate(s) {', '.join(unknown)}; known families: {', '.join(FAMILIES)}"
+        )
+    assert args.criterion in CRITERIA
+    values = series.dropna()
+    result = fit(values.to_numpy(dtype=float), candidates, args.criterion)
+    best = result.best.to_dict()
+    paste = yaml.safe_dump({args.column: best}, default_flow_style=None, sort_keys=False)
+    out.print(
+        f"fit of {args.column}: {len(values)} values"
+        + (f", {len(series) - len(values)} missing dropped" if len(values) < len(series) else "")
+        + f", ranked by {args.criterion}",
+        "",
+    )
+    columns = ["rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "skipped"]
+    out.table(result.table[[c for c in columns if c in result.table.columns]])
+    out.print("", f"best: {result.best_name}; as a model input:", paste.rstrip("\n"))
+    return {
+        "data": args.data,
+        "column": args.column,
+        "n": len(values),
+        "dropped": len(series) - len(values),
+        "criterion": args.criterion,
+        "table": result.table,
+        "best_name": result.best_name,
+        "best": best,
+    }
+
+
+@command
+def _register_fit(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "fit", _fit, "Fit distributions to a column of a data file")
+    p.add_argument("data", help="a CSV or Parquet file")
+    p.add_argument("--column", required=True, metavar="C", help="the column to fit")
+    p.add_argument("--candidates", metavar="LIST", help="families to try, such as normal,gamma")
+    p.add_argument(
+        "--criterion", choices=("aic", "bic", "ks"), default="aic", help="ranking (default aic)"
+    )
+
+
+def _describe(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    from kerteriz.datastats import describe
+
+    columns = name_list(args.columns)
+    table = load_data(args.data, columns or [])
+    d = describe(table, columns)
+    out.print(d.text())
+    return {"data": args.data, "numeric": d.numeric, "categorical": d.categorical}
+
+
+@command
+def _register_describe(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "describe", _describe, "Describe the columns of a data file")
+    p.add_argument("data", help="a CSV or Parquet file")
+    p.add_argument("--columns", metavar="LIST", help="columns to describe (default all)")
+
+
+def _forecast(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    table = load_data(args.data, [args.value, args.time])
+    from kerteriz.forecasting import forecast
+
+    options: dict[str, Any] = {"time": args.time, "seed": args.seed}
+    if args.horizon is not None:
+        options["horizon"] = args.horizon
+    if args.method is not None:
+        options["method"] = args.method
+    f = forecast(table, args.value, **options)
+    out.print(f.text(), "")
+    out.table(f.table, "forecast:")
+    out.print("")
+    out.table(f.accuracy, "accuracy on the holdout:")
+    return {
+        "data": args.data,
+        "value": args.value,
+        "chosen": f.chosen,
+        "seed": f.seed,
+        "text": f.text(),
+        "table": f.table,
+        "accuracy": f.accuracy,
+    }
+
+
+@command
+def _register_forecast(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub, common, "forecast", _forecast, "Forecast a time series (needs kerteriz[stats])"
+    )
+    p.add_argument("data", help="a CSV or Parquet file")
+    p.add_argument("--value", required=True, metavar="C", help="the column to forecast")
+    p.add_argument("--time", metavar="T", help="the time column (default: rows in order)")
+    p.add_argument("--horizon", type=positive_int, metavar="H", help="steps ahead (default 12)")
+    p.add_argument(
+        "--method",
+        choices=("auto", "naive", "seasonal_naive", "drift", "ets", "arima"),
+        help="method (default auto: the best on the holdout)",
+    )
+    p.add_argument("--seed", type=seed_value, help="seed (default: drawn at random and reported)")
+
+
+def _predict(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    features = name_list(args.features)
+    table = load_data(args.data, [args.target, *(features or [])])
+    from kerteriz.prediction import train
+
+    p = train(table, args.target, features, seed=args.seed)
+    saved = str(p.save(args.save)) if args.save else None
+    text = p.text()
+    out.print(text, "")
+    out.table(p.comparison, f"cross validation ({p.metric}, lower is better):")
+    test = {k: v for k, v in p.test.items() if k != "confusion"}
+    out.print("", "test:", *(f"  {k}: {number(v)}" for k, v in test.items()))
+    if "confusion" in p.test:
+        out.print("", "confusion (actual by row, predicted by column):")
+        out.print(table_text(p.test["confusion"]))
+    if saved:
+        out.print("", f"saved: {saved}")
+    return {
+        "data": args.data,
+        "target": p.target,
+        "kind": p.kind,
+        "features": list(p.features),
+        "dropped": p.dropped,
+        "chosen": p.chosen,
+        "metric": p.metric,
+        "seed": p.seed,
+        "text": text,
+        "comparison": p.comparison,
+        "test": p.test,
+        "saved": saved,
+    }
+
+
+@command
+def _register_predict(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub,
+        common,
+        "predict",
+        _predict,
+        "Learn to predict a column from the others (needs kerteriz[predict])",
+    )
+    p.add_argument("data", help="a CSV or Parquet file")
+    p.add_argument("--target", required=True, metavar="C", help="the column to predict")
+    p.add_argument("--features", metavar="LIST", help="columns to use (default: all others)")
+    p.add_argument("--seed", type=seed_value, help="seed (default: drawn at random and reported)")
+    p.add_argument("--save", metavar="DIR", help="save the predictor to a folder")
 
 
 # ---------------------------------------------------------------------------
