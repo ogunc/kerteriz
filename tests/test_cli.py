@@ -702,3 +702,52 @@ def test_version_imports_nothing_heavy():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.splitlines()[-1] == "[]"
+
+
+# ---------------------------------------------------------------------------
+# report, chart
+# ---------------------------------------------------------------------------
+
+
+def test_report_writes_html(capsys, tmp_path):
+    out = tmp_path / "tree.html"
+    code, text, _ = run(capsys, "report", TREE, "-o", out, "--title", "Drill")
+    assert code == 0 and "2 charts" in text and str(out) in text
+    html = out.read_text(encoding="utf-8")
+    assert html.startswith("<!DOCTYPE html>") and "<h1>Drill</h1>" in html
+    doc = run_json(capsys, "report", TREE)
+    assert doc["kind"] == "tree" and doc["charts"] == 2 and doc["output"] is None
+    assert doc["bytes"] == len(doc["html"].encode("utf-8"))
+
+
+def test_report_of_model_schedule_and_folder(capsys, tmp_path):
+    doc = run_json(capsys, "report", MODEL, "-n", 300, "--seed", 1, "-o", tmp_path / "m.html")
+    assert doc["kind"] == "simulation" and doc["charts"] == 6
+    assert Path(doc["output"]).is_file()
+    doc = run_json(capsys, "report", SCHEDULE, "-n", 300, "--seed", 1)
+    assert doc["kind"] == "schedule" and doc["charts"] == 4
+    folder = tmp_path / "run"
+    run_json(capsys, "simulate", MODEL, "-n", 300, "--seed", 2, "--save", folder)
+    doc = run_json(capsys, "report", folder)
+    assert doc["kind"] == "simulation" and "html" in doc
+
+
+def test_chart_writes_svg(capsys, tmp_path):
+    out = tmp_path / "risk.svg"
+    code, _, _ = run(capsys, "chart", TREE, "--kind", "risk_profile", "-o", out)
+    assert code == 0 and out.read_text(encoding="utf-8").startswith("<svg")
+    code, text, _ = run(capsys, "chart", SCHEDULE, "--kind", "bars", "-n", 200, "--seed", 1)
+    assert code == 0 and text.startswith("<svg") and "</svg>" in text
+    doc = run_json(capsys, "chart", MODEL, "--kind", "tornado", "-n", 300, "--seed", 1)
+    assert doc["svg"].startswith("<svg") and doc["data"]
+
+
+def test_report_and_chart_errors(capsys, tmp_path):
+    error = run_json(capsys, "chart", TREE, "--kind", "histogram", code=2)["error"]
+    assert "tree, risk_profile" in error["message"]
+    error = run_json(capsys, "chart", MODEL, "--kind", "scatter", "--name", "a", code=2)["error"]
+    assert "X,Y" in error["message"]
+    code, _, err = run(capsys, "report", TREE, "-n", 100)
+    assert code == 2 and err
+    code, _, err = run(capsys, "report", tmp_path)
+    assert code == 2 and "holds no saved result" in err

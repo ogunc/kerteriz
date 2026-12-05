@@ -721,3 +721,59 @@ def test_docs_and_examples_ship_in_the_wheel(tmp_path):
     assert int(out[2]) == len(list((REPO / "docs").glob("*.md")))
     assert out[3] == "True"
     assert data_folder() in (REPO, REPO / "src" / "kerteriz" / "_data")
+
+
+# ---------------------------------------------------------------------------
+# report, chart
+# ---------------------------------------------------------------------------
+
+
+def test_report_and_chart_by_path_and_content(root):
+    server = create_server(root)
+    tree = "examples/drill_or_not/tree.yaml"
+    written = ok(call(server, "report", {"path": tree, "output": "out/tree.html"}))
+    assert Path(written["output"]) == (root / "out" / "tree.html").resolve()
+    html = (root / "out" / "tree.html").read_text(encoding="utf-8")
+    assert written["charts"] == 2 and written["bytes"] == len(html.encode("utf-8"))
+
+    content = _content(root, "examples/project_cost/model.yaml")
+    returned = ok(call(server, "report", {"content": content, "n": 300, "seed": 1}))
+    assert returned["kind"] == "simulation" and returned["html"].startswith("<!DOCTYPE html>")
+    assert returned["output"] is None
+
+    sched = "examples/small_build/schedule.yaml"
+    arguments = {"path": sched, "kind": "bars", "n": 200, "seed": 1, "output": "bars.svg"}
+    chart = ok(call(server, "chart", arguments))
+    assert (root / "bars.svg").read_text(encoding="utf-8").startswith("<svg")
+    assert chart["data"]
+    by_content = ok(call(server, "chart", {"content": _content(root, tree), "kind": "tree"}))
+    assert by_content["svg"].startswith("<svg") and by_content["output"] is None
+
+    ok(call(server, "simulate", {"path": "examples/project_cost/model.yaml", "n": 300,
+                                 "seed": 1, "save": "out/sim"}))  # fmt: skip
+    assert ok(call(server, "report", {"path": "out/sim"}))["charts"] == 6
+    assert ok(call(server, "chart", {"path": "out/sim", "kind": "cumulative"}))["svg"]
+
+
+def test_report_and_chart_stay_inside_the_root(root, outside):
+    server = create_server(root)
+    tree = "examples/drill_or_not/tree.yaml"
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    for output in [str(outside / "r.html"), "../outside/r.html", "link/r.html", "../r.html"]:
+        refused = error(call(server, "report", {"path": tree, "output": output}))
+        assert refused["type"] == "PathOutsideRoot"
+        svg = output.replace(".html", ".svg")
+        refused = error(call(server, "chart", {"path": tree, "kind": "tree", "output": svg}))
+        assert refused["type"] == "PathOutsideRoot"
+    for source in [str(outside / "model.yaml"), "../outside/model.yaml", "link/model.yaml"]:
+        refused = error(call(server, "report", {"path": source, "n": 100}))
+        assert refused["type"] == "PathOutsideRoot"
+    assert sorted(p.name for p in outside.iterdir()) == ["history.csv", "model.yaml", "secret.md"]
+
+    wrong = error(call(server, "report", {"path": tree, "output": "r.svg"}))
+    assert wrong["type"] == "FileTypeNotAllowed"
+    wrong = error(call(server, "chart", {"path": tree, "kind": "tree", "output": "c.html"}))
+    assert wrong["type"] == "FileTypeNotAllowed"
+    assert not (root / "r.svg").exists() and not (root / "c.html").exists()
+    refused = error(call(server, "chart", {"path": tree, "kind": "histogram"}))
+    assert "risk_profile" in refused["message"]
