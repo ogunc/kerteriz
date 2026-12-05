@@ -433,6 +433,11 @@ def test_import_schedule_to_stdout_and_file(capsys, tmp_path):
 def test_import_schedule_errors(capsys, tmp_path):
     code, _, err = run(capsys, "import-schedule", DATA / "two_projects.xer")
     assert code == 2 and "2 projects" in err
+    assert "choose one with --project NAME or --project ID: SHED (id 1), GARAGE (id 2)" in err
+    assert "project=" not in err
+    doc = run_json(capsys, "import-schedule", DATA / "two_projects.xer", code=2)
+    assert doc["error"]["type"] == "ScheduleImportError"
+    assert "--project" in doc["error"]["message"]
     other = write(tmp_path, "plan.txt", "x")
     code, _, err = run(capsys, "import-schedule", other)
     assert code == 2 and ".xml or .xer" in err

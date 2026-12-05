@@ -605,8 +605,11 @@ def test_xer_with_two_projects_needs_a_choice():
         read_xer(TWO_PROJECTS)
     assert "'SHED' (id 1)" in str(info.value)
     assert "'GARAGE' (id 2)" in str(info.value)
-    with pytest.raises(ScheduleImportError, match="no project 'BARN'"):
+    assert "project=..." in str(info.value)  # the library message speaks of the argument
+    assert info.value.projects == (("SHED", "1"), ("GARAGE", "2"))
+    with pytest.raises(ScheduleImportError, match="no project 'BARN'") as info:
         read_xer(TWO_PROJECTS, project="BARN")
+    assert info.value.projects == ()
 
 
 def test_xer_with_two_projects_imports_the_chosen_one():

@@ -17,6 +17,7 @@ import keyword
 import math
 import re
 import xml.etree.ElementTree as ET  # noqa: N817
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
@@ -52,7 +53,15 @@ DEFAULT_WORKING_DAYS = list(DAY_NAMES[:5])
 
 
 class ScheduleImportError(ScheduleError):
-    """A plan file cannot be read."""
+    """A plan file cannot be read.
+
+    ``projects`` lists ``(short name, id)`` of every project when an XER file holds several
+    and none was chosen; it is empty otherwise.
+    """
+
+    def __init__(self, message: str, projects: Sequence[tuple[str, str]] = ()) -> None:
+        super().__init__(message)
+        self.projects = tuple(projects)
 
 
 @dataclass
@@ -883,7 +892,8 @@ def read_xer(path: str | PathLike[str], project: str | None = None) -> ImportedS
                 for row in projects
             )
             raise ScheduleImportError(
-                f"{where} holds {len(projects)} projects; choose one with project=...: {listed}"
+                f"{where} holds {len(projects)} projects; choose one with project=...: {listed}",
+                [(row.get("proj_short_name", ""), row.get("proj_id", "")) for row in projects],
             )
         chosen = projects[0]
     else:

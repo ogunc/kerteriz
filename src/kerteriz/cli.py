@@ -1026,10 +1026,20 @@ def _import_schedule(args: argparse.Namespace, out: Output) -> dict[str, Any]:
     if suffix == ".xml" and args.project is not None:
         raise invalid("--project applies to .xer files only")
     factors = number_list(args.uncertainty, "--uncertainty", 3) if args.uncertainty else None
-    with reading():
-        from kerteriz.schedule_import import read_mspdi, read_xer
+    from kerteriz.schedule_import import ScheduleImportError, read_mspdi, read_xer
 
-        imported = read_mspdi(path) if suffix == ".xml" else read_xer(path, args.project)
+    with reading():
+        try:
+            imported = read_mspdi(path) if suffix == ".xml" else read_xer(path, args.project)
+        except ScheduleImportError as exc:
+            if not exc.projects:
+                raise
+            listed = ", ".join(f"{name} (id {id_})" for name, id_ in exc.projects)
+            raise invalid(
+                f"{path} holds {len(exc.projects)} projects; choose one with --project NAME "
+                f"or --project ID: {listed}",
+                "ScheduleImportError",
+            ) from exc
         schedule = imported.schedule
         if factors is not None:
             schedule = schedule.with_uncertainty(*factors)
