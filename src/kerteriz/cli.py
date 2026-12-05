@@ -212,7 +212,12 @@ def table_text(frame: Any) -> str:
     """A DataFrame as aligned text, floats with six significant digits."""
     if len(frame) == 0:
         return "(none)"
-    return frame.to_string(float_format=number, na_rep="n/a")
+    frame = frame.copy()
+    for column in frame.select_dtypes(include="object").columns:
+        frame[column] = frame[column].map(lambda v: "" if v is None else v)
+    index = frame.index
+    default = type(index).__name__ == "RangeIndex" and index.start == 0 and index.name is None
+    return frame.to_string(float_format=number, na_rep="n/a", index=not default)
 
 
 # ---------------------------------------------------------------------------
@@ -272,12 +277,17 @@ def detect_kind(path: str | Path) -> str:
     )
 
 
+def _or(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+
 def load(path: str, allowed: Sequence[str] | None = None) -> tuple[str, Any]:
     """Detect the kind of ``path``, check it is ``allowed`` and load it."""
     kind = detect_kind(path)
     if allowed is not None and kind not in allowed:
         raise invalid(
-            f"{path} is a {kind} file; this command takes {' or '.join(allowed)} files",
+            f"{path} is a {kind} file; this command takes {_or(allowed)} files",
             "WrongKind",
         )
     with reading():
@@ -410,6 +420,401 @@ def build_parser() -> argparse.ArgumentParser:
     for register in COMMANDS:
         register(sub, common)
     return parser
+
+
+# ---------------------------------------------------------------------------
+# Shared command pieces
+# ---------------------------------------------------------------------------
+
+
+def positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {text!r}")
+    return value
+
+
+def seed_value(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {text!r}")
+    return value
+
+
+def add_command(
+    sub: Any, common: argparse.ArgumentParser, name: str, handler: Handler, help: str
+) -> argparse.ArgumentParser:
+    p = sub.add_parser(name, parents=[common], help=help, description=help + ".")
+    p.set_defaults(handler=handler)
+    return p
+
+
+def add_sampling(p: argparse.ArgumentParser, n: int | None = 10_000) -> None:
+    default = f" (default {n})" if n else ""
+    p.add_argument("-n", type=positive_int, default=n, help=f"number of samples{default}")
+    p.add_argument("--seed", type=seed_value, help="seed (default: drawn at random and reported)")
+
+
+def run_lines(info: Mapping[str, Any]) -> list[str]:
+    """The run information of a simulation as text lines."""
+    lines = [f"model: {info.get('model')}"]
+    kind = info.get("kind")
+    if kind == "decision_tree":
+        lines.append(f"kind: decision tree, mode {info.get('mode')}")
+    elif kind == "schedule":
+        lines.append("kind: schedule")
+    lines.append(f"samples: {info.get('n')} ({info.get('method')}), seed {info.get('seed')}")
+    return lines
+
+
+def summary_text(summary: Any, percentiles: Sequence[float] | None = None) -> str:
+    """The summary table with the columns a person reads first."""
+    columns = ["mean", "std", "min"]
+    columns += [
+        c for c in summary.columns if c.startswith("p") and c[1:].replace(".", "").isdigit()
+    ]
+    columns.append("max")
+    return table_text(summary[[c for c in columns if c in summary.columns]])
+
+
+def check_outputs(name: str, available: Sequence[str], what: str = "output") -> None:
+    if name not in available:
+        raise invalid(
+            f"unknown {what} {name!r}; available: {', '.join(available) or 'none'}",
+            "UnknownName",
+        )
+
+
+def output_names(kind: str, obj: Any) -> tuple[str, ...]:
+    if kind == "model":
+        return tuple(obj.output_names)
+    if kind == "schedule":
+        return ("duration", "cost")
+    return ("value",)
+
+
+def simulate_file(kind: str, obj: Any, n: int, method: str, seed: int | None, mode: str) -> Any:
+    """Simulate a model, schedule or tree; returns the :class:`kerteriz.Result`."""
+    if kind == "model":
+        from kerteriz.simulation import simulate
+
+        return simulate(obj, n, method, seed)
+    if kind == "schedule":
+        return obj.simulate(n, method, seed).result
+    return obj.simulate(n, method, seed, mode=mode).result
+
+
+# ---------------------------------------------------------------------------
+# validate, schema
+# ---------------------------------------------------------------------------
+
+
+def _count_tree(node: Mapping[str, Any], counts: dict[str, int]) -> None:
+    counts[f"{node['type']}_nodes"] = counts.get(f"{node['type']}_nodes", 0) + 1
+    for branch in node.get("branches", []):
+        if branch.get("node"):
+            _count_tree(branch["node"], counts)
+        else:
+            counts["end_points"] = counts.get("end_points", 0) + 1
+
+
+def counts_of(kind: str, obj: Any) -> dict[str, int]:
+    if kind == "model":
+        return {
+            "inputs": len(obj.input_names),
+            "outputs": len(obj.output_names),
+            "decisions": len(obj.decision_names),
+            "constraints": len(obj.constraints()),
+        }
+    if kind == "tree":
+        counts = {"parameters": len(obj.parameters), "decision_nodes": 0, "chance_nodes": 0}
+        _count_tree(obj.to_dict()["tree"], counts)
+        return counts
+    if kind == "diagram":
+        return {
+            "parameters": len(obj.parameters),
+            "decision_nodes": len(obj.nodes("decision")),
+            "chance_nodes": len(obj.nodes("chance")),
+            "value_nodes": len(obj.nodes("value")),
+        }
+    return {
+        "parameters": len(obj.to_dict().get("parameters") or {}),
+        "tasks": len(obj.task_names),
+        "risks": len(obj.risk_names),
+    }
+
+
+def _validate(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    kind, obj = load(args.file)
+    counts = counts_of(kind, obj)
+    out.print(f"valid {kind} file: {args.file}", f"name: {obj.name}")
+    out.print(*(f"{name.replace('_', ' ')}: {n}" for name, n in counts.items()))
+    return {"file": args.file, "kind": kind, "name": obj.name, "counts": counts}
+
+
+@command
+def _register_validate(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub, common, "validate", _validate, "Check a model, tree, diagram or schedule file"
+    )
+    p.add_argument("file", help="a YAML file")
+
+
+def _schema(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    if args.kind == "model":
+        from kerteriz.model import Model as cls
+    elif args.kind == "tree":
+        from kerteriz.decision_tree import DecisionTree as cls
+    elif args.kind == "diagram":
+        from kerteriz.influence_diagram import InfluenceDiagram as cls
+    else:
+        from kerteriz.schedule import Schedule as cls
+    schema = cls.json_schema()
+    out.artifact(json.dumps(schema, indent=2, ensure_ascii=False))
+    return {"kind": args.kind, "schema": schema}
+
+
+@command
+def _register_schema(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "schema", _schema, "Print the JSON Schema of a file kind")
+    p.add_argument("kind", choices=KINDS, help="model, tree, diagram or schedule")
+
+
+# ---------------------------------------------------------------------------
+# simulate, show
+# ---------------------------------------------------------------------------
+
+
+def _simulate(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    kind, obj = load(args.file, ("model", "schedule", "tree"))
+    if args.mode is not None and kind != "tree":
+        raise invalid("--mode applies to tree files only")
+    percentiles = number_list(args.percentiles, "--percentiles") if args.percentiles else None
+    with reading():
+        from kerteriz.model import parse_condition
+
+        for expression in args.probability or ():
+            parse_condition(expression)
+
+    result = simulate_file(kind, obj, args.n, args.method, args.seed, args.mode or "policy")
+    summary = result.summary(percentiles) if percentiles else result.summary()
+    probabilities = {e: result.probability(e) for e in args.probability or ()}
+    saved = str(result.save(args.save)) if args.save else None
+
+    out.print(*run_lines(result.info), "")
+    out.print(summary_text(summary))
+    if probabilities:
+        out.print("")
+        out.print(*(f"P({e}) = {number(p)}" for e, p in probabilities.items()))
+    if saved:
+        out.print("", f"saved: {saved}")
+    return {
+        "file": args.file,
+        "kind": kind,
+        "run": result.info,
+        "summary": summary,
+        "probabilities": probabilities,
+        "saved": saved,
+    }
+
+
+@command
+def _register_simulate(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "simulate", _simulate, "Simulate a model, schedule or tree file")
+    p.add_argument("file", help="a model, schedule or tree YAML file")
+    add_sampling(p)
+    p.add_argument("--method", choices=("lhs", "mc"), default="lhs", help="lhs (default) or mc")
+    p.add_argument(
+        "--probability",
+        action="append",
+        metavar="EXPR",
+        help="print the probability of a condition, such as 'total > 200' (repeatable)",
+    )
+    p.add_argument("--percentiles", metavar="LIST", help="percentiles to report, such as 10,50,90")
+    p.add_argument(
+        "--mode",
+        choices=("policy", "reoptimize"),
+        help="tree files: policy (default) or reoptimize",
+    )
+    p.add_argument("--save", metavar="DIR", help="save the result to a folder")
+
+
+def _show(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    folder = existing_folder(args.folder)
+    if (folder / "samples.parquet").is_file():
+        with reading():
+            from kerteriz.simulation import Result
+
+            result = Result.load(folder)
+        summary = result.summary()
+        out.print(f"saved simulation: {folder}", *run_lines(result.info))
+        out.print(f"saved at: {result.info.get('timestamp')}", "")
+        out.print(summary_text(summary))
+        return {"folder": str(folder), "type": "simulation", "run": result.info, "summary": summary}
+    if (folder / "run.json").is_file():
+        with reading():
+            run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+            info = run["run"]
+            objective = info["objective"]
+        out.print(
+            f"saved optimization: {folder}",
+            f"model: {info.get('model')}",
+            f"method: {info.get('method')}, seed {info.get('seed')}",
+            f"objective: {objective.get('label') or objective.get('output')} "
+            f"({objective.get('goal')}) = {number(objective.get('value'))}",
+            f"feasible: {info.get('feasible')}",
+            "decisions: " + ", ".join(f"{k} = {number(v)}" for k, v in info["decisions"].items()),
+        )
+        return {"folder": str(folder), "type": "optimization", "run": info}
+    if (folder / "info.json").is_file():
+        with reading():
+            info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+            target, chosen = info["target"], info["chosen"]
+        out.print(
+            f"saved predictor: {folder} (not loaded)",
+            f"target: {target} ({info.get('kind')}) from {', '.join(info.get('features', []))}",
+            f"method: {chosen}, seed {info.get('seed')}",
+            "test: " + ", ".join(f"{k} {number(v)}" for k, v in info.get("test", {}).items()),
+        )
+        return {"folder": str(folder), "type": "predictor", "info": info}
+    raise invalid(
+        f"{folder} holds no saved result (samples.parquet, run.json or info.json)",
+        "UnknownFolder",
+    )
+
+
+@command
+def _register_show(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "show", _show, "Summarize a saved result folder")
+    p.add_argument("folder", help="a folder written by --save")
+
+
+# ---------------------------------------------------------------------------
+# sensitivity, optimize
+# ---------------------------------------------------------------------------
+
+
+def _sensitivity(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    allowed = ("model", "schedule", "tree") if args.kind == "result" else ("model",)
+    kind, obj = load(args.file, allowed)
+    check_outputs(args.output, output_names(kind, obj))
+    document: dict[str, Any] = {"file": args.file, "output": args.output, "method": args.kind}
+    if args.kind == "result":
+        result = simulate_file(kind, obj, args.n or 10_000, "lhs", args.seed, "policy")
+        table = result.sensitivity(args.output)
+        document.update(
+            n=result.n,
+            seed=result.seed,
+            r_squared=table.attrs.get("r_squared"),
+            r_squared_rank=table.attrs.get("r_squared_rank"),
+        )
+        out.print(
+            f"sensitivity of {args.output} from {result.n} samples, seed {result.seed}",
+            f"R squared: {number(table.attrs.get('r_squared'))} (values), "
+            f"{number(table.attrs.get('r_squared_rank'))} (ranks)",
+            "",
+        )
+    elif args.kind == "tornado":
+        if args.n is not None or args.seed is not None:
+            raise invalid("--kind tornado takes no -n or --seed: it samples nothing")
+        from kerteriz.sensitivity import tornado
+
+        table = tornado(obj, args.output)
+        out.print(f"tornado of {args.output}: each input alone from its P10 to its P90", "")
+    else:
+        from kerteriz.sensitivity import sobol
+
+        sob = sobol(obj, args.output, n=args.n or 1024, seed=args.seed)
+        table = sob.table
+        document.update(n=sob.n, seed=sob.seed, evaluations=sob.evaluations)
+        out.print(
+            f"Sobol indices of {args.output}: n {sob.n}, {sob.evaluations} evaluations, "
+            f"seed {sob.seed}",
+            "",
+        )
+    out.table(table)
+    document["table"] = table
+    return document
+
+
+@command
+def _register_sensitivity(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "sensitivity", _sensitivity, "Which inputs drive an output")
+    p.add_argument("file", help="a model file (result kind: also schedule or tree)")
+    p.add_argument("--output", required=True, metavar="NAME", help="the output to explain")
+    p.add_argument(
+        "--kind",
+        choices=("result", "tornado", "sobol"),
+        default="result",
+        help="result: rank regression on a simulation (default); tornado: one input at a "
+        "time; sobol: variance based indices (needs kerteriz[sobol])",
+    )
+    add_sampling(p, n=None)
+
+
+def _optimize(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    kind, model = load(args.file, ("model",))
+    if not model.decision_names:
+        raise invalid(f"{args.file} has no decisions to optimize")
+    options: dict[str, Any] = {"seed": args.seed}
+    if args.method:
+        options["method"] = args.method
+    if args.frontier is not None:
+        if args.save:
+            raise invalid("--save does not apply with --frontier")
+        from kerteriz.optimization import frontier
+
+        points = args.points or 10
+        front = frontier(model, args.frontier, points, **options)
+        out.print(f"efficient frontier of {model.name}: risk {args.frontier}, {points} points", "")
+        out.table(front.table)
+        return {"file": args.file, "risk": args.frontier, "frontier": front.table}
+    if args.points is not None:
+        raise invalid("--points applies with --frontier only")
+
+    from kerteriz.optimization import optimize
+
+    result = optimize(model, **options)
+    saved = str(result.save(args.save)) if args.save else None
+    out.print(
+        f"model: {model.name}",
+        f"method: {result.method}, seed {result.seed}, {result.evaluations} evaluations",
+        f"objective: {result.objective_label} ({result.goal}) = {number(result.objective)}",
+    )
+    if result.stochastic:
+        out.print(f"  on {result.verify_n} fresh samples: {number(result.objective_out_of_sample)}")
+    out.print(f"feasible: {result.feasible}", "decisions:")
+    out.print(*(f"  {k} = {number(v)}" for k, v in result.decisions.items()))
+    if len(result.constraints):
+        out.print("constraints:")
+        out.print(table_text(result.constraints))
+    out.print(f"message: {result.message}")
+    if saved:
+        out.print(f"saved: {saved}")
+    info = result.info
+    info.pop("history", None)
+    return {"file": args.file, "result": info, "saved": saved}
+
+
+@command
+def _register_optimize(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "optimize", _optimize, "Find the best decisions of a model")
+    p.add_argument("file", help="a model file with decisions and an optimize section")
+    p.add_argument("--method", choices=("evolution", "local"), help="evolution (default) or local")
+    p.add_argument("--seed", type=seed_value, help="seed (default: drawn at random and reported)")
+    p.add_argument("--save", metavar="DIR", help="save the optimized model and run to a folder")
+    p.add_argument(
+        "--frontier",
+        metavar="RISK",
+        help="trace the efficient frontier against a risk measure such as 'std(profit)'",
+    )
+    p.add_argument("--points", type=positive_int, help="frontier points (default 10)")
 
 
 # ---------------------------------------------------------------------------
