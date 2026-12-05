@@ -229,3 +229,525 @@ def prepare_series(
     if season == 1:
         season = None
     return Series(str(value), x, times, frequency, freq, None if season is None else int(season))
+
+
+# ---------------------------------------------------------------------------
+# Methods
+# ---------------------------------------------------------------------------
+
+INSTALL_HINT = "pip install kerteriz[stats]"
+METHODS = ("naive", "seasonal_naive", "drift", "ets", "arima")
+MAX_MODEL_SEASON = 24  # ets and arima use a season only up to this length
+ARIMA_PQ = ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2))
+ARIMA_SEASONAL_PQ = ((0, 1), (1, 0))
+SEASONAL_STRENGTH = 0.64  # seasonal difference above this STL seasonal strength
+MIN_TRAIN = 3
+
+
+def _statsmodels() -> None:
+    try:
+        import statsmodels.api  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            f"forecasting needs statsmodels, an optional dependency; install it with {INSTALL_HINT}"
+        ) from exc
+
+
+def _rng_keyword(function: object) -> str:
+    """statsmodels 0.15 takes ``rng``, earlier versions ``random_state``."""
+    import inspect
+
+    return "rng" if "rng" in inspect.signature(function).parameters else "random_state"  # type: ignore[arg-type]
+
+
+class _Skip(Exception):
+    """A method cannot be fitted to this series; the message says why."""
+
+
+@dataclass
+class _Fit:
+    """A method fitted to a series: point forecasts, intervals and simulated paths."""
+
+    method: str
+    model: str
+    y: np.ndarray
+    fitted: np.ndarray
+    residuals: np.ndarray
+    spec: object
+    note: str = ""
+
+    def forecast(self, horizon: int, level: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        raise NotImplementedError
+
+    def simulate(self, horizon: int, n: int, rng: np.random.Generator) -> np.ndarray:
+        raise NotImplementedError
+
+
+class _NaiveFit(_Fit):
+    """Naive, seasonal naive and drift: closed form forecasts and normal intervals; paths
+    from resampled residuals accumulated as the method implies."""
+
+    lag: int
+    slope: float
+    sigma: float
+
+    def _setup(self, lag: int, slope: float) -> _NaiveFit:
+        y = self.y
+        self.lag, self.slope = lag, slope
+        e = y[lag:] - y[:-lag] - slope
+        self.fitted = np.r_[np.full(lag, np.nan), y[:-lag] + slope]
+        self.residuals = np.r_[np.full(lag, np.nan), e]
+        self.sigma = float(np.std(e, ddof=1)) if e.size > 1 else 0.0
+        return self
+
+    def _base(self, horizon: int) -> np.ndarray:
+        steps = np.arange(1, horizon + 1)
+        last = self.y[-self.lag :]
+        return last[(steps - 1) % self.lag] + self.slope * steps
+
+    def _scale(self, horizon: int) -> np.ndarray:
+        steps = np.arange(1, horizon + 1)
+        if self.method == "drift":
+            return np.sqrt(steps * (1 + steps / (self.y.size - 1)))
+        return np.sqrt((steps - 1) // self.lag + 1)
+
+    def forecast(self, horizon: int, level: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        from scipy import stats
+
+        mean = self._base(horizon)
+        half = stats.norm.ppf(0.5 + level / 2) * self.sigma * self._scale(horizon)
+        return mean, mean - half, mean + half
+
+    def simulate(self, horizon: int, n: int, rng: np.random.Generator) -> np.ndarray:
+        e = self.residuals[self.lag :]
+        e = e - e.mean()
+        shocks = (
+            rng.choice(e, size=(n, horizon), replace=True) if e.size else np.zeros((n, horizon))
+        )
+        paths = np.empty((n, horizon))
+        last = self.y[-self.lag :]
+        for h in range(horizon):
+            previous = paths[:, h - self.lag] if h >= self.lag else np.full(n, last[h % self.lag])
+            paths[:, h] = previous + self.slope + shocks[:, h]
+        if self.method == "drift":
+            # uncertainty of the estimated slope: sd sigma / sqrt(T - 1), shared by all steps
+            slope_error = rng.normal(0, self.sigma / np.sqrt(self.y.size - 1), size=(n, 1))
+            paths += slope_error * np.arange(1, horizon + 1)
+        return paths
+
+
+def _fit_naive(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
+    if y.size < 2:
+        raise _Skip("needs at least 2 values")
+    return _NaiveFit("naive", "last value", y, y, y, None)._setup(1, 0.0)
+
+
+def _fit_seasonal_naive(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
+    if season is None:
+        raise _Skip("no season: the series has no season length")
+    if y.size < 2 * season:
+        raise _Skip(f"needs two full seasons ({2 * season} values), has {y.size}")
+    fit = _NaiveFit("seasonal_naive", f"value one season ({season}) back", y, y, y, None)
+    return fit._setup(season, 0.0)
+
+
+def _fit_drift(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
+    if y.size < 3:
+        raise _Skip("needs at least 3 values")
+    slope = float((y[-1] - y[0]) / (y.size - 1))
+    return _NaiveFit("drift", f"last value plus average change {slope:.4g}", y, y, y, None)._setup(
+        1, slope
+    )
+
+
+def _model_season(y: np.ndarray, season: int | None) -> tuple[int | None, str]:
+    """The season ets and arima may use, and a note when the series' season is left out."""
+    if season is None:
+        return None, ""
+    if season > MAX_MODEL_SEASON:
+        return None, f"season {season} not used: above {MAX_MODEL_SEASON} is too slow to fit"
+    if y.size < 2 * season + 2:
+        return None, f"season not used: needs more than two full seasons ({2 * season + 2} values)"
+    return season, ""
+
+
+class _ETSFit(_Fit):
+    result: object
+
+    def forecast(self, horizon: int, level: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        n = self.y.size
+        frame = self.result.get_prediction(start=n, end=n + horizon - 1).summary_frame(  # type: ignore[attr-defined]
+            alpha=1 - level
+        )
+        return (
+            frame["mean"].to_numpy(),
+            frame["pi_lower"].to_numpy(),
+            frame["pi_upper"].to_numpy(),
+        )
+
+    def simulate(self, horizon: int, n: int, rng: np.random.Generator) -> np.ndarray:
+        simulate = self.result.simulate  # type: ignore[attr-defined]
+        sims = simulate(horizon, anchor="end", repetitions=n, **{_rng_keyword(simulate): rng})
+        return np.asarray(sims, dtype=float).reshape(horizon, n).T
+
+
+def _ets_name(spec: tuple[str | None, bool, str | None]) -> str:
+    trend, damped, seasonal = spec
+    t = "N" if trend is None else ("Ad" if damped else "A")
+    return f"ETS(A,{t},{'N' if seasonal is None else 'A'})"
+
+
+def _ets_model(y: np.ndarray, spec: tuple[str | None, bool, str | None], season: int | None):
+    from statsmodels.tsa.exponential_smoothing.ets import ETSModel
+
+    trend, damped, seasonal = spec
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ETSModel(
+            pd.Series(y),
+            error="add",
+            trend=trend,
+            damped_trend=damped,
+            seasonal=seasonal,
+            seasonal_periods=season if seasonal else None,
+        ).fit(disp=False)
+
+
+def _fit_ets(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
+    if y.size < 8:
+        raise _Skip("needs at least 8 values")
+    m, note = _model_season(y, season)
+    if spec is None:
+        candidates = [(None, False, None), ("add", False, None), ("add", True, None)]
+        if m:
+            candidates += [(t, d, "add") for t, d, _ in candidates]
+        best, best_aic, error = None, np.inf, ""
+        for candidate in candidates:
+            try:
+                result = _ets_model(y, candidate, m)
+            except Exception as exc:  # noqa: BLE001 - any failed candidate is skipped
+                error = str(exc)
+                continue
+            aic = float(result.aic)
+            if np.isfinite(aic) and aic < best_aic:
+                best, best_aic = candidate, aic
+        if best is None:
+            raise _Skip(f"fit failed: {error}")
+        spec = best
+    try:
+        result = _ets_model(y, spec, m)  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001
+        raise _Skip(f"fit failed: {exc}") from None
+    fit = _ETSFit(
+        "ets",
+        _ets_name(spec),  # type: ignore[arg-type]
+        y,
+        np.asarray(result.fittedvalues, dtype=float),
+        np.asarray(result.resid, dtype=float),
+        spec,
+        note,
+    )
+    fit.result = result
+    return fit
+
+
+class _ARIMAFit(_Fit):
+    result: object
+
+    def forecast(self, horizon: int, level: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        fc = self.result.get_forecast(horizon)  # type: ignore[attr-defined]
+        ci = np.asarray(fc.conf_int(alpha=1 - level), dtype=float)
+        return np.asarray(fc.predicted_mean, dtype=float), ci[:, 0], ci[:, 1]
+
+    def simulate(self, horizon: int, n: int, rng: np.random.Generator) -> np.ndarray:
+        simulate = self.result.simulate  # type: ignore[attr-defined]
+        sims = simulate(horizon, anchor="end", repetitions=n, **{_rng_keyword(simulate): rng})
+        return np.asarray(sims, dtype=float).reshape(horizon, n).T
+
+
+def _differences(y: np.ndarray, m: int | None) -> tuple[int, int]:
+    """Seasonal differences D (0 or 1) by STL seasonal strength, then differences d (0 to 2)
+    by repeated KPSS tests at the 5 % level."""
+    from statsmodels.tsa.seasonal import STL
+    from statsmodels.tsa.stattools import kpss
+
+    D = 0
+    x = y
+    if m:
+        parts = STL(y, period=m).fit()
+        detrended = parts.seasonal + parts.resid
+        var = float(np.var(detrended))
+        strength = max(0.0, 1 - float(np.var(parts.resid)) / var) if var > 0 else 0.0
+        if strength > SEASONAL_STRENGTH:
+            D, x = 1, y[m:] - y[:-m]
+    d = 0
+    while d < 2 and x.size > 8 and np.ptp(x) > 0:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            p = kpss(x, regression="c", nlags="auto")[1]
+        if p >= 0.05:
+            break
+        d, x = d + 1, np.diff(x)
+    return d, D
+
+
+def _arima_model(y: np.ndarray, spec: tuple, m: int | None):
+    from statsmodels.tsa.arima.model import ARIMA
+
+    (p, d, q), (P, D, Q) = spec
+    trend = {0: "c", 1: "t"}.get(d + D, "n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ARIMA(
+            y,
+            order=(p, d, q),
+            seasonal_order=(P, D, Q, m) if m else (0, 0, 0, 0),
+            trend=trend,
+        ).fit()
+
+
+def _arima_name(spec: tuple, m: int | None) -> str:
+    (p, d, q), (P, D, Q) = spec
+    name = f"ARIMA({p},{d},{q})"
+    if m:
+        name += f"({P},{D},{Q})[{m}]"
+    if d + D == 0:
+        name += " with constant"
+    elif d + D == 1:
+        name += " with drift"
+    return name
+
+
+def _fit_arima(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
+    if y.size < 10:
+        raise _Skip("needs at least 10 values")
+    m, note = _model_season(y, season)
+    if spec is None:
+        d, D = _differences(y, m)
+        seasonal = ARIMA_SEASONAL_PQ if m else ((0, 0),)
+        best, best_aic, error = None, np.inf, ""
+        for p, q in ARIMA_PQ:
+            for P, Q in seasonal:
+                candidate = ((p, d, q), (P, D if m else 0, Q))
+                try:
+                    result = _arima_model(y, candidate, m)
+                except Exception as exc:  # noqa: BLE001
+                    error = str(exc)
+                    continue
+                aic = float(result.aic)
+                if np.isfinite(aic) and aic < best_aic:
+                    best, best_aic = candidate, aic
+        if best is None:
+            raise _Skip(f"fit failed: {error}")
+        spec = best
+    try:
+        result = _arima_model(y, spec, m)  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001
+        raise _Skip(f"fit failed: {exc}") from None
+    (_, d, _), (_, D, _) = spec  # type: ignore[misc]
+    burn = d + D * (m or 0)  # the first residuals only reflect the diffuse start
+    resid = np.asarray(result.resid, dtype=float).copy()
+    fitted = np.asarray(result.fittedvalues, dtype=float).copy()
+    resid[:burn] = np.nan
+    fitted[:burn] = np.nan
+    fit = _ARIMAFit("arima", _arima_name(spec, m), y, fitted, resid, spec, note)
+    fit.result = result
+    return fit
+
+
+_FITTERS = {
+    "naive": _fit_naive,
+    "seasonal_naive": _fit_seasonal_naive,
+    "drift": _fit_drift,
+    "ets": _fit_ets,
+    "arima": _fit_arima,
+}
+
+
+# ---------------------------------------------------------------------------
+# Accuracy and selection
+# ---------------------------------------------------------------------------
+
+ACCURACY_COLUMNS = ["model", "mae", "rmse", "mape", "mase", "chosen", "skipped", "note"]
+
+
+def accuracy_measures(
+    actual: Sequence[float], predicted: Sequence[float], train: Sequence[float], season: int | None
+) -> dict[str, float | str]:
+    """Mean absolute error, root mean squared error, mean absolute percentage error and mean
+    absolute scaled error of ``predicted`` against ``actual``.
+
+    The scale of the scaled error is the mean absolute error of the one step seasonal naive
+    forecast (naive without a season) within ``train``. The percentage error is NaN, with a
+    note, when an actual value is zero.
+    """
+    a = np.asarray(actual, dtype=float)
+    p = np.asarray(predicted, dtype=float)
+    x = np.asarray(train, dtype=float)
+    e = a - p
+    note = ""
+    if np.any(a == 0):
+        mape = float("nan")
+        note = "percentage error undefined: the holdout has zero values"
+    else:
+        mape = float(np.mean(np.abs(e / a)) * 100)
+    lag = season if season and x.size > season else 1
+    scale = float(np.mean(np.abs(x[lag:] - x[:-lag]))) if x.size > lag else float("nan")
+    mase = float(np.mean(np.abs(e)) / scale) if scale > 0 else float("nan")
+    return {
+        "mae": float(np.mean(np.abs(e))),
+        "rmse": float(np.sqrt(np.mean(e**2))),
+        "mape": mape,
+        "mase": mase,
+        "note": note,
+    }
+
+
+def _default_holdout(n: int, horizon: int) -> int:
+    return max(1, min(horizon, int(0.2 * n)))
+
+
+def _benchmark(season: int | None) -> str:
+    return "seasonal_naive" if season else "naive"
+
+
+@dataclass(frozen=True)
+class Forecast:
+    """The forecast of a series; see :func:`forecast`.
+
+    ``table`` has one row per future step: ``step`` (1 to ``horizon``), ``time`` when the
+    series has times, and the ``mean`` with the interval ``lower`` to ``upper`` at ``level``.
+    ``accuracy`` has one row per method scored on the holdout, and per method skipped with
+    its reason; ``chosen`` names the method used for the forecast and ``model`` its form.
+    """
+
+    series: Series
+    horizon: int
+    level: float
+    holdout: int
+    chosen: str
+    model: str
+    table: pd.DataFrame
+    accuracy: pd.DataFrame
+    seed: int
+    _fit: _Fit
+
+
+def forecast(
+    table: TableLike,
+    value: str,
+    time: str | None = None,
+    horizon: int = 12,
+    method: str = "auto",
+    season: int | None = None,
+    holdout: int | None = None,
+    level: float = 0.95,
+    seed: int | None = None,
+) -> Forecast:
+    """Forecast ``value`` ``horizon`` steps ahead.
+
+    ``method="auto"`` holds out the last ``holdout`` values (default: the horizon, at most
+    20 % of the series), fits every method to the rest, scores each on the held out values
+    and chooses the lowest mean absolute scaled error; the chosen model form is then fitted
+    again to the whole series. A named method (``"naive"``, ``"seasonal_naive"``,
+    ``"drift"``, ``"ets"``, ``"arima"``) is used directly, but is still scored on the
+    holdout next to the naive benchmarks. Intervals are at ``level``. ``seed`` fixes the
+    simulated paths; without it one is drawn and recorded in ``result.seed``.
+    """
+    _statsmodels()
+    if method != "auto" and method not in METHODS:
+        raise StatisticsError(f"unknown method {method!r}; expected 'auto' or one of {METHODS}")
+    if isinstance(horizon, bool) or not isinstance(horizon, int | np.integer) or horizon < 1:
+        raise StatisticsError(f"horizon must be a positive integer, got {horizon!r}")
+    if not 0 < level < 1:
+        raise StatisticsError(f"level must be between 0 and 1, got {level!r}")
+    if seed is None:
+        import secrets
+
+        seed = secrets.randbits(32)
+    elif isinstance(seed, bool) or not isinstance(seed, int | np.integer) or seed < 0:
+        raise StatisticsError(f"seed must be a non-negative integer or None, got {seed!r}")
+    series = prepare_series(table, value, time, season)
+    y, m = series.values, series.season
+    n = y.size
+    if holdout is None:
+        holdout = _default_holdout(n, int(horizon))
+    elif isinstance(holdout, bool) or not isinstance(holdout, int | np.integer) or holdout < 1:
+        raise StatisticsError(f"holdout must be a positive integer or None, got {holdout!r}")
+    if n - holdout < MIN_TRAIN:
+        raise StatisticsError(
+            f"a holdout of {holdout} leaves {n - holdout} values to fit; at least {MIN_TRAIN} "
+            "are needed, so give a smaller holdout"
+        )
+    train, test = y[:-holdout], y[-holdout:]
+
+    if method == "auto":
+        candidates = list(METHODS)
+    else:
+        candidates = [method] + [b for b in ("naive", "seasonal_naive") if b != method]
+    rows: dict[str, dict[str, object]] = {}
+    fits: dict[str, _Fit] = {}
+    for name in candidates:
+        row: dict[str, object] = dict.fromkeys(ACCURACY_COLUMNS, None)
+        row.update(model="", chosen=False, skipped="", note="")
+        try:
+            fit = _FITTERS[name](train, m)
+            mean, _, _ = fit.forecast(holdout, level)
+            if not np.all(np.isfinite(mean)):
+                raise _Skip("fit failed: the forecast is not finite")
+        except _Skip as reason:
+            row["skipped"] = str(reason)
+        else:
+            fits[name] = fit
+            measures = accuracy_measures(test, mean, train, m)
+            notes = [str(measures.pop("note")), fit.note]
+            row.update(measures, model=fit.model, note="; ".join(x for x in notes if x))
+        rows[name] = row
+
+    if method == "auto":
+        scored = {k: rows[k]["mase"] for k in fits if np.isfinite(rows[k]["mase"])}  # type: ignore[arg-type]
+        if not scored:
+            scored = {k: rows[k]["mae"] for k in fits}  # constant training data: no scale
+        if not scored:
+            reasons = "; ".join(f"{k}: {r['skipped']}" for k, r in rows.items())
+            raise StatisticsError(f"no method could be fitted to the series ({reasons})")
+        chosen = min(scored, key=lambda k: (scored[k], METHODS.index(k)))
+    else:
+        chosen = method
+    spec = fits[chosen].spec if chosen in fits else None
+    try:
+        final = _FITTERS[chosen](y, m, spec)
+    except _Skip as reason:
+        raise StatisticsError(f"method {chosen!r} cannot forecast this series: {reason}") from None
+    rows[chosen]["chosen"] = True
+    if not rows[chosen]["model"]:
+        rows[chosen]["model"] = final.model
+
+    accuracy = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=ACCURACY_COLUMNS)
+    accuracy.index.name = "method"
+    for column in ("mae", "rmse", "mape", "mase"):
+        accuracy[column] = accuracy[column].astype(float)
+    accuracy["chosen"] = accuracy["chosen"].astype(bool)
+    scored_first = accuracy["skipped"] == ""
+    accuracy = pd.concat(
+        [accuracy[scored_first].sort_values("mase", kind="stable"), accuracy[~scored_first]]
+    )
+
+    mean, lower, upper = final.forecast(int(horizon), level)
+    out = pd.DataFrame({"step": np.arange(1, horizon + 1)})
+    future = series.future_times(int(horizon))
+    if future is not None:
+        out["time"] = future
+    out["mean"], out["lower"], out["upper"] = mean, lower, upper
+    return Forecast(
+        series=series,
+        horizon=int(horizon),
+        level=float(level),
+        holdout=int(holdout),
+        chosen=chosen,
+        model=final.model,
+        table=out,
+        accuracy=accuracy,
+        seed=int(seed),
+        _fit=final,
+    )
