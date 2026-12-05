@@ -28,7 +28,7 @@ audited, reproduced and built by people and AI agents alike.
 ```text
 pip install kerteriz          # core
 pip install kerteriz[sobol]   # adds SALib for Sobol sensitivity indices
-pip install kerteriz[stats]   # adds statsmodels for regression
+pip install kerteriz[stats]   # adds statsmodels for regression and forecasting
 ```
 
 ## Quick example
@@ -248,6 +248,39 @@ or logistic regression with categorical columns encoded against a reference leve
 coefficients, all of which fall inside the intervals above. A fitted regression also predicts
 new rows with intervals and turns a prediction into a distribution for a model input. See
 [docs/statistics.md](docs/statistics.md).
+
+## Forecasting
+
+```python
+from kerteriz import forecast
+
+f = forecast("examples/monthly_demand/data.csv", "demand", time="month", seed=7)
+print(f.text())
+print(f.table.head(3).round({"mean": 1, "lower": 1, "upper": 1}))
+total = f.total()
+print({f"P{p}": round(float(total.ppf(p / 100)), 1) for p in (10, 50, 90)})
+```
+
+```text
+Forecast of demand from 72 values: 12 monthly steps, 2025-01-01 to 2025-12-01.
+Method: arima, ARIMA(0,0,1)(0,1,1)[12] with drift (lowest scaled error on the holdout).
+Holdout of the last 12 values: scaled error 0.353, seasonal naive 1.03 (1 is the typical one step error of the seasonal naive method on the fitted part).
+Step 1 (2025-01-01): 790.9, 95% interval 751.1 to 830.8.
+Step 12 (2025-12-01): 816.1, 95% interval 775.9 to 856.3.
+   step       time   mean  lower  upper
+0     1 2025-01-01  790.9  751.1  830.8
+1     2 2025-02-01  826.0  785.8  866.2
+2     3 2025-03-01  857.9  817.7  898.1
+{'P10': 9698.6, 'P50': 9799.9, 'P90': 9901.5}
+```
+
+`forecast` holds out the last year, lets five methods (naive, seasonal naive, drift,
+exponential smoothing and ARIMA) forecast it, keeps the one with the lowest scaled error and
+fits it again to all 72 months; `f.accuracy` shows every method's holdout error. The yearly
+total is summed over simulated paths, so a demand that runs high in one month and stays high
+widens it as it should, and `f.total()` can be the input of a model like any other
+distribution. The data ([examples/monthly_demand](examples/monthly_demand)) are synthetic.
+See [docs/forecasting.md](docs/forecasting.md).
 
 **Status: early development**
 

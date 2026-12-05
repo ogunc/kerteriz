@@ -22,7 +22,7 @@ one slice and marks it done here when it finishes.
 - [x] S10b Schedule import (MSPDI XML, XER)
   - [ ] Verify both readers against real exports
 - [x] S11 Statistics and regression
-- [ ] S11b Forecasting
+- [x] S11b Forecasting
 - [ ] S12 Tabular prediction
 - [ ] S13 CLI
 - [ ] S14 MCP server for AI agents
