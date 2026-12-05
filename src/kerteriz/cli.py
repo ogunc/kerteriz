@@ -395,7 +395,10 @@ def _common(suppress: bool) -> argparse.ArgumentParser:
         help="print one JSON document to stdout and nothing else",
     )
     g.add_argument(
-        "--quiet", action="store_true", default=default, help="print no report, only errors"
+        "--quiet",
+        action="store_true",
+        default=default,
+        help="print no report; errors and requested text (schema, DOT, YAML) still print",
     )
     g.add_argument(
         "--debug", action="store_true", default=default, help="show a traceback on errors"
