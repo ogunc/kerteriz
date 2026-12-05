@@ -13,6 +13,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -30,6 +31,9 @@ from kerteriz.datastats import (
     is_numeric,
 )
 from kerteriz.distributions import Empirical
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = [
     "Forecast",
@@ -691,6 +695,19 @@ class Forecast:
             raise StatisticsError(f"{name} must be an integer, got {step!r}")
         if not 1 <= step <= self.horizon:
             raise StatisticsError(f"{name} must be between 1 and {self.horizon}, got {step}")
+
+    # -- chart ------------------------------------------------------------------------
+
+    def chart(self, kind: str = "forecast", title: str | None = None) -> Chart:
+        """A :class:`kerteriz.Chart`: ``"forecast"`` (default), the history, the forecast
+        mean and its interval; or ``"holdout"``, the held out values against the forecast of
+        the chosen method fitted without them."""
+        from kerteriz.charts import FORECAST_KINDS, _check_kind, forecast_chart, holdout_chart
+
+        _check_kind(kind, FORECAST_KINDS, "forecast chart")
+        if kind == "forecast":
+            return forecast_chart(self, title=title)
+        return holdout_chart(self, title=title)
 
     # -- text -------------------------------------------------------------------------
 

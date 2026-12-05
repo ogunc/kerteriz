@@ -19,7 +19,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,9 @@ from scipy import stats
 from kerteriz.distributions import Distribution
 from kerteriz.model import Model
 from kerteriz.statistics import _statistic, as_float
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = ["SobolResult", "sample_sensitivity", "sample_tornado", "sobol", "spider", "tornado"]
 
@@ -400,6 +403,13 @@ class SobolResult:
     seed: int
     second_order: bool
     conf_level: float
+
+    def chart(self, title: str | None = None) -> Chart:
+        """The first order and total indices as paired bars with their confidence intervals,
+        as a :class:`kerteriz.Chart`."""
+        from kerteriz.charts import sobol_chart
+
+        return sobol_chart(self.table, output=self.output, conf_level=self.conf_level, title=title)
 
     def __repr__(self) -> str:
         top = ", ".join(f"{r.input}={r.total:.3f}" for r in self.table.head(3).itertuples())

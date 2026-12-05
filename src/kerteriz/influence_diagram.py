@@ -40,7 +40,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 import yaml
@@ -62,6 +62,9 @@ from kerteriz.decision_tree import (
 from kerteriz.distributions import Distribution
 from kerteriz.expressions import Expression, parse
 from kerteriz.model import ModelError, _UniqueKeyLoader
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = [
     "ChanceNodeSpec",
@@ -809,6 +812,22 @@ class InfluenceDiagram:
         )
 
     # -- output -------------------------------------------------------------
+
+    def chart(
+        self,
+        kind: str = "diagram",
+        parameters: Mapping[str, float] | None = None,
+        title: str | None = None,
+    ) -> Chart:
+        """A :class:`kerteriz.Chart`: ``"diagram"`` (default), the nodes and arcs; or, of the
+        diagram solved as a tree (with ``parameters``), ``"tree"`` or ``"risk_profile"``."""
+        from kerteriz.charts import DIAGRAM_KINDS, _check_kind, diagram_chart, tree_solution_chart
+
+        _check_kind(kind, DIAGRAM_KINDS, "diagram chart")
+        if kind == "diagram":
+            return diagram_chart(self, title=title)
+        solution, tree = self.solve(parameters)
+        return tree_solution_chart(tree, kind, solution, title)
 
     def to_dot(self) -> str:
         """Graphviz DOT text of the diagram: rectangles for decisions, ovals for chance nodes

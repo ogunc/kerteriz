@@ -26,7 +26,7 @@ import math
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -48,6 +48,9 @@ from kerteriz.distributions import (
     Uniform,
     Weibull,
 )
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = [
     "CONTINUOUS_FAMILIES",
@@ -477,6 +480,15 @@ class FitResult:
         n = self.values.size
         positions = (np.arange(1, n + 1) - 0.5) / n
         return QQ(np.asarray(dist.ppf(positions), dtype=float), np.sort(self.values))
+
+    def chart(self, kind: str = "density", **options: Any) -> Chart:
+        """A :class:`kerteriz.Chart` of the fit: ``"density"`` (default), the histogram of
+        the values with the density of the best three fitted families (or ``families``),
+        or ``"quantile"``, the quantile plot of one ``family`` (default: the best). Options:
+        ``name`` (of the values, for the axis), ``bins``, ``title``."""
+        from kerteriz.charts import fit_result_chart
+
+        return fit_result_chart(self, kind, **options)
 
     def __repr__(self) -> str:
         return (

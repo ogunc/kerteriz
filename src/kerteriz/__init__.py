@@ -13,6 +13,7 @@ __version__ = "0.0.1"
 
 # module -> the public names it defines
 _EXPORTS: dict[str, tuple[str, ...]] = {
+    "kerteriz.charts": ("Chart",),
     "kerteriz.correlation": (
         "Correlation",
         "nearest_correlation",
@@ -139,6 +140,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
 _LAZY = {name: module for module, names in _EXPORTS.items() for name in names}
 
 if TYPE_CHECKING:
+    from kerteriz.charts import Chart
     from kerteriz.correlation import Correlation, nearest_correlation
     from kerteriz.data import DataSourceError, load_table
     from kerteriz.datastats import (
@@ -228,6 +230,7 @@ __all__ = [
     "Bernoulli",
     "Beta",
     "Binomial",
+    "Chart",
     "ContinuousDistribution",
     "Correlation",
     "Correlations",

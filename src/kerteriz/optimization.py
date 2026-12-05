@@ -40,7 +40,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -70,6 +70,9 @@ from kerteriz.simulation import (
     simulate,
     write_model,
 )
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = ["METHODS", "Frontier", "OptimizationResult", "frontier", "optimize", "search_samples"]
 
@@ -235,6 +238,13 @@ class Frontier(NamedTuple):
 
     table: pd.DataFrame
     results: list[OptimizationResult]
+
+    def chart(self, title: str | None = None) -> Chart:
+        """The frontier as a :class:`kerteriz.Chart`: objective against risk, efficient
+        points joined, dominated points hollow and infeasible points crossed."""
+        from kerteriz.charts import frontier_chart
+
+        return frontier_chart(self.table, title=title)
 
 
 def frontier(model: Model, risk: str, points: int = 10, **optimize_options: Any) -> Frontier:
@@ -1291,6 +1301,13 @@ class OptimizationResult:
                 }
             )
         return info
+
+    def chart(self, title: str | None = None) -> Chart:
+        """The search progress as a :class:`kerteriz.Chart`: the best feasible objective
+        found so far against the number of evaluations, with the stages marked."""
+        from kerteriz.charts import history_chart
+
+        return history_chart(self.history, objective=str(self.objective_label), title=title)
 
     def save(self, folder: str | PathLike[str]) -> Path:
         """Write ``model.yaml`` (the optimized model, with data files copied to ``data/``)

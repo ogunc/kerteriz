@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -38,6 +38,9 @@ from kerteriz.datastats import (
     is_numeric,
 )
 from kerteriz.distributions import Bernoulli, Distribution, Empirical
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = ["METHODS", "Predictor", "train"]
 
@@ -370,6 +373,15 @@ class Predictor:
             )
         prob = _probabilities(self._model, x, np.array(self.classes))
         return Bernoulli(float(prob[0, 1]))
+
+    # -- chart ------------------------------------------------------------------------
+
+    def chart(self, kind: str = "importance", title: str | None = None) -> Chart:
+        """A :class:`kerteriz.Chart`: ``"importance"`` (default), the permutation importance
+        of each feature, or ``"comparison"``, the cross validated score of each method."""
+        from kerteriz.charts import predictor_chart
+
+        return predictor_chart(self, kind, title)
 
     # -- report -----------------------------------------------------------------------
 

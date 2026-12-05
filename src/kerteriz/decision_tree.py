@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -56,6 +56,9 @@ from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.model import ModelError, _UniqueKeyLoader
 from kerteriz.sampling import METHODS, sample
 from kerteriz.simulation import Result, _check_seed, _version
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = [
     "BranchSpec",
@@ -695,6 +698,17 @@ class DecisionTree:
         visit(root, 0.0, "  ")
         return "\n".join(lines) + "\n"
 
+    def chart(
+        self, kind: str = "tree", solution: Solution | None = None, title: str | None = None
+    ) -> Chart:
+        """A :class:`kerteriz.Chart` of the solved tree (``solution``, default: solved with
+        the file values): ``"tree"`` (default), the tree as a diagram with values,
+        probabilities and the chosen branches, or ``"risk_profile"``, the cumulative
+        probability of the end values under the policy."""
+        from kerteriz.charts import tree_solution_chart
+
+        return tree_solution_chart(self, kind, solution, title)
+
     def to_dot(self, solution: Solution | None = None) -> str:
         """Graphviz DOT text of the tree: boxes for decisions, circles for chance nodes and
         triangles for end points. With a solution, nodes show their value and chosen decision
@@ -1274,6 +1288,14 @@ class Solution:
         table = pd.DataFrame({"value": values, "probability": probs})
         table["cumulative"] = table["probability"].cumsum()
         return table
+
+    def chart(self, title: str | None = None) -> Chart:
+        """The risk profile as a :class:`kerteriz.Chart`: the cumulative probability of the
+        end values under the policy, as a step curve. :meth:`DecisionTree.chart` also draws
+        the tree."""
+        from kerteriz.charts import risk_profile_chart
+
+        return risk_profile_chart(self.risk_profile(), title=title)
 
     def __repr__(self) -> str:
         choices = ", ".join(f"{k}={v}" for k, v in self.choices().items())

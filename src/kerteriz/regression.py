@@ -15,7 +15,7 @@ import math
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -33,6 +33,9 @@ from kerteriz.datastats import (
     normality,
 )
 from kerteriz.distributions import Normal
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = ["Diagnostics", "Regression", "regress"]
 
@@ -177,6 +180,18 @@ class Regression:
     _model: Any = field(repr=False, compare=False)
     _encodings: Mapping[str, _Encoding] = field(repr=False, compare=False)
     _other: Any = field(default=None, repr=False, compare=False)
+
+    # -- chart ------------------------------------------------------------------------
+
+    def chart(self, intercept: bool = False, title: str | None = None) -> Chart:
+        """The coefficients with their confidence intervals as a :class:`kerteriz.Chart`
+        (log odds for a logistic regression); the intercept only with ``intercept``."""
+        from kerteriz.charts import coefficient_chart
+
+        what = "Regression coefficients" if self.kind == "linear" else "Coefficients (log odds)"
+        return coefficient_chart(
+            self.coefficients, level=self.level, intercept=intercept, title=title or what
+        )
 
     # -- prediction -------------------------------------------------------------------
 

@@ -40,6 +40,7 @@ from kerteriz.model import Model, ModelError
 from kerteriz.sampling import METHODS, sample
 
 if TYPE_CHECKING:
+    from kerteriz.charts import Chart
     from kerteriz.decision_tree import DecisionTree
     from kerteriz.schedule import Schedule
 
@@ -324,6 +325,33 @@ class Result:
         return sample_tornado(
             self.samples, self.input_names, self.output_names, output, statistic, low, high
         )
+
+    # -- charts -------------------------------------------------------------
+
+    def chart(self, name: str | None = None, kind: str = "histogram", **options: Any) -> Chart:
+        """A chart of one variable (default: the first output) as a :class:`kerteriz.Chart`.
+
+        ``kind``:
+
+        - ``"histogram"`` (default): ``bins``, ``percentiles`` to mark (default 10, 50, 90)
+          and an optional ``target`` with the probability on each side of it;
+        - ``"cumulative"``: the cumulative curve, ``percentiles`` to mark;
+        - ``"overlay"``: ``compare``, a list of other variable names or other results (of
+          the same variable), as cumulative curves or ``style="histogram"``;
+        - ``"convergence"``: the running ``statistic`` (``"mean"``, ``"std"``, ``"p90"``);
+        - ``"tornado"``: of an output, from the samples (``statistic``, ``low``, ``high``)
+          or with ``method="one_at_a_time"`` on the model (``low``, ``high``, ``base``);
+        - ``"contribution"``: contribution of each input to the variance of an output;
+        - ``"spider"``: of an output, each input alone through ``percentiles`` (needs the
+          model);
+        - ``"scatter"``: this variable against ``y`` as a binned density, with the achieved
+          rank correlation.
+
+        Every kind takes ``title``. ``chart.data`` holds the numbers drawn.
+        """
+        from kerteriz.charts import result_chart
+
+        return result_chart(self, name, kind, **options)
 
     # -- save, load, rerun --------------------------------------------------
 

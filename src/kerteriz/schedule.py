@@ -55,7 +55,7 @@ import math
 from collections.abc import Mapping
 from os import PathLike
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -76,6 +76,9 @@ from kerteriz.expressions import FUNCTIONS, Expression, parse
 from kerteriz.model import CorrelationsSpec, ModelError, _UniqueKeyLoader
 from kerteriz.sampling import METHODS, sample
 from kerteriz.simulation import Result, _check_seed, _version
+
+if TYPE_CHECKING:
+    from kerteriz.charts import Chart
 
 __all__ = [
     "LINK_TYPES",
@@ -1179,6 +1182,15 @@ class ScheduleSimulation:
         if labels is not None:
             table.insert(0, "label", pd.Series(labels))
         return table
+
+    def chart(self, kind: str = "bars", percentile: float = 80, title: str | None = None) -> Chart:
+        """A :class:`kerteriz.Chart`: ``"bars"`` (default), the baseline and the
+        ``percentile`` of each task with critical tasks and milestones marked;
+        ``"criticality"``, the share of samples each task is critical; or ``"finish"``, the
+        cumulative probability of the finish with the baseline marked."""
+        from kerteriz.charts import schedule_simulation_chart
+
+        return schedule_simulation_chart(self, kind, percentile, title)
 
     def __repr__(self) -> str:
         return (
