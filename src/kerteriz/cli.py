@@ -664,7 +664,7 @@ def _show(args: argparse.Namespace, out: Output) -> dict[str, Any]:
             result = Result.load(folder)
         summary = result.summary()
         out.print(f"saved simulation: {folder}", *run_lines(result.info))
-        out.print(f"saved at: {result.info.get('timestamp')}", "")
+        out.print("")
         out.print(summary_text(summary))
         return {"folder": str(folder), "type": "simulation", "run": result.info, "summary": summary}
     if (folder / "run.json").is_file():
@@ -1194,7 +1194,10 @@ def _predict(args: argparse.Namespace, out: Output) -> dict[str, Any]:
     saved = str(p.save(args.save)) if args.save else None
     text = p.text()
     out.print(text, "")
-    out.table(p.comparison, f"cross validation ({p.metric}, lower is better):")
+    out.table(  # fit times vary from run to run; the JSON document keeps them
+        p.comparison.drop(columns="fit_seconds"),
+        f"cross validation ({p.metric}, lower is better):",
+    )
     test = {k: v for k, v in p.test.items() if k != "confusion"}
     out.print("", "test:", *(f"  {k}: {number(v)}" for k, v in test.items()))
     if "confusion" in p.test:
