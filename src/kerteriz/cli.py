@@ -1093,7 +1093,9 @@ def _fit(args: argparse.Namespace, out: Output) -> dict[str, Any]:
     values = series.dropna()
     result = fit(values.to_numpy(dtype=float), candidates, args.criterion)
     best = result.best.to_dict()
-    paste = yaml.safe_dump({args.column: best}, default_flow_style=None, sort_keys=False)
+    paste = yaml.safe_dump(
+        {args.column: best}, default_flow_style=None, sort_keys=False, width=math.inf
+    )
     out.print(
         f"fit of {args.column}: {len(values)} values"
         + (f", {len(series) - len(values)} missing dropped" if len(values) < len(series) else "")

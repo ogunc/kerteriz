@@ -449,7 +449,9 @@ def test_fit(capsys):
     code, out, _ = run(capsys, "fit", HISTORY, "--column", "delay_days")
     assert code == 0
     assert "best: negative_binomial; as a model input:" in out
-    assert "delay_days: {type: negative_binomial" in out
+    paste = [line for line in out.splitlines() if line.startswith("delay_days: ")]
+    assert len(paste) == 1 and paste[0].startswith("delay_days: {type: negative_binomial")
+    assert paste[0].endswith("}")  # one line, ready to paste into a model file
     doc = run_json(capsys, "fit", HISTORY, "--column", "overrun_pct", "--criterion", "bic")
     expected = fit(load_table(HISTORY)["overrun_pct"].to_numpy(), criterion="bic")
     assert doc["best_name"] == expected.best_name
