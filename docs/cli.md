@@ -42,6 +42,8 @@ commands:
     forecast         Forecast a time series (needs kerteriz[stats])
     predict          Learn to predict a column from the others (needs
                      kerteriz[predict])
+    mcp              Serve kerteriz to AI agents over the Model Context
+                     Protocol (stdio; needs kerteriz[mcp])
 
 Exit codes: 0 success, 1 failure while running, 2 invalid input. Run 'kerteriz
 COMMAND --help' for the options of a command.
@@ -592,3 +594,9 @@ test:
   baseline_rmse: 18.7821
   baseline_r_squared: -0.0492919
 ```
+
+## mcp
+
+`kerteriz mcp --root DIR [--max-samples N] [--max-evaluations N]` serves every command above
+to AI agents over the Model Context Protocol (stdio), with the same JSON documents, and reads
+and writes only inside `DIR`. It needs `pip install kerteriz[mcp]`; see [mcp.md](mcp.md).

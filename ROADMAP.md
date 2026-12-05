@@ -25,7 +25,7 @@ one slice and marks it done here when it finishes.
 - [x] S11b Forecasting
 - [x] S12 Tabular prediction
 - [x] S13 CLI
-- [ ] S14 MCP server for AI agents
+- [x] S14 MCP server for AI agents
 - [ ] S15 Web UI
 - [ ] S16 Spreadsheet import
 

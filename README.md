@@ -30,6 +30,7 @@ pip install kerteriz          # core
 pip install kerteriz[sobol]   # adds SALib for Sobol sensitivity indices
 pip install kerteriz[stats]   # adds statsmodels for regression and forecasting
 pip install kerteriz[predict] # adds scikit-learn for tabular prediction
+pip install kerteriz[mcp]     # adds the MCP SDK for the server for AI agents
 ```
 
 ## Command line
@@ -90,6 +91,33 @@ Test [decision] = 39.2
 ```
 
 See [docs/cli.md](docs/cli.md) for every command, the exit codes and the JSON output.
+
+## Use with AI agents
+
+kerteriz runs as a Model Context Protocol (MCP) server, so an AI agent can read the file
+formats, write a model, validate it, run it and read the results without shell access. Every
+tool returns the same JSON document as the command line; nothing is read or written outside
+the folder given as the root.
+
+```text
+pip install kerteriz[mcp]
+kerteriz mcp --root /path/to/project
+```
+
+Configure the client to start the server as a command:
+
+```json
+{
+  "mcpServers": {
+    "kerteriz": {
+      "command": "kerteriz",
+      "args": ["mcp", "--root", "/path/to/project"]
+    }
+  }
+}
+```
+
+See [docs/mcp.md](docs/mcp.md) for the tools, resources, prompts and limits.
 
 ## Quick example
 
