@@ -1,0 +1,1251 @@
+"""The kerteriz commands as functions, shared by the command line and the MCP server.
+
+Each command takes plain arguments, calls the library and returns its JSON document as a
+dict (tables as DataFrames, turned into records by :func:`to_jsonable`). What a person reads
+goes to an optional :class:`Report`: the command line prints it as it comes, the MCP server
+collects it as the text part of a tool result. :func:`execute` runs a command by name and adds
+the ``command`` and ``warnings`` fields; :func:`classify` turns any exception into the exit
+code, type and message both front ends report. No analysis happens here.
+
+Commands that read a model, tree, diagram or schedule take either ``file`` (a path) or
+``content`` (the YAML text, whose relative data paths resolve against ``base_dir``).
+
+Heavy modules are imported inside the command that needs them, so importing this module (and
+so ``kerteriz --version``) stays fast.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import sys
+import warnings
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "COMMANDS",
+    "EXIT_FAILURE",
+    "EXIT_INVALID",
+    "EXIT_OK",
+    "CommandError",
+    "Report",
+    "classify",
+    "detect_kind",
+    "execute",
+    "to_jsonable",
+]
+
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_INVALID = 2
+
+# top level key that marks each kind of YAML file
+KIND_KEYS: dict[str, tuple[str, ...]] = {
+    "tree": ("tree",),
+    "diagram": ("nodes",),
+    "schedule": ("tasks",),
+    "model": ("inputs", "outputs"),
+}
+KINDS = tuple(KIND_KEYS)
+SIMULATION_METHODS = ("lhs", "mc")
+TREE_MODES = ("policy", "reoptimize")
+SENSITIVITY_KINDS = ("result", "tornado", "sobol")
+OPTIMIZE_METHODS = ("evolution", "local")
+FIT_CRITERIA = ("aic", "bic", "ks")
+FORECAST_METHODS = ("auto", "naive", "seasonal_naive", "drift", "ets", "arima")
+DEFAULT_SAMPLES = 10_000
+DEFAULT_SOBOL_N = 1024
+DEFAULT_POINTS = 10
+
+
+class CommandError(Exception):
+    """An error reported to the user: a message, an exit code and an error type."""
+
+    def __init__(self, message: str, code: int = EXIT_INVALID, type: str = "InvalidInput"):
+        super().__init__(message)
+        self.code = code
+        self.type = type
+
+
+def invalid(message: str, type: str = "InvalidInput") -> CommandError:
+    return CommandError(message, EXIT_INVALID, type)
+
+
+@contextmanager
+def reading() -> Iterator[None]:
+    """Report any error raised while reading and checking input as invalid input (exit 2)."""
+    try:
+        yield
+    except (CommandError, ImportError):
+        raise
+    except Exception as exc:
+        raise CommandError(str(exc), EXIT_INVALID, type(exc).__name__) from exc
+
+
+def one_line(text: str) -> str:
+    return "; ".join(line.strip() for line in text.splitlines() if line.strip()) or "error"
+
+
+def classify(exc: BaseException) -> tuple[int, str, str]:
+    """Exit code, error type and one line message of an exception raised by a command."""
+    if isinstance(exc, CommandError):
+        return exc.code, exc.type, one_line(str(exc))
+    if isinstance(exc, ImportError):
+        return EXIT_FAILURE, "ImportError", one_line(str(exc))
+    return EXIT_FAILURE, type(exc).__name__, one_line(str(exc))
+
+
+# ---------------------------------------------------------------------------
+# JSON
+# ---------------------------------------------------------------------------
+
+
+def to_jsonable(value: Any) -> Any:
+    """``value`` as plain JSON values.
+
+    DataFrames become lists of records (the index becomes the first field unless it is the
+    default 0, 1, 2, ... index), Series and mappings become objects, NumPy scalars and arrays
+    become numbers and lists, NaN and infinities become ``null``, dates and times ISO text,
+    paths text. Anything else is converted with ``str``.
+    """
+    if value is None or isinstance(value, bool | str):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        return {str(k): to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [to_jsonable(v) for v in value]
+    if isinstance(value, set | frozenset):
+        return [to_jsonable(v) for v in sorted(value, key=str)]
+    if isinstance(value, Path):
+        return str(value)
+
+    pd = sys.modules.get("pandas")
+    if pd is not None:
+        if value is pd.NaT or value is pd.NA:
+            return None
+        if isinstance(value, pd.DataFrame):
+            return _records(value, pd)
+        if isinstance(value, pd.Series):
+            return {str(k): to_jsonable(v) for k, v in value.items()}
+        if isinstance(value, pd.Index):
+            return [to_jsonable(v) for v in value]
+    np = sys.modules.get("numpy")
+    if np is not None:
+        if isinstance(value, np.bool_):
+            return bool(value)
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, np.floating):
+            return to_jsonable(float(value))
+        if isinstance(value, np.datetime64):
+            return None if np.isnat(value) else str(value)
+        if isinstance(value, np.ndarray):
+            return [to_jsonable(v) for v in value.tolist()]
+    if isinstance(value, dt.datetime | dt.date | dt.time):
+        return value.isoformat()
+    if isinstance(value, dt.timedelta):
+        return value.total_seconds()
+    return str(value)
+
+
+def _records(frame: Any, pd: Any) -> list[dict[str, Any]]:
+    index = frame.index
+    default = (
+        isinstance(index, pd.RangeIndex)
+        and index.start == 0
+        and index.step == 1
+        and index.name is None
+    )
+    if not default:
+        names = [n if n is not None else "index" for n in index.names]
+        frame = frame.copy()
+        frame.index = index.set_names(names)
+        frame = frame.reset_index()
+    columns = [str(c) for c in frame.columns]
+    return [
+        {c: to_jsonable(v) for c, v in zip(columns, row, strict=True)}
+        for row in frame.itertuples(index=False, name=None)
+    ]
+
+
+def dumps(document: Any) -> str:
+    """One JSON document, as text."""
+    return json.dumps(to_jsonable(document), indent=2, ensure_ascii=False, allow_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+
+
+class Report:
+    """What a command shows a person, collected.
+
+    ``print`` adds lines of the report, ``artifact`` text the user asked for as such (a
+    schema, DOT text, YAML) and ``note`` a line meant for stderr. Subclasses can write each
+    piece as it comes, as the command line does.
+    """
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.artifacts: list[str] = []
+        self.notes: list[str] = []
+
+    def print(self, *lines: str) -> None:
+        self.lines.extend(lines)
+
+    def table(self, frame: Any, title: str | None = None) -> None:
+        if title is not None:
+            self.print(title)
+        self.print(table_text(frame))
+
+    def artifact(self, text: str) -> None:
+        self.artifacts.append(text if text.endswith("\n") else text + "\n")
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+
+    def text(self) -> str:
+        """Everything collected as one text: notes, report lines, then artifacts."""
+        parts = [*self.notes, *self.lines]
+        text = "\n".join(parts)
+        if self.artifacts:
+            text = (text + "\n" if text else "") + "".join(self.artifacts).rstrip("\n")
+        return text
+
+
+def number(value: Any) -> str:
+    """A number for text output: six significant digits, ``n/a`` for a missing value."""
+    if value is None:
+        return "n/a"
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if math.isnan(x):
+        return "n/a"
+    return f"{x + 0.0:.6g}"  # + 0.0 turns -0.0 into 0.0
+
+
+def table_text(frame: Any) -> str:
+    """A DataFrame as aligned text, floats with six significant digits."""
+    if len(frame) == 0:
+        return "(none)"
+    frame = frame.copy()
+    for column in frame.columns:
+        dtype = str(frame[column].dtype)
+        if dtype == "object":
+            frame[column] = frame[column].map(lambda v: "" if v is None else v)
+        elif dtype in ("Int64", "Float64", "boolean"):  # nullable: show missing as n/a
+            values = frame[column].astype(object)
+            frame[column] = values.where(frame[column].notna(), "n/a")
+    index = frame.index
+    default = type(index).__name__ == "RangeIndex" and index.start == 0 and index.name is None
+    return frame.to_string(float_format=number, na_rep="n/a", index=not default)
+
+
+# ---------------------------------------------------------------------------
+# Input files
+# ---------------------------------------------------------------------------
+
+
+def existing_file(path: str) -> Path:
+    p = Path(path)
+    if not p.exists():
+        raise invalid(f"file not found: {path}", "FileNotFoundError")
+    if not p.is_file():
+        raise invalid(f"not a file: {path}", "FileNotFoundError")
+    return p
+
+
+def existing_folder(path: str) -> Path:
+    p = Path(path)
+    if not p.is_dir():
+        raise invalid(f"folder not found: {path}", "FileNotFoundError")
+    return p
+
+
+def _parse_error(where: str, exc: Exception) -> CommandError:
+    import yaml
+
+    if isinstance(exc, UnicodeDecodeError):
+        return invalid(f"{where}: not a text file", "UnicodeDecodeError")
+    first = str(exc).splitlines()[0] if str(exc) else "cannot parse"
+    mark = getattr(exc, "problem_mark", None)
+    where_line = f" (line {mark.line + 1})" if mark is not None else ""
+    assert isinstance(exc, yaml.YAMLError)
+    return invalid(f"{where}: invalid YAML{where_line}: {first}", "YAMLError")
+
+
+def kind_of(data: Any, where: str) -> str:
+    """The kind of parsed YAML ``data`` from its top level keys; see :func:`detect_kind`."""
+    if not isinstance(data, dict):
+        raise invalid(f"{where}: expected a mapping of keys at the top level", "UnknownKind")
+    keys = [str(k) for k in data]
+    found = [kind for kind, marks in KIND_KEYS.items() if any(k in data for k in marks)]
+    if len(found) == 1:
+        return found[0]
+    listed = ", ".join(keys) or "none"
+    if not found:
+        raise invalid(
+            f"{where}: cannot tell what kind of file this is from its top level keys "
+            f"({listed}); expected tree (tree), diagram (nodes), schedule (tasks) or model "
+            "(inputs, outputs)",
+            "UnknownKind",
+        )
+    raise invalid(
+        f"{where}: ambiguous file, its top level keys ({listed}) match {' and '.join(found)}",
+        "AmbiguousKind",
+    )
+
+
+def detect_kind(path: str | Path) -> str:
+    """The kind of a kerteriz YAML file from its top level keys: ``tree`` (key ``tree``),
+    ``diagram`` (``nodes``), ``schedule`` (``tasks``) or ``model`` (``inputs`` or
+    ``outputs``). Raises :class:`CommandError` (invalid input) when no kind or more than one
+    matches."""
+    import yaml
+
+    p = existing_file(str(path))
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise _parse_error(str(p), exc) from exc
+    return kind_of(data, str(p))
+
+
+def _or(items: Sequence[str]) -> str:
+    items = list(items)
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+
+def load(
+    path: str | None = None,
+    allowed: Sequence[str] | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+) -> tuple[str, Any]:
+    """Detect the kind of the file at ``path``, or of the YAML text ``content``, check it is
+    ``allowed`` and load it. Data paths in ``content`` resolve against ``base_dir``."""
+    import yaml
+
+    if (path is None) == (content is None):
+        raise invalid("give either a file or its content, not both or neither")
+    where = str(path) if path is not None else "content"
+    data: Any = None
+    if content is not None:
+        if not isinstance(content, str):
+            raise invalid(f"content must be YAML text, got {type(content).__name__}")
+        try:
+            kind = kind_of(yaml.safe_load(content), where)
+        except yaml.YAMLError as exc:
+            raise _parse_error(where, exc) from exc
+    else:
+        kind = detect_kind(path)  # type: ignore[arg-type]
+    if allowed is not None and kind not in allowed:
+        raise invalid(
+            f"{where} is a {kind} file; this command takes {_or(allowed)} files",
+            "WrongKind",
+        )
+    with reading():
+        if content is not None:
+            from kerteriz.model import _UniqueKeyLoader
+
+            data = yaml.load(content, Loader=_UniqueKeyLoader)  # noqa: S506 - safe loader
+        if kind == "model":
+            from kerteriz.model import Model
+
+            if data is not None:
+                return kind, Model.from_dict(data, base_dir=base_dir)
+            return kind, Model.from_yaml(path)  # type: ignore[arg-type]
+        if kind == "tree":
+            from kerteriz.decision_tree import DecisionTree as cls
+        elif kind == "diagram":
+            from kerteriz.influence_diagram import InfluenceDiagram as cls
+        else:
+            from kerteriz.schedule import Schedule as cls
+        if data is not None:
+            return kind, cls.from_dict(data)
+        return kind, cls.from_yaml(path)  # type: ignore[arg-type]
+
+
+def load_data(path: str, columns: Sequence[str] = ()) -> Any:
+    """A data table (CSV or Parquet), checking that ``columns`` are in it."""
+    existing_file(path)
+    with reading():
+        from kerteriz.data import load_table
+
+        table = load_table(path)
+    missing = [c for c in columns if c is not None and c not in table.columns]
+    if missing:
+        raise invalid(
+            f"unknown column(s) {', '.join(map(repr, missing))} in {path}; available columns: "
+            f"{', '.join(map(str, table.columns))}",
+            "UnknownColumn",
+        )
+    return table
+
+
+# ---------------------------------------------------------------------------
+# Option values
+# ---------------------------------------------------------------------------
+
+
+def number_list(text: str, what: str, count: int | None = None) -> list[float]:
+    try:
+        values = [float(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise invalid(f"{what} must be numbers separated by commas, got {text!r}") from None
+    if not values or (count is not None and len(values) != count):
+        size = f"{count} " if count else ""
+        raise invalid(f"{what} must be {size}numbers separated by commas, got {text!r}")
+    return values
+
+
+def name_list(text: str | None) -> list[str] | None:
+    if text is None:
+        return None
+    names = [part.strip() for part in text.split(",") if part.strip()]
+    if not names:
+        raise invalid(f"expected names separated by commas, got {text!r}")
+    return names
+
+
+def assignments(items: Sequence[str] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for item in items or ():
+        name, sep, value = item.partition("=")
+        if not sep or not name.strip():
+            raise invalid(f"--set takes NAME=VALUE, got {item!r}")
+        try:
+            out[name.strip()] = float(value)
+        except ValueError:
+            raise invalid(f"--set {name.strip()} needs a number, got {value!r}") from None
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Shared command pieces
+# ---------------------------------------------------------------------------
+
+
+def run_lines(info: Mapping[str, Any]) -> list[str]:
+    """The run information of a simulation as text lines."""
+    lines = [f"model: {info.get('model')}"]
+    kind = info.get("kind")
+    if kind == "decision_tree":
+        lines.append(f"kind: decision tree, mode {info.get('mode')}")
+    elif kind == "schedule":
+        lines.append("kind: schedule")
+    lines.append(f"samples: {info.get('n')} ({info.get('method')}), seed {info.get('seed')}")
+    return lines
+
+
+def summary_text(summary: Any, percentiles: Sequence[float] | None = None) -> str:
+    """The summary table with the columns a person reads first."""
+    columns = ["mean", "std", "min"]
+    columns += [
+        c for c in summary.columns if c.startswith("p") and c[1:].replace(".", "").isdigit()
+    ]
+    columns.append("max")
+    return table_text(summary[[c for c in columns if c in summary.columns]])
+
+
+def check_outputs(name: str, available: Sequence[str], what: str = "output") -> None:
+    if name not in available:
+        raise invalid(
+            f"unknown {what} {name!r}; available: {', '.join(available) or 'none'}",
+            "UnknownName",
+        )
+
+
+def output_names(kind: str, obj: Any) -> tuple[str, ...]:
+    if kind == "model":
+        return tuple(obj.output_names)
+    if kind == "schedule":
+        return ("duration", "cost")
+    return ("value",)
+
+
+def simulate_file(kind: str, obj: Any, n: int, method: str, seed: int | None, mode: str) -> Any:
+    """Simulate a model, schedule or tree; returns the :class:`kerteriz.Result`."""
+    if kind == "model":
+        from kerteriz.simulation import simulate
+
+        return simulate(obj, n, method, seed)
+    if kind == "schedule":
+        return obj.simulate(n, method, seed).result
+    return obj.simulate(n, method, seed, mode=mode).result
+
+
+# ---------------------------------------------------------------------------
+# validate, schema
+# ---------------------------------------------------------------------------
+
+
+def _count_tree(node: Mapping[str, Any], counts: dict[str, int]) -> None:
+    counts[f"{node['type']}_nodes"] = counts.get(f"{node['type']}_nodes", 0) + 1
+    for branch in node.get("branches", []):
+        if branch.get("node"):
+            _count_tree(branch["node"], counts)
+        else:
+            counts["end_points"] = counts.get("end_points", 0) + 1
+
+
+def counts_of(kind: str, obj: Any) -> dict[str, int]:
+    if kind == "model":
+        return {
+            "inputs": len(obj.input_names),
+            "outputs": len(obj.output_names),
+            "decisions": len(obj.decision_names),
+            "constraints": len(obj.constraints()),
+        }
+    if kind == "tree":
+        counts = {"parameters": len(obj.parameters), "decision_nodes": 0, "chance_nodes": 0}
+        _count_tree(obj.to_dict()["tree"], counts)
+        return counts
+    if kind == "diagram":
+        return {
+            "parameters": len(obj.parameters),
+            "decision_nodes": len(obj.nodes("decision")),
+            "chance_nodes": len(obj.nodes("chance")),
+            "value_nodes": len(obj.nodes("value")),
+        }
+    return {
+        "parameters": len(obj.to_dict().get("parameters") or {}),
+        "tasks": len(obj.task_names),
+        "risks": len(obj.risk_names),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Argument checks (the command line checks these in its parser already)
+# ---------------------------------------------------------------------------
+
+
+def check_int(value: Any, name: str, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        what = "a positive integer" if minimum == 1 else f"an integer of at least {minimum}"
+        raise invalid(f"{name} must be {what}, got {value!r}")
+    return value
+
+
+def check_choice(value: Any, choices: Sequence[str], name: str) -> Any:
+    if value is not None and value not in choices:
+        raise invalid(f"{name} must be one of {', '.join(choices)}, got {value!r}")
+    return value
+
+
+def check_optional_int(value: Any, name: str, minimum: int) -> int | None:
+    return None if value is None else check_int(value, name, minimum)
+
+
+# ---------------------------------------------------------------------------
+# validate, schema
+# ---------------------------------------------------------------------------
+
+
+def validate(
+    file: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Load and check a model, tree, diagram or schedule; its kind, name and counts."""
+    out = report or Report()
+    kind, obj = load(file, content=content, base_dir=base_dir)
+    counts = counts_of(kind, obj)
+    out.print(f"valid {kind} file: {file if file is not None else 'content'}", f"name: {obj.name}")
+    out.print(*(f"{name.replace('_', ' ')}: {n}" for name, n in counts.items()))
+    return {"file": file, "kind": kind, "name": obj.name, "counts": counts}
+
+
+def schema(kind: str, *, report: Report | None = None) -> dict[str, Any]:
+    """The JSON Schema of a file kind: model, tree, diagram or schedule."""
+    out = report or Report()
+    if kind not in KINDS:
+        raise invalid(f"kind must be one of {', '.join(KINDS)}, got {kind!r}")
+    if kind == "model":
+        from kerteriz.model import Model as cls
+    elif kind == "tree":
+        from kerteriz.decision_tree import DecisionTree as cls
+    elif kind == "diagram":
+        from kerteriz.influence_diagram import InfluenceDiagram as cls
+    else:
+        from kerteriz.schedule import Schedule as cls
+    document_schema = cls.json_schema()
+    out.artifact(json.dumps(document_schema, indent=2, ensure_ascii=False))
+    return {"kind": kind, "schema": document_schema}
+
+
+# ---------------------------------------------------------------------------
+# simulate, show
+# ---------------------------------------------------------------------------
+
+
+def simulate(
+    file: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    n: int = DEFAULT_SAMPLES,
+    method: str = "lhs",
+    seed: int | None = None,
+    probability: Sequence[str] | None = None,
+    percentiles: Sequence[float] | None = None,
+    mode: str | None = None,
+    save: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Simulate a model, schedule or tree: run information, summary and probabilities."""
+    out = report or Report()
+    check_int(n, "n", 1)
+    check_choice(method, SIMULATION_METHODS, "method")
+    check_optional_int(seed, "seed", 0)
+    check_choice(mode, TREE_MODES, "mode")
+    kind, obj = load(file, ("model", "schedule", "tree"), content=content, base_dir=base_dir)
+    if mode is not None and kind != "tree":
+        raise invalid("--mode applies to tree files only")
+    percentiles = list(percentiles) if percentiles else None
+    with reading():
+        from kerteriz.model import parse_condition
+
+        for expression in probability or ():
+            parse_condition(expression)
+
+    result = simulate_file(kind, obj, n, method, seed, mode or "policy")
+    summary = result.summary(percentiles) if percentiles else result.summary()
+    probabilities = {e: result.probability(e) for e in probability or ()}
+    saved = str(result.save(save)) if save else None
+
+    out.print(*run_lines(result.info), "")
+    out.print(summary_text(summary))
+    if probabilities:
+        out.print("")
+        out.print(*(f"P({e}) = {number(p)}" for e, p in probabilities.items()))
+    if saved:
+        out.print("", f"saved: {saved}")
+    return {
+        "file": file,
+        "kind": kind,
+        "run": result.info,
+        "summary": summary,
+        "probabilities": probabilities,
+        "saved": saved,
+    }
+
+
+def show(folder: str | Path, *, report: Report | None = None) -> dict[str, Any]:
+    """Summarize a saved simulation, optimization or predictor folder. A saved predictor is
+    described from its info.json only; its pickled model is never loaded."""
+    out = report or Report()
+    path = existing_folder(str(folder))
+    if (path / "samples.parquet").is_file():
+        with reading():
+            from kerteriz.simulation import Result
+
+            result = Result.load(path)
+        summary = result.summary()
+        out.print(f"saved simulation: {path}", *run_lines(result.info))
+        out.print("")
+        out.print(summary_text(summary))
+        return {"folder": str(path), "type": "simulation", "run": result.info, "summary": summary}
+    if (path / "run.json").is_file():
+        with reading():
+            run = json.loads((path / "run.json").read_text(encoding="utf-8"))
+            info = run["run"]
+            objective = info["objective"]
+        out.print(
+            f"saved optimization: {path}",
+            f"model: {info.get('model')}",
+            f"method: {info.get('method')}, seed {info.get('seed')}",
+            f"objective: {objective.get('label') or objective.get('output')} "
+            f"({objective.get('goal')}) = {number(objective.get('value'))}",
+            f"feasible: {info.get('feasible')}",
+            "decisions: " + ", ".join(f"{k} = {number(v)}" for k, v in info["decisions"].items()),
+        )
+        return {"folder": str(path), "type": "optimization", "run": info}
+    if (path / "info.json").is_file():
+        with reading():
+            info = json.loads((path / "info.json").read_text(encoding="utf-8"))
+            target, chosen = info["target"], info["chosen"]
+        out.print(
+            f"saved predictor: {path} (not loaded)",
+            f"target: {target} ({info.get('kind')}) from {', '.join(info.get('features', []))}",
+            f"method: {chosen}, seed {info.get('seed')}",
+            "test: " + ", ".join(f"{k} {number(v)}" for k, v in info.get("test", {}).items()),
+        )
+        return {"folder": str(path), "type": "predictor", "info": info}
+    raise invalid(
+        f"{path} holds no saved result (samples.parquet, run.json or info.json)",
+        "UnknownFolder",
+    )
+
+
+# ---------------------------------------------------------------------------
+# sensitivity, optimize
+# ---------------------------------------------------------------------------
+
+
+def sensitivity(
+    file: str | None = None,
+    *,
+    output: str,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    kind: str = "result",
+    n: int | None = None,
+    seed: int | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Which inputs drive an output: rank regression on a simulation, tornado or Sobol."""
+    out = report or Report()
+    check_choice(kind, SENSITIVITY_KINDS, "kind")
+    check_optional_int(n, "n", 1)
+    check_optional_int(seed, "seed", 0)
+    allowed = ("model", "schedule", "tree") if kind == "result" else ("model",)
+    file_kind, obj = load(file, allowed, content=content, base_dir=base_dir)
+    check_outputs(output, output_names(file_kind, obj))
+    document: dict[str, Any] = {"file": file, "output": output, "method": kind}
+    if kind == "result":
+        result = simulate_file(file_kind, obj, n or DEFAULT_SAMPLES, "lhs", seed, "policy")
+        table = result.sensitivity(output)
+        document.update(
+            n=result.n,
+            seed=result.seed,
+            r_squared=table.attrs.get("r_squared"),
+            r_squared_rank=table.attrs.get("r_squared_rank"),
+        )
+        out.print(
+            f"sensitivity of {output} from {result.n} samples, seed {result.seed}",
+            f"R squared: {number(table.attrs.get('r_squared'))} (values), "
+            f"{number(table.attrs.get('r_squared_rank'))} (ranks)",
+            "",
+        )
+    elif kind == "tornado":
+        if n is not None or seed is not None:
+            raise invalid("--kind tornado takes no -n or --seed: it samples nothing")
+        from kerteriz.sensitivity import tornado
+
+        table = tornado(obj, output)
+        out.print(f"tornado of {output}: each input alone from its P10 to its P90", "")
+    else:
+        from kerteriz.sensitivity import sobol
+
+        sob = sobol(obj, output, n=n or DEFAULT_SOBOL_N, seed=seed)
+        table = sob.table
+        document.update(n=sob.n, seed=sob.seed, evaluations=sob.evaluations)
+        out.print(
+            f"Sobol indices of {output}: n {sob.n}, {sob.evaluations} evaluations, seed {sob.seed}",
+            "",
+        )
+    out.table(table)
+    document["table"] = table
+    return document
+
+
+def optimize(
+    file: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    method: str | None = None,
+    seed: int | None = None,
+    save: str | Path | None = None,
+    frontier: str | None = None,
+    points: int | None = None,
+    max_evaluations: int | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Best decisions of a model, or with ``frontier`` the efficient frontier against a risk
+    measure. ``max_evaluations`` caps the search (default: the library's)."""
+    out = report or Report()
+    check_choice(method, OPTIMIZE_METHODS, "method")
+    check_optional_int(seed, "seed", 0)
+    check_optional_int(points, "points", 1)
+    check_optional_int(max_evaluations, "max_evaluations", 1)
+    kind, model = load(file, ("model",), content=content, base_dir=base_dir)
+    if not model.decision_names:
+        raise invalid(f"{file if file is not None else 'content'} has no decisions to optimize")
+    options: dict[str, Any] = {"seed": seed}
+    if method:
+        options["method"] = method
+    if max_evaluations is not None:
+        options["max_evaluations"] = max_evaluations
+    if frontier is not None:
+        if save:
+            raise invalid("--save does not apply with --frontier")
+        from kerteriz.optimization import frontier as efficient_frontier
+
+        count = points or DEFAULT_POINTS
+        front = efficient_frontier(model, frontier, count, **options)
+        out.print(f"efficient frontier of {model.name}: risk {frontier}, {count} points", "")
+        out.table(front.table)
+        return {"file": file, "risk": frontier, "frontier": front.table}
+    if points is not None:
+        raise invalid("--points applies with --frontier only")
+
+    from kerteriz.optimization import optimize as search
+
+    result = search(model, **options)
+    saved = str(result.save(save)) if save else None
+    out.print(
+        f"model: {model.name}",
+        f"method: {result.method}, seed {result.seed}, {result.evaluations} evaluations",
+        f"objective: {result.objective_label} ({result.goal}) = {number(result.objective)}",
+    )
+    if result.stochastic:
+        out.print(f"  on {result.verify_n} fresh samples: {number(result.objective_out_of_sample)}")
+    out.print(f"feasible: {result.feasible}", "decisions:")
+    out.print(*(f"  {k} = {number(v)}" for k, v in result.decisions.items()))
+    if len(result.constraints):
+        out.print("constraints:")
+        out.print(table_text(result.constraints))
+    out.print(f"message: {result.message}")
+    if saved:
+        out.print(f"saved: {saved}")
+    info = result.info
+    info.pop("history", None)
+    return {"file": file, "result": info, "saved": saved}
+
+
+# ---------------------------------------------------------------------------
+# solve, schedule, import-schedule
+# ---------------------------------------------------------------------------
+
+
+def solve(
+    file: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    set: Mapping[str, float] | None = None,
+    risk_tolerance: float | None = None,
+    dot: bool = False,
+    information: str | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Roll back a decision tree or influence diagram: value, policy and rendered tree."""
+    out = report or Report()
+    if risk_tolerance is not None and (
+        isinstance(risk_tolerance, bool)
+        or not isinstance(risk_tolerance, int | float)
+        or not math.isfinite(risk_tolerance)
+        or risk_tolerance <= 0
+    ):
+        raise invalid(f"risk_tolerance must be a positive number, got {risk_tolerance!r}")
+    kind, obj = load(file, ("tree", "diagram"), content=content, base_dir=base_dir)
+    parameters = dict(set or {})
+    for name, value in parameters.items():
+        check_outputs(name, list(obj.parameters), "parameter")
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise invalid(f"--set {name} needs a number, got {value!r}")
+    options: dict[str, Any] = {}
+    if risk_tolerance is not None:
+        options = {"utility": "exponential", "risk_tolerance": risk_tolerance}
+    if information is not None:
+        chance = (
+            obj.nodes("chance")
+            if kind == "diagram"
+            else list(dict.fromkeys(obj.solve().nodes.query("type == 'chance'")["name"]))
+        )
+        check_outputs(information, chance, "chance node")
+
+    if kind == "tree":
+        tree = obj
+        solution = tree.solve(parameters or None, **options)
+        dot_text = tree.to_dot(solution) if dot else None
+    else:
+        solution, tree = obj.solve(parameters or None, **options)
+        dot_text = obj.to_dot() if dot else None
+    document: dict[str, Any] = {"file": file, "kind": kind}
+    if dot_text is not None:
+        out.artifact(dot_text)
+        document["dot"] = dot_text
+        return document
+
+    policy = solution.policy
+    what = "certainty equivalent" if solution.utility else "expected value"
+    out.print(f"{kind}: {obj.name} ({obj.objective})", f"value: {number(solution.value)} ({what})")
+    if parameters:
+        out.print(
+            "parameters set: " + ", ".join(f"{k} = {number(v)}" for k, v in parameters.items())
+        )
+    out.print("", "policy:")
+    shown = policy.drop(columns=["path", "alternatives"])
+    shown["alternatives"] = [
+        ", ".join(f"{k} {number(v)}" for k, v in alts.items()) for alts in policy["alternatives"]
+    ]
+    out.print(table_text(shown), "", tree.render(solution).rstrip("\n"))
+    document.update(
+        name=obj.name,
+        objective=obj.objective,
+        value=solution.value,
+        utility=solution.utility,
+        risk_tolerance=solution.risk_tolerance,
+        parameters=solution.parameters,
+        policy=policy,
+        nodes=solution.nodes,
+    )
+    if information is not None:
+        if kind == "tree":
+            ev = obj.value_of_information(information, parameters or None)
+            value_of_information = {
+                "event": ev.event,
+                "value_with": ev.value_with,
+                "value_without": ev.value_without,
+                "difference": ev.difference,
+                "outcomes": ev.outcomes,
+            }
+        else:
+            iv = obj.value_of_information(information, parameters=parameters or None)
+            value_of_information = {
+                "event": iv.chance,
+                "decision": iv.decision,
+                "value_with": iv.value_with,
+                "value_without": iv.value_without,
+                "difference": iv.difference,
+            }
+        out.print(
+            "",
+            f"value of information on {information}: "
+            f"{number(value_of_information['difference'])} "
+            f"(value with it {number(value_of_information['value_with'])}, "
+            f"without {number(value_of_information['value_without'])})",
+        )
+        document["information"] = value_of_information
+    return document
+
+
+def schedule(
+    file: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    simulate: bool = False,
+    n: int | None = None,
+    seed: int | None = None,
+    save: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Baseline critical path of a schedule and, with ``simulate``, its schedule risk."""
+    out = report or Report()
+    check_optional_int(n, "n", 1)
+    check_optional_int(seed, "seed", 0)
+    kind, plan = load(file, ("schedule",), content=content, base_dir=base_dir)
+    if not simulate and (n is not None or seed is not None or save):
+        raise invalid("-n, --seed and --save apply with --simulate only")
+    cp = plan.critical_path()
+    out.print(
+        f"schedule: {plan.name}",
+        f"baseline duration: {number(cp.duration)} working days"
+        + (f", finish {cp.finish_date.isoformat()}" if cp.finish_date else ""),
+        f"baseline cost: {number(cp.cost)}",
+        f"critical path: {' -> '.join(cp.critical_tasks)}",
+        "",
+    )
+    out.table(cp.table)
+    document: dict[str, Any] = {
+        "file": file,
+        "name": plan.name,
+        "baseline": {
+            "duration": cp.duration,
+            "finish_date": cp.finish_date,
+            "cost": cp.cost,
+            "critical_tasks": cp.critical_tasks,
+            "table": cp.table,
+        },
+    }
+    if not simulate:
+        return document
+
+    sim = plan.simulate(n or DEFAULT_SAMPLES, "lhs", seed)
+    result = sim.result
+    durations = {f"p{q}": float(result.percentile("duration", q)) for q in (10, 50, 80, 90)}
+    finish = sim.finish_dates() if plan.start is not None else None
+    saved = str(result.save(save)) if save else None
+    out.print(
+        "",
+        f"simulation: {result.n} samples, seed {result.seed}",
+        "duration: " + ", ".join(f"{k} {number(v)}" for k, v in durations.items()),
+    )
+    if finish is not None:
+        out.print("finish: " + ", ".join(f"{k} {d.isoformat()}" for k, d in finish.items()))
+    out.print(
+        f"probability of finishing within the baseline: {number(sim.baseline_probability)}",
+        "",
+    )
+    columns = ["mean_duration", "criticality", "cruciality", "finish_p50", "finish_p80"]
+    tasks = sim.tasks
+    out.table(tasks[[c for c in ["label", *columns] if c in tasks.columns]])
+    if saved:
+        out.print("", f"saved: {saved}")
+    document["simulation"] = {
+        "run": result.info,
+        "duration": durations,
+        "finish_dates": finish,
+        "baseline_probability": sim.baseline_probability,
+        "tasks": tasks,
+        "saved": saved,
+    }
+    return document
+
+
+def import_schedule(
+    file: str,
+    *,
+    output: str | Path | None = None,
+    project: str | None = None,
+    uncertainty: Sequence[float] | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Read a plan in the XML exchange format or XER; the import report and the schedule,
+    written as YAML to ``output`` when given."""
+    import dataclasses
+
+    out = report or Report()
+    path = existing_file(str(file))
+    suffix = path.suffix.lower()
+    if suffix not in (".xml", ".xer"):
+        raise invalid(f"{path}: expected an .xml or .xer file, got {suffix or 'no extension'}")
+    if suffix == ".xml" and project is not None:
+        raise invalid("--project applies to .xer files only")
+    factors = list(uncertainty) if uncertainty is not None else None
+    if factors is not None and (
+        len(factors) != 3
+        or any(isinstance(f, bool) or not isinstance(f, int | float) for f in factors)
+    ):
+        raise invalid(f"--uncertainty must be 3 numbers separated by commas, got {uncertainty!r}")
+    from kerteriz.schedule_import import ScheduleImportError, read_mspdi, read_xer
+
+    with reading():
+        try:
+            imported = read_mspdi(path) if suffix == ".xml" else read_xer(path, project)
+        except ScheduleImportError as exc:
+            if not exc.projects:
+                raise
+            listed = ", ".join(f"{name} (id {id_})" for name, id_ in exc.projects)
+            raise invalid(
+                f"{path} holds {len(exc.projects)} projects; choose one with --project NAME "
+                f"or --project ID: {listed}",
+                "ScheduleImportError",
+            ) from exc
+        plan = imported.schedule
+        if factors is not None:
+            plan = plan.with_uncertainty(*factors)
+    text = plan.to_yaml()
+    import_report = imported.report
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+        out.print(import_report.text(), "", f"written: {output}")
+    else:
+        out.note(import_report.text())
+        out.artifact(text)
+    return {
+        "file": file,
+        "report": dataclasses.asdict(import_report),
+        "schedule": plan.to_dict(),
+        "output": output,
+    }
+
+
+# ---------------------------------------------------------------------------
+# fit, describe, forecast, predict
+# ---------------------------------------------------------------------------
+
+
+def fit(
+    data: str,
+    *,
+    column: str,
+    candidates: Sequence[str] | None = None,
+    criterion: str = "aic",
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Fit distributions to a column of a data file; the ranking and the best fit."""
+    import yaml
+
+    from kerteriz.datastats import is_numeric
+    from kerteriz.fitting import FAMILIES
+    from kerteriz.fitting import fit as fit_values
+
+    out = report or Report()
+    check_choice(criterion, FIT_CRITERIA, "criterion")
+    table = load_data(data, [column])
+    series = table[column]
+    if not is_numeric(series):
+        raise invalid(f"column {column!r} is not numeric (dtype {series.dtype})")
+    candidates = list(candidates) if candidates is not None else None
+    unknown = [c for c in candidates or () if c not in FAMILIES]
+    if unknown:
+        raise invalid(
+            f"unknown candidate(s) {', '.join(unknown)}; known families: {', '.join(FAMILIES)}"
+        )
+    values = series.dropna()
+    result = fit_values(values.to_numpy(dtype=float), candidates, criterion)
+    best = result.best.to_dict()
+    paste = yaml.safe_dump({column: best}, default_flow_style=None, sort_keys=False, width=math.inf)
+    out.print(
+        f"fit of {column}: {len(values)} values"
+        + (f", {len(series) - len(values)} missing dropped" if len(values) < len(series) else "")
+        + f", ranked by {criterion}",
+        "",
+    )
+    columns = ["rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "skipped"]
+    out.table(result.table[[c for c in columns if c in result.table.columns]])
+    out.print("", f"best: {result.best_name}; as a model input:", paste.rstrip("\n"))
+    return {
+        "data": data,
+        "column": column,
+        "n": len(values),
+        "dropped": len(series) - len(values),
+        "criterion": criterion,
+        "table": result.table,
+        "best_name": result.best_name,
+        "best": best,
+    }
+
+
+def describe(
+    data: str, *, columns: Sequence[str] | None = None, report: Report | None = None
+) -> dict[str, Any]:
+    """Describe the columns of a data file."""
+    from kerteriz.datastats import describe as describe_table
+
+    out = report or Report()
+    columns = list(columns) if columns is not None else None
+    table = load_data(data, columns or [])
+    d = describe_table(table, columns)
+    out.print(d.text())
+    return {"data": data, "numeric": d.numeric, "categorical": d.categorical}
+
+
+def forecast(
+    data: str,
+    *,
+    value: str,
+    time: str | None = None,
+    horizon: int | None = None,
+    method: str | None = None,
+    seed: int | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Forecast a time series: summary, forecast table and holdout accuracy."""
+    out = report or Report()
+    check_optional_int(horizon, "horizon", 1)
+    check_choice(method, FORECAST_METHODS, "method")
+    check_optional_int(seed, "seed", 0)
+    table = load_data(data, [value, time])
+    from kerteriz.forecasting import forecast as forecast_series
+
+    options: dict[str, Any] = {"time": time, "seed": seed}
+    if horizon is not None:
+        options["horizon"] = horizon
+    if method is not None:
+        options["method"] = method
+    f = forecast_series(table, value, **options)
+    out.print(f.text(), "")
+    out.table(f.table, "forecast:")
+    out.print("")
+    out.table(f.accuracy, "accuracy on the holdout:")
+    return {
+        "data": data,
+        "value": value,
+        "chosen": f.chosen,
+        "seed": f.seed,
+        "text": f.text(),
+        "table": f.table,
+        "accuracy": f.accuracy,
+    }
+
+
+def predict(
+    data: str,
+    *,
+    target: str,
+    features: Sequence[str] | None = None,
+    seed: int | None = None,
+    save: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Train a predictor of one column from the others: summary, comparison and test."""
+    out = report or Report()
+    check_optional_int(seed, "seed", 0)
+    features = list(features) if features is not None else None
+    table = load_data(data, [target, *(features or [])])
+    from kerteriz.prediction import train
+
+    p = train(table, target, features, seed=seed)
+    saved = str(p.save(save)) if save else None
+    text = p.text()
+    out.print(text, "")
+    out.table(  # fit times vary from run to run; the JSON document keeps them
+        p.comparison.drop(columns="fit_seconds"),
+        f"cross validation ({p.metric}, lower is better):",
+    )
+    test = {k: v for k, v in p.test.items() if k != "confusion"}
+    out.print("", "test:", *(f"  {k}: {number(v)}" for k, v in test.items()))
+    if "confusion" in p.test:
+        out.print("", "confusion (actual by row, predicted by column):")
+        out.print(table_text(p.test["confusion"]))
+    if saved:
+        out.print("", f"saved: {saved}")
+    return {
+        "data": data,
+        "target": p.target,
+        "kind": p.kind,
+        "features": list(p.features),
+        "dropped": p.dropped,
+        "chosen": p.chosen,
+        "metric": p.metric,
+        "seed": p.seed,
+        "text": text,
+        "comparison": p.comparison,
+        "test": p.test,
+        "saved": saved,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Running a command
+# ---------------------------------------------------------------------------
+
+COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
+    "validate": validate,
+    "schema": schema,
+    "simulate": simulate,
+    "show": show,
+    "sensitivity": sensitivity,
+    "optimize": optimize,
+    "solve": solve,
+    "schedule": schedule,
+    "import-schedule": import_schedule,
+    "fit": fit,
+    "describe": describe,
+    "forecast": forecast,
+    "predict": predict,
+}
+
+
+def execute(name: str, *args: Any, report: Report | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Run command ``name`` and return its full JSON document: ``command``, the command's
+    fields and ``warnings`` (the messages of the Python warnings the run raised)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        document = COMMANDS[name](*args, report=report, **kwargs)
+    messages = list(dict.fromkeys(str(w.message).splitlines()[0] for w in caught))
+    return {"command": name, **document, "warnings": messages}
