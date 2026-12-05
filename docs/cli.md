@@ -42,6 +42,8 @@ commands:
     forecast         Forecast a time series (needs kerteriz[stats])
     predict          Learn to predict a column from the others (needs
                      kerteriz[predict])
+    report           Write a self contained HTML report of a result
+    chart            Draw one chart of a result as SVG
     mcp              Serve kerteriz to AI agents over the Model Context
                      Protocol (stdio; needs kerteriz[mcp])
 
@@ -593,6 +595,47 @@ test:
   baseline_mae: 14.9153
   baseline_rmse: 18.7821
   baseline_r_squared: -0.0492919
+```
+
+## report
+
+`kerteriz report SOURCE [-o OUT.html] [--title T] [-n N] [--seed S] [--method lhs|mc]` writes
+one self contained HTML file: what was run, the key numbers, the charts, the full tables and the
+file text, with inline CSS and SVG, no script and no external address
+([reports.md](reports.md)). `SOURCE` is a model, tree, diagram or schedule file, or a folder
+saved by `simulate`, `optimize` or `predict`. A model or schedule is simulated first (`-n`,
+default 10000); `-n` and `--seed` are refused for a tree, a diagram or a saved folder. Without
+`-o` the HTML goes to stdout (in the JSON document, to `html`). JSON fields: `source`, `kind`,
+`title`, `charts` (how many), `bytes`, `output` and, without `-o`, `html`.
+
+```text
+$ kerteriz report examples/small_build/schedule.yaml --seed 1 -o build.html
+report: Schedule risk of small_build (schedule, 4 charts, 46,443 bytes)
+written: build.html
+```
+
+This example is not checked by the docs test: the byte count changes with the time and the
+version recorded in the report.
+
+## chart
+
+`kerteriz chart SOURCE --kind K [--name N] [-o OUT.svg] [--title T] [-n N] [--seed S]` draws one
+chart as SVG. The kinds are those of the source: `histogram`, `cumulative`, `overlay`,
+`convergence`, `tornado`, `contribution`, `spider` and `scatter` for a model or saved
+simulation; `tree` and `risk_profile` for a tree; `diagram`, `tree` and `risk_profile` for a
+diagram; `bars`, `criticality` and `finish` for a schedule, which also takes the simulation
+kinds; `history` for a saved optimization and `comparison` for a saved predictor. `--name`
+picks the variable (default: the first output); `scatter` takes `X,Y` and `overlay` takes
+`A,B,...`. Without `-o` the SVG goes to stdout. JSON fields: `source`, `kind`, `title`,
+`bytes`, `data` (the numbers drawn, as records), `output` and, without `-o`, `svg`.
+
+```console
+$ kerteriz chart examples/project_cost/model.yaml --kind tornado --name total --seed 1 -o tornado.svg
+chart: Tornado of total (tornado, 4,108 bytes)
+written: tornado.svg
+$ kerteriz chart examples/drill_or_not/tree.yaml --kind histogram; echo "exit $?"
+error: a tree has the chart kinds tree, risk_profile; got 'histogram'
+exit 2
 ```
 
 ## mcp

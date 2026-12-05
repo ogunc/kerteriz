@@ -5,6 +5,12 @@
   </picture>
 </p>
 
+<p align="center">
+  <img alt="Histogram of a simulated project cost with the share above a target" src="docs/images/histogram.svg" width="32%">
+  <img alt="Tornado of the inputs that drive the project cost" src="docs/images/tornado.svg" width="32%">
+  <img alt="Baseline and P80 bars of a project schedule" src="docs/images/schedule_bars.svg" width="32%">
+</p>
+
 kerteriz is a headless, scriptable toolkit for risk and decision analysis under uncertainty,
 aimed at a general audience. It reads data straight from files such as CSV and Parquet, describes
 models as plain declarative text, and runs them from Python, so analyses can be read, diffed,
@@ -411,6 +417,31 @@ values fall inside. `p.distribution(row)` turns a prediction into a model input.
 **Status: early development**
 
 See [ROADMAP.md](ROADMAP.md) for planned work and progress.
+
+## Reports
+
+Every analysis draws its own charts as SVG, with no plotting library, and one command turns a
+result into a single HTML file: what was run, the key numbers, the charts, the full tables and
+the model file. The file has no script and no external address, so it opens offline, on a
+phone or on paper.
+
+```text
+kerteriz report examples/project_cost/model.yaml --seed 1 -o project_cost.html
+kerteriz chart examples/project_cost/model.yaml --kind tornado --seed 1 -o tornado.svg
+```
+
+```python
+from pathlib import Path
+
+from kerteriz import Model, simulate
+from kerteriz.report import build_report
+
+result = simulate(Model.from_yaml("examples/project_cost/model.yaml"), seed=1)
+result.chart("total", kind="tornado").save("tornado.svg")
+Path("project_cost.html").write_text(build_report(result), encoding="utf-8")
+```
+
+See [docs/reports.md](docs/reports.md) for every chart, the report contents and a gallery.
 
 ## License
 

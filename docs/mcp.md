@@ -68,6 +68,8 @@ is `import_schedule`), and three tools for files. Paths are relative to the root
 | `describe` | `describe` | understand the columns of a data file | statistics per column |
 | `forecast` | `forecast` | forecast a time series | method, forecast with intervals, holdout accuracy |
 | `predict` | `predict` | learn to predict one column from the others | chosen method, comparison, test scores |
+| `report` | `report` | write a self contained HTML report of a file or saved result | kind, title, chart count and size; the HTML, or the `.html` file written to `output` |
+| `chart` | `chart` | draw one chart of a file or saved result as SVG | kind, title, the numbers drawn; the SVG, or the `.svg` file written to `output` |
 | `write_file` | | write a text file you drafted | path and size |
 | `read_file` | | read a text file | its content |
 | `list_files` | | find files by a glob pattern such as `**/*.yaml` | paths and sizes |
@@ -116,11 +118,14 @@ The docs and examples ship in the wheel, so the resources work from an installed
 - `read_file` and `write_file` handle `.yaml`, `.yml`, `.csv`, `.json` and `.md` files of at
   most 1 MB (`FileTypeNotAllowed`, `LimitExceeded`). `list_files` lists at most 1000 files and
   skips hidden ones.
-- Tools write only where told to: `save` folders and the `output` of `import_schedule`.
+- Tools write only where told to: `save` folders, the `output` of `import_schedule`, and the
+  `output` of `report` and `chart`, which must end in `.html` and `.svg` respectively
+  (`FileTypeNotAllowed` otherwise).
 - No tool loads a pickled file: `show` describes a saved predictor from its `info.json`, and
   no tool takes a predictor file. A saved predictor is for the Python library, on files you
   trust.
-- Samples above `--max-samples` (`n` of `simulate`, `sensitivity`, `schedule`) and
+- Samples above `--max-samples` (`n` of `simulate`, `sensitivity`, `schedule`, `report`,
+  `chart`) and
   evaluations above `--max-evaluations` (`max_evaluations` of `optimize`, which applies to
   each search of a frontier; `n * (k + 2)` of a Sobol analysis of `k` inputs) are refused with
   `LimitExceeded` and a message stating the limit.
