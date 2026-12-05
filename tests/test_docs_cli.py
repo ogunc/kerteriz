@@ -6,8 +6,13 @@ the lines under it. Commands run in order in one scratch folder that sees the re
 ``examples`` and ``tests/data``, so files they save stay out of the repository. The shell
 forms used in the docs are emulated: ``; echo "exit $?"`` and ``| head -N``. Blocks for
 ``--help`` are skipped: argparse lays out help differently across Python versions.
+
+Lines are compared word by word, and numbers to a relative tolerance of 1e-4: iterative fits
+(such as ARIMA) can differ in the sixth digit between Python versions and platforms, which
+also shifts the alignment of table columns.
 """
 
+import math
 import re
 import shlex
 from pathlib import Path
@@ -31,6 +36,30 @@ def documented(path: Path) -> list[tuple[str, list[str]]]:
             elif commands:
                 commands[-1][1].append(line)
     return commands
+
+
+REL_TOL = 1e-4
+
+
+def _same_word(expected: str, got: str) -> bool:
+    if expected == got:
+        return True
+    try:
+        a, b = float(expected.rstrip(",.")), float(got.rstrip(",."))
+    except ValueError:
+        return False
+    return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=1e-9)
+
+
+def same_output(expected: list[str], got: list[str]) -> bool:
+    """Whether the lines match word by word, numbers to :data:`REL_TOL`."""
+    if len(expected) != len(got):
+        return False
+    for e, g in zip(expected, got, strict=True):
+        ew, gw = e.split(), g.split()
+        if len(ew) != len(gw) or not all(map(_same_word, ew, gw)):
+            return False
+    return True
 
 
 def run(command: str, capsys) -> list[str]:
@@ -68,7 +97,7 @@ def test_documented_output_matches(name, tmp_path, monkeypatch, capsys):
     mismatches = []
     for command, expected in commands:
         got = run(command, capsys)
-        if got != expected:
+        if not same_output(expected, got):
             mismatches.append(f"$ {command}\n--- documented\n" + "\n".join(expected))
             mismatches[-1] += "\n--- actual\n" + "\n".join(got)
     assert not mismatches, "\n\n".join(mismatches)
