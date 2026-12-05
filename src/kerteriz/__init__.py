@@ -1,5 +1,19 @@
 from kerteriz.correlation import Correlation, nearest_correlation
 from kerteriz.data import DataSourceError, load_table
+from kerteriz.datastats import (
+    Correlations,
+    Description,
+    HypothesisTest,
+    Outliers,
+    StatisticsError,
+    association,
+    compare_distributions,
+    compare_means,
+    correlations,
+    describe,
+    normality,
+    outliers,
+)
 from kerteriz.decision_tree import (
     DecisionTree,
     EventValue,
@@ -36,6 +50,7 @@ from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
 from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
 from kerteriz.model import Model, ModelError
 from kerteriz.optimization import Frontier, OptimizationResult, frontier, optimize
+from kerteriz.regression import Diagnostics, Regression, regress
 from kerteriz.sampling import sample, uniforms
 from kerteriz.schedule import CriticalPath, Schedule, ScheduleError, ScheduleSimulation
 from kerteriz.schedule_import import (
@@ -60,9 +75,12 @@ __all__ = [
     "Binomial",
     "ContinuousDistribution",
     "Correlation",
+    "Correlations",
     "CriticalPath",
     "DataSourceError",
     "DecisionTree",
+    "Description",
+    "Diagnostics",
     "DiagramError",
     "Discrete",
     "DiscreteDistribution",
@@ -74,6 +92,7 @@ __all__ = [
     "Frontier",
     "Gamma",
     "Histogram",
+    "HypothesisTest",
     "ImportReport",
     "ImportWarning",
     "ImportedSchedule",
@@ -86,9 +105,11 @@ __all__ = [
     "NegativeBinomial",
     "Normal",
     "OptimizationResult",
+    "Outliers",
     "ParameterInformation",
     "Poisson",
     "QQ",
+    "Regression",
     "Result",
     "Schedule",
     "ScheduleError",
@@ -96,12 +117,18 @@ __all__ = [
     "ScheduleSimulation",
     "SobolResult",
     "Solution",
+    "StatisticsError",
     "TreeError",
     "TreeSimulation",
     "Triangular",
     "Uniform",
     "Weibull",
     "__version__",
+    "association",
+    "compare_distributions",
+    "compare_means",
+    "correlations",
+    "describe",
     "distribution_types",
     "fit",
     "fit_percentiles",
@@ -110,9 +137,12 @@ __all__ = [
     "load_table",
     "names_in",
     "nearest_correlation",
+    "normality",
     "optimize",
+    "outliers",
     "read_mspdi",
     "read_xer",
+    "regress",
     "sample",
     "simulate",
     "sobol",
