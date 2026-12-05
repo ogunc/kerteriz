@@ -15,17 +15,29 @@ This module needs scikit-learn, an optional dependency: ``pip install kerteriz[p
 
 from __future__ import annotations
 
+import json
+import math
 import secrets
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from os import PathLike
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from kerteriz.datastats import StatisticsError, TableLike, as_table, check_columns, is_numeric
+from kerteriz.datastats import (
+    StatisticsError,
+    TableLike,
+    as_table,
+    check_columns,
+    fmt,
+    is_numeric,
+)
+from kerteriz.distributions import Bernoulli, Distribution, Empirical
 
 __all__ = ["METHODS", "Predictor", "train"]
 
@@ -35,6 +47,10 @@ METHODS = ("baseline", "linear", "forest", "boosting", "neural")
 MIN_ROWS = 40
 DISTINCT_FOR_REGRESSION = 10
 CALIBRATION_SHARE = 0.25
+WEAK_MARGIN = 0.05
+MODEL_FILE = "predictor.joblib"
+INFO_FILE = "info.json"
+METRIC_NAMES = {"rmse": "root mean squared error", "log_loss": "log loss"}
 
 
 def _sklearn() -> Any:
@@ -219,6 +235,12 @@ class Predictor:
         One row per method, best first: ``cv_mean`` and ``cv_std`` of the cross validation
         score (``metric``: ``"rmse"`` or ``"log_loss"``, lower is better), ``fit_seconds``
         (mean per fold), ``chosen`` and ``note`` (warnings raised while fitting).
+    test:
+        The final report on the test set. Regression: ``n``, ``mae``, ``rmse``,
+        ``r_squared`` and the same three for the baseline (``baseline_mae`` and so on).
+        Classification: ``n``, ``accuracy``, ``balanced_accuracy``, ``log_loss``, ``auc``
+        (two classes only), ``confusion`` (a DataFrame, actual classes as rows, predicted as
+        columns), ``baseline_accuracy`` and ``baseline_log_loss``.
     rows:
         Row labels of the table by role: ``"training"`` (every row not in the test set),
         ``"test"``, ``"calibration"`` (regression: the training rows held out for the
@@ -237,11 +259,267 @@ class Predictor:
     chosen: str
     metric: str
     comparison: pd.DataFrame
+    test: dict[str, Any]
     rows: dict[str, pd.Index]
     folds: int
     test_share: float
     seed: int
     _model: Any = field(repr=False, compare=False)
+    _residuals: np.ndarray = field(repr=False, compare=False)
+    _test_x: pd.DataFrame = field(repr=False, compare=False)
+    _test_y: np.ndarray = field(repr=False, compare=False)
+    _cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def positive(self) -> Any:
+        """Two classes: the class whose probability :meth:`distribution` models (the second
+        in sort order); otherwise ``None``."""
+        return self.classes[1] if len(self.classes) == 2 else None
+
+    # -- prediction -------------------------------------------------------------------
+
+    def _rows(self, rows: Any) -> pd.DataFrame:
+        if isinstance(rows, pd.DataFrame):
+            frame = rows
+        elif isinstance(rows, pd.Series):
+            frame = rows.to_frame().T
+        elif isinstance(rows, Mapping):
+            frame = pd.DataFrame([dict(rows)])
+        else:
+            frame = pd.DataFrame(list(rows))
+        if not len(frame):
+            raise StatisticsError("no rows to predict")
+        return _features_frame(frame, self.numeric, self.categorical)[list(self.features)]
+
+    def _half_width(self, level: float) -> float:
+        """Split conformal half width: the ``ceil((n + 1) * level)``-th smallest absolute
+        calibration residual, infinite when there are too few residuals for ``level``."""
+        if not 0 < level < 1:
+            raise StatisticsError(f"level must be between 0 and 1, got {level!r}")
+        scores = np.sort(np.abs(self._residuals))
+        k = math.ceil((len(scores) + 1) * level)
+        if k > len(scores):
+            warnings.warn(
+                f"{len(scores)} calibration residuals are too few for a {level:.0%} interval; "
+                "the interval is unbounded",
+                stacklevel=3,
+            )
+            return math.inf
+        return float(scores[k - 1])
+
+    def predict(self, rows: Any, level: float = 0.9) -> pd.DataFrame:
+        """Predict ``rows`` (a DataFrame, one dict or a list of dicts); extra columns are
+        ignored and missing feature values are filled as in training.
+
+        Regression: columns ``prediction``, ``lower`` and ``upper``, a split conformal
+        interval that holds a new value with probability ``level`` on average over new rows
+        like the training rows. Classification: ``predicted`` (the most probable class) and
+        one column ``probability_<class>`` per class, summing to 1.
+        """
+        x = self._rows(rows)
+        if self.kind == "regression":
+            half = self._half_width(level)
+            prediction = np.asarray(self._model.predict(x), dtype=float)
+            return pd.DataFrame(
+                {"prediction": prediction, "lower": prediction - half, "upper": prediction + half},
+                index=x.index,
+            )
+        prob = _probabilities(self._model, x, np.array(self.classes))
+        out = pd.DataFrame(
+            {"predicted": np.array(self.classes, dtype=object)[prob.argmax(axis=1)]},
+            index=x.index,
+        )
+        for j, c in enumerate(self.classes):
+            out[f"probability_{c}"] = prob[:, j]
+        return out
+
+    def fill_missing(self, table: TableLike, level: float = 0.9) -> pd.DataFrame:
+        """The rows of ``table`` whose target is missing, with the target filled by its
+        prediction and the other columns of :meth:`predict` added."""
+        df = as_table(table)
+        check_columns(df, [self.target])
+        missing = df[df[self.target].isna()]
+        if not len(missing):
+            return missing.copy()
+        prediction = self.predict(missing, level)
+        out = missing.copy()
+        first = "prediction" if self.kind == "regression" else "predicted"
+        if self.kind == "classification":
+            out[self.target] = out[self.target].astype(object)
+        out[self.target] = prediction[first]
+        return out.join(prediction.drop(columns=first))
+
+    def distribution(self, row: Any) -> Distribution:
+        """The prediction for one row as a kerteriz distribution, for use as a model input.
+
+        Regression: an :class:`Empirical` of the prediction plus each calibration residual,
+        so its spread is the error the method made on rows it was not fitted to.
+        Classification with two classes: a :class:`Bernoulli` whose ``p`` is the predicted
+        probability of :attr:`positive`.
+        """
+        x = self._rows(row)
+        if len(x) != 1:
+            raise StatisticsError(f"distribution() takes one row, got {len(x)}")
+        if self.kind == "regression":
+            prediction = float(np.asarray(self._model.predict(x), dtype=float)[0])
+            return Empirical(prediction + self._residuals)
+        if len(self.classes) != 2:
+            raise StatisticsError(
+                f"distribution() needs a regression or two classes; {self.target!r} has "
+                f"{len(self.classes)}"
+            )
+        prob = _probabilities(self._model, x, np.array(self.classes))
+        return Bernoulli(float(prob[0, 1]))
+
+    # -- report -----------------------------------------------------------------------
+
+    def importance(self, repeats: int = 10) -> pd.DataFrame:
+        """Permutation importance of each feature on the test set.
+
+        Each feature is shuffled ``repeats`` times and the test score (root mean squared
+        error, or log loss) recomputed; ``importance`` is the mean increase in error, in the
+        units of the score, and ``std`` its spread over the repeats. Sorted largest first. A
+        feature near zero adds nothing the others do not already carry.
+        """
+        key = f"importance_{repeats}"
+        if key not in self._cache:
+            from sklearn.inspection import permutation_importance
+
+            classes = np.array(self.classes) if self.classes else None
+
+            def scorer(model: Any, x: pd.DataFrame, y: np.ndarray) -> float:
+                return -_score(model, self.kind, x, y, classes)
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = permutation_importance(
+                    self._model,
+                    self._test_x,
+                    self._test_y,
+                    scoring=scorer,
+                    n_repeats=repeats,
+                    random_state=self.seed,
+                )
+            table = pd.DataFrame(
+                {"importance": result.importances_mean, "std": result.importances_std},
+                index=pd.Index(self.features, name="feature"),
+            )
+            self._cache[key] = table.sort_values("importance", ascending=False, kind="stable")
+        return self._cache[key].copy()
+
+    def _weak(self) -> bool:
+        """True when the chosen method beats the baseline on the test set by less than 5 %."""
+        if self.chosen == "baseline":
+            return True
+        key = "rmse" if self.kind == "regression" else "log_loss"
+        return self.test[key] > (1 - WEAK_MARGIN) * self.test[f"baseline_{key}"]
+
+    def text(self) -> str:
+        """A short plain summary."""
+        t = self.test
+        n_train = len(self.rows["training"])
+        n_cal = len(self.rows["calibration"])
+        held = f" ({n_cal} of them also held out for the intervals)" if n_cal else ""
+        lines = [
+            f"Prediction of {self.target} ({self.kind}) from {len(self.features)} column(s): "
+            f"{', '.join(map(str, self.features))}.",
+            f"Rows: {n_train} for training{held}, {len(self.rows['test'])} for the test, "
+            f"{len(self.rows['missing_target'])} with a missing target set aside.",
+        ]
+        if self.dropped:
+            listed = ", ".join(f"{c} ({r})" for c, r in self.dropped.items())
+            lines.append(f"Columns dropped: {listed}.")
+        best = self.comparison.index[0]
+        why = (
+            f"lowest cross validated {METRIC_NAMES[self.metric]} over {self.folds} folds"
+            if self.chosen == best
+            else f"named; {best} had the lowest cross validated {METRIC_NAMES[self.metric]}"
+        )
+        lines.append(f"Method: {self.chosen} ({why}; seed {self.seed}).")
+        if self.kind == "regression":
+            lines.append(
+                f"Test: root mean squared error {fmt(t['rmse'])} (baseline "
+                f"{fmt(t['baseline_rmse'])}), mean absolute error {fmt(t['mae'])} (baseline "
+                f"{fmt(t['baseline_mae'])}), R squared {t['r_squared']:.3f}."
+            )
+        else:
+            auc = f", area under the curve {t['auc']:.3f}" if "auc" in t else ""
+            lines.append(
+                f"Test: accuracy {t['accuracy']:.1%} (baseline {t['baseline_accuracy']:.1%}), "
+                f"balanced accuracy {t['balanced_accuracy']:.1%}, log loss {t['log_loss']:.3f} "
+                f"(baseline {t['baseline_log_loss']:.3f}){auc}."
+            )
+        importance = self.importance()
+        top = importance[importance["importance"] > 0].head(3)
+        if len(top):
+            lines.append(f"Top drivers: {', '.join(map(str, top.index))}.")
+        else:
+            lines.append("Top drivers: none; shuffling any single feature does not hurt the test.")
+        if self._weak():
+            lines.append(
+                "Caution: the chosen method barely beats the baseline on the test set; the "
+                "features carry little usable signal about the target."
+            )
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.text()
+
+    # -- saving -----------------------------------------------------------------------
+
+    def save(self, folder: str | PathLike[str]) -> Path:
+        """Write the predictor to ``folder`` (created if needed): ``predictor.joblib`` and
+        ``info.json`` with the versions, target, features, seed and scores. Returns the
+        folder."""
+        import joblib
+        import sklearn
+
+        from kerteriz import __version__
+
+        path = Path(folder)
+        path.mkdir(parents=True, exist_ok=True)
+        joblib.dump(self, path / MODEL_FILE)
+        scores = {k: v for k, v in self.test.items() if isinstance(v, int | float)}
+        info = {
+            "kerteriz": __version__,
+            "scikit-learn": sklearn.__version__,
+            "target": self.target,
+            "kind": self.kind,
+            "features": list(self.features),
+            "chosen": self.chosen,
+            "seed": self.seed,
+            "cross_validation": {str(m): float(v) for m, v in self.comparison["cv_mean"].items()},
+            "test": {k: float(v) for k, v in scores.items()},
+        }
+        (path / INFO_FILE).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    @classmethod
+    def load(cls, folder: str | PathLike[str]) -> Predictor:
+        """Read a predictor written by :meth:`save`.
+
+        Loading runs code stored in the file: only load folders you trust. Warns when the
+        installed scikit-learn version differs from the one that saved it.
+        """
+        _sklearn()
+        import joblib
+        import sklearn
+
+        path = Path(folder)
+        info = json.loads((path / INFO_FILE).read_text(encoding="utf-8"))
+        saved = info.get("scikit-learn")
+        if saved != sklearn.__version__:
+            warnings.warn(
+                f"predictor saved with scikit-learn {saved}, loaded with "
+                f"{sklearn.__version__}; predictions may differ or fail",
+                stacklevel=2,
+            )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # scikit-learn's own version warning
+            predictor = joblib.load(path / MODEL_FILE)
+        if not isinstance(predictor, cls):
+            raise StatisticsError(f"{path / MODEL_FILE} does not hold a kerteriz Predictor")
+        return predictor
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +601,6 @@ def train(
     recorded in ``predictor.seed``; the same seed gives the same predictor.
     """
     _sklearn()
-    from sklearn.base import clone
     from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
 
     if method not in ("auto", *METHODS):
@@ -412,13 +689,31 @@ def train(
     chosen = str(comparison.index[0]) if method == "auto" else method
     comparison.insert(3, "chosen", comparison.index == chosen)
 
-    final = _fit(
-        clone(_pipeline(chosen, kind, numeric, categorical, seed)), x_train, y_train, set()
+    x_test, y_test = x_all.iloc[test_pos], y_all[test_pos]
+    final = _fit(_pipeline(chosen, kind, numeric, categorical, seed), x_train, y_train, set())
+    baseline = _fit(
+        _pipeline("baseline", kind, numeric, categorical, seed), x_train, y_train, set()
     )
+
+    residuals = np.empty(0)
+    calibration_pos = np.empty(0, dtype=int)
+    if kind == "regression":
+        fit_pos, calibration_pos = train_test_split(
+            train_pos, test_size=CALIBRATION_SHARE, random_state=seed
+        )
+        calibration_pos = np.sort(calibration_pos)
+        part = _fit(
+            _pipeline(chosen, kind, numeric, categorical, seed),
+            x_all.iloc[np.sort(fit_pos)],
+            y_all[np.sort(fit_pos)],
+            set(),
+        )
+        residuals = y_all[calibration_pos] - part.predict(x_all.iloc[calibration_pos])
+
     rows = {
         "training": df.index[train_pos],
         "test": df.index[test_pos],
-        "calibration": df.index[[]],
+        "calibration": df.index[calibration_pos],
         "missing_target": missing_target,
     }
     return Predictor(
@@ -432,9 +727,60 @@ def train(
         chosen=chosen,
         metric="rmse" if kind == "regression" else "log_loss",
         comparison=comparison,
+        test=_test_report(final, baseline, kind, x_test, y_test, class_array),
         rows=rows,
         folds=int(folds),
         test_share=float(test_share),
         seed=seed,
         _model=final,
+        _residuals=np.asarray(residuals, dtype=float),
+        _test_x=x_test,
+        _test_y=y_test,
     )
+
+
+def _test_report(
+    model: Any,
+    baseline: Any,
+    kind: str,
+    x: pd.DataFrame,
+    y: np.ndarray,
+    classes: np.ndarray | None,
+) -> dict[str, Any]:
+    """Scores of the final model and the baseline on the test set."""
+    from sklearn.metrics import (
+        accuracy_score,
+        balanced_accuracy_score,
+        log_loss,
+        mean_absolute_error,
+        r2_score,
+        roc_auc_score,
+    )
+
+    report: dict[str, Any] = {"n": len(y)}
+    if kind == "regression":
+        for prefix, m in (("", model), ("baseline_", baseline)):
+            pred = m.predict(x)
+            report[f"{prefix}mae"] = float(mean_absolute_error(y, pred))
+            report[f"{prefix}rmse"] = float(np.sqrt(np.mean((y - pred) ** 2)))
+            report[f"{prefix}r_squared"] = float(r2_score(y, pred))
+        return report
+    assert classes is not None
+    prob = _probabilities(model, x, classes)
+    predicted = classes[prob.argmax(axis=1)]
+    report["accuracy"] = float(accuracy_score(y, predicted))
+    report["balanced_accuracy"] = float(balanced_accuracy_score(y, predicted))
+    report["log_loss"] = float(log_loss(y, prob, labels=classes))
+    if len(classes) == 2:
+        report["auc"] = float(roc_auc_score(y == classes[1], prob[:, 1]))
+    confusion = pd.crosstab(
+        pd.Categorical(y, categories=classes),
+        pd.Categorical(predicted, categories=classes),
+        dropna=False,
+    )
+    confusion.index.name, confusion.columns.name = "actual", "predicted"
+    report["confusion"] = confusion
+    base_prob = _probabilities(baseline, x, classes)
+    report["baseline_accuracy"] = float(accuracy_score(y, classes[base_prob.argmax(axis=1)]))
+    report["baseline_log_loss"] = float(log_loss(y, base_prob, labels=classes))
+    return report

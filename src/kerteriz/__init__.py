@@ -51,6 +51,7 @@ from kerteriz.forecasting import Forecast, ForecastDiagnostics, forecast, prepar
 from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
 from kerteriz.model import Model, ModelError
 from kerteriz.optimization import Frontier, OptimizationResult, frontier, optimize
+from kerteriz.prediction import Predictor, train
 from kerteriz.regression import Diagnostics, Regression, regress
 from kerteriz.sampling import sample, uniforms
 from kerteriz.schedule import CriticalPath, Schedule, ScheduleError, ScheduleSimulation
@@ -111,6 +112,7 @@ __all__ = [
     "Outliers",
     "ParameterInformation",
     "Poisson",
+    "Predictor",
     "QQ",
     "Regression",
     "Result",
@@ -153,5 +155,6 @@ __all__ = [
     "sobol",
     "spider",
     "tornado",
+    "train",
     "uniforms",
 ]
