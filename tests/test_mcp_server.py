@@ -46,6 +46,8 @@ TOOLS = {
     "describe",
     "forecast",
     "predict",
+    "report",
+    "chart",
     "write_file",
     "read_file",
     "list_files",

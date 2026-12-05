@@ -559,6 +559,115 @@ class Tools:
             },
         )
 
+    # -- report and chart --------------------------------------------------------------
+
+    def analysis(self, path: str | None, content: str | None, n: int | None) -> dict[str, Any]:
+        """The source arguments of report and chart: a saved folder or a YAML file (path),
+        or YAML text (content), every path inside the root."""
+        self.samples(n)
+        if path is not None and content is None:
+            resolved = self.root.resolve(path)
+            if resolved.is_dir():
+                self.root.check_saved(resolved)
+                return {"source": str(resolved)}
+            self.root.check_yaml_file(resolved)
+            return {"source": str(resolved)}
+        arguments = self.source(path, content)
+        return {"content": arguments["content"], "base_dir": arguments["base_dir"]}
+
+    def written(self, path: str | None, suffix: str) -> str | None:
+        if path is None:
+            return None
+        resolved = self.root.resolve(path, "output")
+        if resolved.suffix.lower() != suffix:
+            raise invalid(f"{path}: this tool writes {suffix} files only", "FileTypeNotAllowed")
+        return str(resolved)
+
+    def report(
+        self,
+        path: Annotated[
+            str | None,
+            Field(
+                description="a folder saved by simulate, optimize or predict, or a model, tree, "
+                "diagram or schedule YAML file, relative to the root; give this or content"
+            ),
+        ] = None,
+        content: Content = None,
+        output: Annotated[
+            str | None,
+            Field(description="write the HTML here (.html, inside the root); default: return it"),
+        ] = None,
+        title: Annotated[str | None, Field(description="title of the report")] = None,
+        n: Annotated[
+            int | None, Field(ge=1, description="samples for a model or schedule (default 10000)")
+        ] = None,
+        seed: Seed = None,
+        method: Annotated[
+            Literal["lhs", "mc"], Field(description="Latin hypercube (lhs) or plain Monte Carlo")
+        ] = "lhs",
+    ) -> Any:
+        def prepare() -> dict[str, Any]:
+            return {
+                **self.analysis(path, content, n),
+                "output": self.written(output, ".html"),
+                "title": title,
+                "n": n,
+                "seed": seed,
+                "method": method,
+            }
+
+        return self.run("report", prepare)
+
+    def chart(
+        self,
+        kind: Annotated[
+            str,
+            Field(
+                description="simulation: histogram, cumulative, overlay, convergence, tornado, "
+                "contribution, spider, scatter; tree: tree, risk_profile; diagram: diagram, "
+                "tree, risk_profile; schedule: bars, criticality, finish; saved optimization: "
+                "history; saved predictor: comparison"
+            ),
+        ],
+        path: Annotated[
+            str | None,
+            Field(
+                description="a saved result folder or a model, tree, diagram or schedule YAML "
+                "file, relative to the root; give this or content"
+            ),
+        ] = None,
+        content: Content = None,
+        name: Annotated[
+            str | None,
+            Field(description="the variable (default: first output); 'x,y' for scatter"),
+        ] = None,
+        output: Annotated[
+            str | None,
+            Field(description="write the SVG here (.svg, inside the root); default: return it"),
+        ] = None,
+        title: Annotated[str | None, Field(description="title of the chart")] = None,
+        n: Annotated[
+            int | None, Field(ge=1, description="samples for a model or schedule (default 10000)")
+        ] = None,
+        seed: Seed = None,
+        method: Annotated[
+            Literal["lhs", "mc"], Field(description="Latin hypercube (lhs) or plain Monte Carlo")
+        ] = "lhs",
+    ) -> Any:
+        def prepare() -> dict[str, Any]:
+            return {
+                **self.analysis(path, content, n),
+                "kind": kind,
+                "name": name,
+                "output": self.written(output, ".svg"),
+                "title": title,
+                "n": n,
+                "seed": seed,
+                "method": method,
+            }
+
+        return self.run("chart", prepare)
+
     # -- files --------------------------------------------------------------------------
 
     def file_tool(self, name: str, work: Callable[[], tuple[dict[str, Any], str]]) -> Any:
@@ -699,6 +808,11 @@ DESCRIPTIONS: dict[str, str] = {
     "predict": "Train and compare models that predict one column of a CSV or Parquet file "
     "from the others. Returns the chosen method, the cross validation comparison and the test "
     "scores.",
+    "report": "Make a self contained HTML report (charts, key numbers, tables, no script, no "
+    "external address) of a saved result folder, or of a model, tree, diagram or schedule file "
+    "run first. Writes it to output (.html) or returns the HTML.",
+    "chart": "Draw one chart of a saved result folder, or of a model, tree, diagram or schedule "
+    "file, as SVG text. Writes it to output (.svg) or returns the SVG and the numbers drawn.",
     "write_file": "Write a text file (.yaml, .yml, .csv, .json or .md, at most 1 MB) inside the "
     "root, such as a model you drafted. Returns the path and size written.",
     "read_file": "Read a text file (.yaml, .yml, .csv, .json or .md, at most 1 MB) inside the "

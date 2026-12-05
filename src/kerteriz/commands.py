@@ -1221,6 +1221,223 @@ def predict(
 
 
 # ---------------------------------------------------------------------------
+# report, chart
+# ---------------------------------------------------------------------------
+
+CHART_KINDS: dict[str, tuple[str, ...]] = {
+    "simulation": (
+        "histogram",
+        "cumulative",
+        "overlay",
+        "convergence",
+        "tornado",
+        "contribution",
+        "spider",
+        "scatter",
+    ),
+    "optimization": ("history",),
+    "predictor": ("comparison",),
+    "tree": ("tree", "risk_profile"),
+    "diagram": ("diagram", "tree", "risk_profile"),
+    "schedule": ("bars", "criticality", "finish"),
+}
+
+
+def _analysis(
+    source: str | None,
+    content: str | None,
+    base_dir: str | Path | None,
+    n: int | None,
+    seed: int | None,
+    method: str,
+) -> tuple[str, Any, str | None, str | None]:
+    """What a report or chart is made of: ``(kind, object, file, text)``. A folder gives
+    its saved result (a path for :func:`kerteriz.report.build_report`); a model or schedule
+    file is simulated, a tree or diagram file is solved by the report itself."""
+    check_optional_int(n, "n", 1)
+    check_optional_int(seed, "seed", 0)
+    check_choice(method, SIMULATION_METHODS, "method")
+    if source is not None and content is None and Path(source).is_dir():
+        if n is not None or seed is not None:
+            raise invalid("-n and --seed apply to model and schedule files, not a saved folder")
+        folder = Path(source)
+        if (folder / "samples.parquet").is_file():
+            return "simulation", folder, str(folder), None
+        if (folder / "run.json").is_file():
+            return "optimization", folder, str(folder), None
+        if (folder / "info.json").is_file():
+            return "predictor", folder, str(folder), None
+        raise invalid(
+            f"{folder} holds no saved result (samples.parquet, run.json or info.json)",
+            "UnknownFolder",
+        )
+    kind, obj = load(source, content=content, base_dir=base_dir)
+    text = content if content is not None else Path(source).read_text(encoding="utf-8")  # type: ignore[arg-type]
+    if kind in ("tree", "diagram"):
+        if n is not None or seed is not None:
+            raise invalid("-n and --seed apply to model and schedule files; a tree is solved")
+        return kind, obj, source, text
+    if kind == "schedule":
+        return kind, obj.simulate(n or DEFAULT_SAMPLES, method, seed), source, text
+    from kerteriz.simulation import simulate as run
+
+    return "simulation", run(obj, n or DEFAULT_SAMPLES, method, seed), source, text
+
+
+def _write(output: str | Path, text: str) -> str:
+    path = Path(output)
+    if path.is_dir():
+        raise invalid(f"{output} is a folder; give a file name")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def report(
+    source: str | None = None,
+    *,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    output: str | Path | None = None,
+    title: str | None = None,
+    n: int | None = None,
+    seed: int | None = None,
+    method: str = "lhs",
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """A self contained HTML report of a saved result folder, or of a model, tree, diagram
+    or schedule file (run first: models and schedules simulated with ``n``, ``method`` and
+    ``seed``, trees and diagrams solved). Written to ``output``, else returned as text."""
+    from kerteriz.report import chart_count
+    from kerteriz.report import content as report_content
+
+    out = report or Report()
+    kind, obj, file, text = _analysis(source, content, base_dir, n, seed, method)
+    with reading():
+        document_report = report_content(obj, file=file, text=text)
+    if title is not None:
+        document_report.title = str(title)
+    html = document_report.html()
+    charts = chart_count(html)
+    document: dict[str, Any] = {
+        "source": source if source is not None else "content",
+        "kind": document_report.kind,
+        "title": document_report.title,
+        "charts": charts,
+        "bytes": len(html.encode("utf-8")),
+        "output": None,
+    }
+    if output is not None:
+        document["output"] = _write(output, html)
+        out.print(
+            f"report: {document_report.title} ({document_report.kind}, {charts} charts, "
+            f"{document['bytes']:,} bytes)",
+            f"written: {document['output']}",
+        )
+    else:
+        out.artifact(html)
+        document["html"] = html
+    return document
+
+
+def chart(
+    source: str | None = None,
+    *,
+    kind: str,
+    name: str | None = None,
+    content: str | None = None,
+    base_dir: str | Path | None = None,
+    output: str | Path | None = None,
+    title: str | None = None,
+    n: int | None = None,
+    seed: int | None = None,
+    method: str = "lhs",
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """One chart of a saved result folder, or of a model, tree, diagram or schedule file (run
+    as for :func:`report`), as SVG text: written to ``output``, else returned. ``name`` is
+    the variable of a simulation chart (``x,y`` for a scatter)."""
+    out = report or Report()
+    what, obj, _, _ = _analysis(source, content, base_dir, n, seed, method)
+    kinds = CHART_KINDS[what]
+    if what == "schedule":
+        kinds = kinds + CHART_KINDS["simulation"]
+    if kind not in kinds:
+        raise invalid(f"a {what} has the chart kinds {', '.join(kinds)}; got {kind!r}")
+    with reading():
+        made = _make_chart(what, obj, kind, name, title)
+    document: dict[str, Any] = {
+        "source": source if source is not None else "content",
+        "kind": kind,
+        "title": made.title,
+        "bytes": len(made.svg.encode("utf-8")),
+        "data": made.data,
+        "output": None,
+    }
+    if output is not None:
+        document["output"] = _write(output, made.svg)
+        out.print(f"chart: {made.title} ({kind}, {document['bytes']:,} bytes)")
+        out.print(f"written: {document['output']}")
+    else:
+        out.artifact(made.svg)
+        document["svg"] = made.svg
+    return document
+
+
+def _make_chart(what: str, obj: Any, kind: str, name: str | None, title: str | None) -> Any:
+    if name is not None and what not in ("simulation", "schedule"):
+        raise invalid(f"--name applies to simulation charts, not to a {what}")
+    if what == "simulation" and isinstance(obj, Path):
+        from kerteriz.simulation import Result
+
+        obj = Result.load(obj)
+    if what == "optimization":
+        from kerteriz.charts import history_chart
+
+        info = json.loads((obj / "run.json").read_text(encoding="utf-8"))["run"]
+        import pandas as pd
+
+        objective = info["objective"]
+        label = objective.get("label") or objective.get("output") or "objective"
+        return history_chart(pd.DataFrame(info["history"]), objective=label, title=title)
+    if what == "predictor":
+        import pandas as pd
+
+        from kerteriz.charts import comparison_chart
+
+        info = json.loads((obj / "info.json").read_text(encoding="utf-8"))
+        cv = info.get("cross_validation") or {}
+        table = pd.DataFrame(
+            {"cv_mean": [float(v) for v in cv.values()]}, index=[str(k) for k in cv]
+        )
+        metric = "log loss" if info.get("kind") == "classification" else "root mean squared error"
+        return comparison_chart(table, metric=metric, chosen=str(info.get("chosen")), title=title)
+    if what == "tree":
+        return obj.chart(kind, title=title)
+    if what == "diagram":
+        return obj.chart(kind, title=title)
+    if what == "schedule" and kind in CHART_KINDS["schedule"]:
+        return obj.chart(kind, title=title)
+    result = obj.result if what == "schedule" else obj
+    options: dict[str, Any] = {"title": title}
+    if kind == "scatter":
+        names = name_list(name) or []
+        if len(names) != 2:
+            raise invalid("a scatter chart needs --name X,Y: two variables")
+        name, options["y"] = names
+    elif kind == "overlay":
+        names = name_list(name) or []
+        if len(names) < 2:
+            raise invalid("an overlay chart needs --name A,B,...: two or more variables")
+        name, options["compare"] = names[0], names[1:]
+    if name is not None and kind != "scatter" and kind != "overlay":
+        check_outputs(name, list(result.names), "variable")
+    if name is None and what == "schedule":
+        name = "duration"
+    return result.chart(name, kind, **options)
+
+
+# ---------------------------------------------------------------------------
 # Running a command
 # ---------------------------------------------------------------------------
 
@@ -1238,10 +1455,14 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     "describe": describe,
     "forecast": forecast,
     "predict": predict,
+    "report": report,
+    "chart": chart,
 }
 
 
-def execute(name: str, *args: Any, report: Report | None = None, **kwargs: Any) -> dict[str, Any]:
+def execute(
+    name: str, /, *args: Any, report: Report | None = None, **kwargs: Any
+) -> dict[str, Any]:
     """Run command ``name`` and return its full JSON document: ``command``, the command's
     fields and ``warnings`` (the messages of the Python warnings the run raised)."""
     with warnings.catch_warnings(record=True) as caught:

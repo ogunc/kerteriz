@@ -487,6 +487,73 @@ def _register_predict(sub: Any, common: argparse.ArgumentParser) -> None:
     p.add_argument("--save", metavar="DIR", help="save the predictor to a folder")
 
 
+def _report_command(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "source": args.source,
+        "output": args.output,
+        "title": args.title,
+        "n": args.n,
+        "seed": args.seed,
+        "method": args.method,
+    }
+
+
+def _chart_command(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "source": args.source,
+        "kind": args.kind,
+        "name": args.name,
+        "output": args.output,
+        "title": args.title,
+        "n": args.n,
+        "seed": args.seed,
+        "method": args.method,
+    }
+
+
+def _add_source(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "source",
+        help="a saved result folder, or a model, tree, diagram or schedule YAML file",
+    )
+    add_sampling(p, n=None)
+    p.add_argument(
+        "--method", choices=("lhs", "mc"), default="lhs", help="sampling: lhs (default) or mc"
+    )
+    p.add_argument("--title", metavar="T", help="title (default: from the source)")
+
+
+@command
+def _register_report(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub, common, "report", _report_command, "Write a self contained HTML report of a result"
+    )
+    _add_source(p)
+    p.add_argument("-o", "--output", metavar="OUT", help="write the HTML here (default: stdout)")
+
+
+@command
+def _register_chart(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "chart", _chart_command, "Draw one chart of a result as SVG")
+    _add_source(p)
+    p.add_argument(
+        "--kind",
+        required=True,
+        metavar="K",
+        help="simulation: histogram, cumulative, overlay, convergence, tornado, contribution, "
+        "spider, scatter; tree: tree, risk_profile; diagram: diagram, tree, risk_profile; "
+        "schedule: bars, criticality, finish (and the simulation kinds); saved optimization: "
+        "history; saved predictor: comparison",
+    )
+    p.add_argument(
+        "--name",
+        metavar="N",
+        help="the variable to chart (default: the first output); X,Y for scatter, A,B,... for "
+        "overlay",
+    )
+    p.add_argument("-o", "--output", metavar="OUT", help="write the SVG here (default: stdout)")
+
+
 def _mcp(args: argparse.Namespace) -> dict[str, Any]:
     """Serve the MCP server over stdio until the client disconnects; not a command of
     :mod:`kerteriz.commands`, so it returns nothing to print."""
