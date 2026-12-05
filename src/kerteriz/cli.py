@@ -205,7 +205,9 @@ def number(value: Any) -> str:
         x = float(value)
     except (TypeError, ValueError):
         return str(value)
-    return "n/a" if math.isnan(x) else f"{x:.6g}"
+    if math.isnan(x):
+        return "n/a"
+    return f"{x + 0.0:.6g}"  # + 0.0 turns -0.0 into 0.0
 
 
 def table_text(frame: Any) -> str:
@@ -213,7 +215,7 @@ def table_text(frame: Any) -> str:
     if len(frame) == 0:
         return "(none)"
     frame = frame.copy()
-    for column in frame.select_dtypes(include="object").columns:
+    for column in [c for c in frame.columns if str(frame[c].dtype) == "object"]:
         frame[column] = frame[column].map(lambda v: "" if v is None else v)
     index = frame.index
     default = type(index).__name__ == "RangeIndex" and index.start == 0 and index.name is None
@@ -815,6 +817,247 @@ def _register_optimize(sub: Any, common: argparse.ArgumentParser) -> None:
         help="trace the efficient frontier against a risk measure such as 'std(profit)'",
     )
     p.add_argument("--points", type=positive_int, help="frontier points (default 10)")
+
+
+# ---------------------------------------------------------------------------
+# solve, schedule, import-schedule
+# ---------------------------------------------------------------------------
+
+
+def positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive number, got {text!r}") from None
+    if not value > 0 or not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"expected a positive number, got {text!r}")
+    return value
+
+
+def _solve(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    kind, obj = load(args.file, ("tree", "diagram"))
+    parameters = assignments(args.set)
+    for name in parameters:
+        check_outputs(name, list(obj.parameters), "parameter")
+    options: dict[str, Any] = {}
+    if args.risk_tolerance is not None:
+        options = {"utility": "exponential", "risk_tolerance": args.risk_tolerance}
+    if args.information is not None:
+        chance = (
+            obj.nodes("chance")
+            if kind == "diagram"
+            else list(dict.fromkeys(obj.solve().nodes.query("type == 'chance'")["name"]))
+        )
+        check_outputs(args.information, chance, "chance node")
+
+    if kind == "tree":
+        tree = obj
+        solution = tree.solve(parameters or None, **options)
+        dot = tree.to_dot(solution) if args.dot else None
+    else:
+        solution, tree = obj.solve(parameters or None, **options)
+        dot = obj.to_dot() if args.dot else None
+    document: dict[str, Any] = {"file": args.file, "kind": kind}
+    if dot is not None:
+        out.artifact(dot)
+        document["dot"] = dot
+        return document
+
+    policy = solution.policy
+    what = "certainty equivalent" if solution.utility else "expected value"
+    out.print(f"{kind}: {obj.name} ({obj.objective})", f"value: {number(solution.value)} ({what})")
+    if parameters:
+        out.print(
+            "parameters set: " + ", ".join(f"{k} = {number(v)}" for k, v in parameters.items())
+        )
+    out.print("", "policy:")
+    shown = policy.drop(columns=["path", "alternatives"])
+    shown["alternatives"] = [
+        ", ".join(f"{k} {number(v)}" for k, v in alts.items()) for alts in policy["alternatives"]
+    ]
+    out.print(table_text(shown), "", tree.render(solution).rstrip("\n"))
+    document.update(
+        name=obj.name,
+        objective=obj.objective,
+        value=solution.value,
+        utility=solution.utility,
+        risk_tolerance=solution.risk_tolerance,
+        parameters=solution.parameters,
+        policy=policy,
+        nodes=solution.nodes,
+    )
+    if args.information is not None:
+        if kind == "tree":
+            ev = obj.value_of_information(args.information, parameters or None)
+            information = {
+                "event": ev.event,
+                "value_with": ev.value_with,
+                "value_without": ev.value_without,
+                "difference": ev.difference,
+                "outcomes": ev.outcomes,
+            }
+        else:
+            iv = obj.value_of_information(args.information, parameters=parameters or None)
+            information = {
+                "event": iv.chance,
+                "decision": iv.decision,
+                "value_with": iv.value_with,
+                "value_without": iv.value_without,
+                "difference": iv.difference,
+            }
+        out.print(
+            "",
+            f"value of information on {args.information}: {number(information['difference'])} "
+            f"(value with it {number(information['value_with'])}, "
+            f"without {number(information['value_without'])})",
+        )
+        document["information"] = information
+    return document
+
+
+@command
+def _register_solve(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "solve", _solve, "Solve a decision tree or influence diagram")
+    p.add_argument("file", help="a tree or diagram YAML file")
+    p.add_argument(
+        "--set",
+        action="append",
+        metavar="NAME=VALUE",
+        help="override a parameter for this run (repeatable)",
+    )
+    p.add_argument(
+        "--risk-tolerance",
+        type=positive_float,
+        metavar="R",
+        help="solve with an exponential utility of this risk tolerance",
+    )
+    p.add_argument("--dot", action="store_true", help="print Graphviz DOT text only")
+    p.add_argument(
+        "--information",
+        metavar="EVENT",
+        help="value of perfect information on a chance node",
+    )
+
+
+def _schedule(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    kind, schedule = load(args.file, ("schedule",))
+    if not args.simulate and (args.n is not None or args.seed is not None or args.save):
+        raise invalid("-n, --seed and --save apply with --simulate only")
+    cp = schedule.critical_path()
+    out.print(
+        f"schedule: {schedule.name}",
+        f"baseline duration: {number(cp.duration)} working days"
+        + (f", finish {cp.finish_date.isoformat()}" if cp.finish_date else ""),
+        f"baseline cost: {number(cp.cost)}",
+        f"critical path: {' -> '.join(cp.critical_tasks)}",
+        "",
+    )
+    out.table(cp.table)
+    document: dict[str, Any] = {
+        "file": args.file,
+        "name": schedule.name,
+        "baseline": {
+            "duration": cp.duration,
+            "finish_date": cp.finish_date,
+            "cost": cp.cost,
+            "critical_tasks": cp.critical_tasks,
+            "table": cp.table,
+        },
+    }
+    if not args.simulate:
+        return document
+
+    sim = schedule.simulate(args.n or 10_000, "lhs", args.seed)
+    result = sim.result
+    durations = {f"p{q}": float(result.percentile("duration", q)) for q in (10, 50, 80, 90)}
+    finish = sim.finish_dates() if schedule.start is not None else None
+    saved = str(result.save(args.save)) if args.save else None
+    out.print(
+        "",
+        f"simulation: {result.n} samples, seed {result.seed}",
+        "duration: " + ", ".join(f"{k} {number(v)}" for k, v in durations.items()),
+    )
+    if finish is not None:
+        out.print("finish: " + ", ".join(f"{k} {d.isoformat()}" for k, d in finish.items()))
+    out.print(
+        f"probability of finishing within the baseline: {number(sim.baseline_probability)}",
+        "",
+    )
+    columns = ["mean_duration", "criticality", "cruciality", "finish_p50", "finish_p80"]
+    tasks = sim.tasks
+    out.table(tasks[[c for c in ["label", *columns] if c in tasks.columns]])
+    if saved:
+        out.print("", f"saved: {saved}")
+    document["simulation"] = {
+        "run": result.info,
+        "duration": durations,
+        "finish_dates": finish,
+        "baseline_probability": sim.baseline_probability,
+        "tasks": tasks,
+        "saved": saved,
+    }
+    return document
+
+
+@command
+def _register_schedule(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(sub, common, "schedule", _schedule, "Critical path and schedule risk")
+    p.add_argument("file", help="a schedule YAML file")
+    p.add_argument("--simulate", action="store_true", help="also simulate the schedule")
+    add_sampling(p, n=None)
+    p.add_argument("--save", metavar="DIR", help="save the simulation to a folder")
+
+
+def _import_schedule(args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    import dataclasses
+
+    path = existing_file(args.file)
+    suffix = path.suffix.lower()
+    if suffix not in (".xml", ".xer"):
+        raise invalid(f"{path}: expected an .xml or .xer file, got {suffix or 'no extension'}")
+    if suffix == ".xml" and args.project is not None:
+        raise invalid("--project applies to .xer files only")
+    factors = number_list(args.uncertainty, "--uncertainty", 3) if args.uncertainty else None
+    with reading():
+        from kerteriz.schedule_import import read_mspdi, read_xer
+
+        imported = read_mspdi(path) if suffix == ".xml" else read_xer(path, args.project)
+        schedule = imported.schedule
+        if factors is not None:
+            schedule = schedule.with_uncertainty(*factors)
+    text = schedule.to_yaml()
+    report = imported.report
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+        out.print(report.text(), "", f"written: {args.output}")
+    else:
+        out.note(report.text())
+        out.artifact(text)
+    return {
+        "file": args.file,
+        "report": dataclasses.asdict(report),
+        "schedule": schedule.to_dict(),
+        "output": args.output,
+    }
+
+
+@command
+def _register_import_schedule(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub,
+        common,
+        "import-schedule",
+        _import_schedule,
+        "Convert a project plan (XML exchange format or XER) to a schedule YAML file",
+    )
+    p.add_argument("file", help="an .xml or .xer file")
+    p.add_argument("-o", "--output", metavar="OUT", help="write the YAML here (default: stdout)")
+    p.add_argument("--project", metavar="ID", help="XER files: the project to read")
+    p.add_argument(
+        "--uncertainty",
+        metavar="LOW,MODE,HIGH",
+        help="give each fixed duration a PERT estimate at these factors, such as 0.9,1,1.3",
+    )
 
 
 # ---------------------------------------------------------------------------
