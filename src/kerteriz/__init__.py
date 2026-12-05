@@ -47,6 +47,7 @@ from kerteriz.distributions import (
 )
 from kerteriz.expressions import names_in
 from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
+from kerteriz.forecasting import Forecast, ForecastDiagnostics, forecast, prepare_series
 from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
 from kerteriz.model import Model, ModelError
 from kerteriz.optimization import Frontier, OptimizationResult, frontier, optimize
@@ -89,6 +90,8 @@ __all__ = [
     "EventValue",
     "Exponential",
     "FitResult",
+    "Forecast",
+    "ForecastDiagnostics",
     "Frontier",
     "Gamma",
     "Histogram",
@@ -133,6 +136,7 @@ __all__ = [
     "fit",
     "fit_percentiles",
     "from_dict",
+    "forecast",
     "frontier",
     "load_table",
     "names_in",
@@ -140,6 +144,7 @@ __all__ = [
     "normality",
     "optimize",
     "outliers",
+    "prepare_series",
     "read_mspdi",
     "read_xer",
     "regress",

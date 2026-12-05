@@ -12,20 +12,33 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
 from kerteriz.datastats import (
+    HypothesisTest,
     StatisticsError,
     TableLike,
+    _assumptions,
+    _conclusion,
+    _p_text,
     as_table,
     check_columns,
+    fmt,
     is_numeric,
 )
+from kerteriz.distributions import Empirical
 
-__all__ = ["Series", "prepare_series"]
+__all__ = [
+    "Forecast",
+    "ForecastDiagnostics",
+    "Series",
+    "accuracy_measures",
+    "forecast",
+    "prepare_series",
+]
 
 MIN_LENGTH = 4
 
@@ -618,7 +631,10 @@ class Forecast:
     ``table`` has one row per future step: ``step`` (1 to ``horizon``), ``time`` when the
     series has times, and the ``mean`` with the interval ``lower`` to ``upper`` at ``level``.
     ``accuracy`` has one row per method scored on the holdout, and per method skipped with
-    its reason; ``chosen`` names the method used for the forecast and ``model`` its form.
+    its reason; ``chosen`` names the method used for the forecast and ``model`` its form;
+    ``auto`` tells whether it won the holdout competition or was named in the call.
+    ``diagnostics`` holds the residuals and fitted values of the final fit and a Ljung-Box
+    test of the residuals; ``seed`` fixes the simulated paths.
     """
 
     series: Series
@@ -626,11 +642,152 @@ class Forecast:
     level: float
     holdout: int
     chosen: str
+    auto: bool
     model: str
     table: pd.DataFrame
     accuracy: pd.DataFrame
     seed: int
-    _fit: _Fit
+    diagnostics: ForecastDiagnostics
+    _fit: _Fit = field(repr=False, compare=False)
+
+    # -- simulated paths --------------------------------------------------------------
+
+    def paths(self, n: int = 1000, seed: int | None = None) -> pd.DataFrame:
+        """``n`` simulated future paths of the series: one row per path, one column per
+        step (``1`` to ``horizon``).
+
+        Each path follows the fitted model step by step, so the dependence between steps is
+        kept: a path that runs high early tends to stay high. ets and arima paths come from
+        the model with normal errors; naive, seasonal naive and drift paths add residuals
+        drawn at random from the fit (centred on zero) the way each method accumulates them,
+        and drift also draws the slope from its estimation uncertainty. Without ``seed`` the
+        forecast's recorded ``seed`` is used, so the same forecast gives the same paths.
+        """
+        if isinstance(n, bool) or not isinstance(n, int | np.integer) or n < 1:
+            raise StatisticsError(f"n must be a positive integer, got {n!r}")
+        rng = np.random.default_rng(self.seed if seed is None else seed)
+        values = self._fit.simulate(self.horizon, int(n), rng)
+        return pd.DataFrame(values, columns=pd.Index(range(1, self.horizon + 1), name="step"))
+
+    def distribution(self, step: int, n: int = 10_000, seed: int | None = None) -> Empirical:
+        """The value at one future ``step`` (1 to ``horizon``) as a kerteriz
+        :class:`~kerteriz.distributions.Empirical` built from ``n`` simulated paths."""
+        self._check_step(step, "step")
+        return Empirical(self.paths(n, seed)[int(step)].to_numpy())
+
+    def total(
+        self, steps: int | None = None, n: int = 10_000, seed: int | None = None
+    ) -> Empirical:
+        """The sum over the first ``steps`` future steps (default: all) as a kerteriz
+        :class:`~kerteriz.distributions.Empirical`, summed path by path so that the
+        dependence between steps is kept."""
+        steps = self.horizon if steps is None else steps
+        self._check_step(steps, "steps")
+        paths = self.paths(n, seed)
+        return Empirical(paths.iloc[:, : int(steps)].sum(axis=1).to_numpy())
+
+    def _check_step(self, step: int, name: str) -> None:
+        if isinstance(step, bool) or not isinstance(step, int | np.integer):
+            raise StatisticsError(f"{name} must be an integer, got {step!r}")
+        if not 1 <= step <= self.horizon:
+            raise StatisticsError(f"{name} must be between 1 and {self.horizon}, got {step}")
+
+    # -- text -------------------------------------------------------------------------
+
+    def text(self) -> str:
+        """A short plain summary."""
+        s = self.series
+        lines = []
+        first, last = self.table.iloc[0], self.table.iloc[-1]
+        span = f"{self.horizon} {s.frequency + ' ' if s.frequency else ''}steps"
+        if "time" in self.table:
+            span += f", {_time_text(first['time'])} to {_time_text(last['time'])}"
+        lines.append(f"Forecast of {s.name} from {len(s)} values: {span}.")
+        acc = self.accuracy
+        chosen = acc.loc[self.chosen]
+        how = "lowest scaled error on the holdout" if self.auto else "named in the call"
+        lines.append(f"Method: {self.chosen}, {self.model} ({how}).")
+        bench = _benchmark(s.season)
+        if bench not in acc.index or acc.loc[bench, "skipped"]:
+            bench = "naive"
+        err = f"scaled error {fmt(chosen['mase'], 3)}"
+        if bench != self.chosen and bench in acc.index and not acc.loc[bench, "skipped"]:
+            err += f", {bench.replace('_', ' ')} {fmt(acc.loc[bench, 'mase'], 3)}"
+        lines.append(
+            f"Holdout of the last {self.holdout} values: {err} (1 is the typical one step "
+            "error of the naive method on the fitted part)."
+        )
+        pct = f"{self.level:.0%}"
+        for row in (first, last):
+            when = f" ({_time_text(row['time'])})" if "time" in self.table else ""
+            lines.append(
+                f"Step {int(row['step'])}{when}: {fmt(row['mean'])}, {pct} interval "
+                f"{fmt(row['lower'])} to {fmt(row['upper'])}."
+            )
+        lb = self.diagnostics.ljung_box
+        if lb is not None and lb.significant:
+            lines.append(
+                f"The residuals keep some autocorrelation (Ljung-Box {_p_text(lb.p_value)}); "
+                "the intervals may be too narrow."
+            )
+        skipped = acc[acc["skipped"] != ""]
+        for method, row in skipped.iterrows():
+            lines.append(f"Skipped {method}: {row['skipped']}.")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.text()
+
+
+@dataclass(frozen=True)
+class ForecastDiagnostics:
+    """Checks of the final fit, on the whole series.
+
+    ``fitted`` are the in sample one step forecasts and ``residuals`` the actual values minus
+    them (NaN where the method has none, such as the first value for naive). ``ljung_box``
+    tests whether the residuals are still autocorrelated, over ``2 * season`` lags (10
+    without a season, at most a fifth of the series); ``None`` when the series is too short.
+    """
+
+    fitted: pd.Series
+    residuals: pd.Series
+    ljung_box: HypothesisTest | None
+
+
+def _ljung_box(residuals: np.ndarray, season: int | None) -> HypothesisTest | None:
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    e = residuals[np.isfinite(residuals)]
+    lags = min(2 * season if season else 10, e.size // 5)
+    if lags < 1 or np.ptp(e) == 0:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        frame = acorr_ljungbox(e, lags=[lags], return_df=True)
+    stat, p = float(frame["lb_stat"].iloc[0]), float(frame["lb_pvalue"].iloc[0])
+    alpha = 0.05
+    return HypothesisTest(
+        name="Ljung-Box test of residual autocorrelation",
+        statistic_name="Q",
+        statistic=stat,
+        p_value=p,
+        df=float(lags),
+        effect_name=None,
+        effect_size=None,
+        estimate_name=None,
+        estimate=None,
+        ci=None,
+        n={"residuals": int(e.size)},
+        dropped=int(residuals.size - e.size),
+        assumptions=_assumptions([]),
+        alpha=alpha,
+        conclusion=_conclusion(
+            p,
+            alpha,
+            f"autocorrelation left in the residuals over {lags} lags",
+            "the residuals are uncorrelated",
+        ),
+    )
 
 
 def forecast(
@@ -734,6 +891,7 @@ def forecast(
     )
 
     mean, lower, upper = final.forecast(int(horizon), level)
+    index = series.times if series.times is not None else pd.RangeIndex(n, name="position")
     out = pd.DataFrame({"step": np.arange(1, horizon + 1)})
     future = series.future_times(int(horizon))
     if future is not None:
@@ -745,9 +903,15 @@ def forecast(
         level=float(level),
         holdout=int(holdout),
         chosen=chosen,
+        auto=method == "auto",
         model=final.model,
         table=out,
         accuracy=accuracy,
         seed=int(seed),
+        diagnostics=ForecastDiagnostics(
+            pd.Series(final.fitted, index=index, name="fitted"),
+            pd.Series(final.residuals, index=index, name="residual"),
+            _ljung_box(final.residuals, m),
+        ),
         _fit=final,
     )
