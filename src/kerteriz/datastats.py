@@ -832,7 +832,7 @@ def _anova(
         alpha,
         f"a difference in the mean of {value} among the {k} groups of {group}",
         "all group means are equal",
-        f"{differing} of {len(pairwise)} pairs differ after {adjust} adjustment",
+        f"{differing} of {len(pairwise)} pairs differ after {adjust.capitalize()} adjustment",
     )
     return HypothesisTest(
         name="one way analysis of variance",
@@ -916,7 +916,7 @@ def compare_distributions(
             alpha,
             claim,
             null,
-            f"{differing} of {len(pairwise)} pairs differ after {adjust} adjustment",
+            f"{differing} of {len(pairwise)} pairs differ after {adjust.capitalize()} adjustment",
         ),
         pairwise=pairwise,
     )

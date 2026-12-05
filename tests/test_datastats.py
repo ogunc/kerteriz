@@ -258,7 +258,7 @@ def test_anova_matches_scipy_with_adjusted_pairs(groups):
     assert list(pairs.significant) == list(multipletests(raw, method="holm")[0])
     bonf = compare_means(groups, "value", "group", adjust="bonferroni").pairwise
     np.testing.assert_allclose(bonf.p_adjusted, multipletests(raw, method="bonferroni")[1])
-    assert "pairs differ after holm adjustment" in result.conclusion
+    assert "pairs differ after Holm adjustment" in result.conclusion
 
 
 def test_adjust_p_values_matches_statsmodels():
