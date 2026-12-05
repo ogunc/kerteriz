@@ -487,6 +487,54 @@ def _register_predict(sub: Any, common: argparse.ArgumentParser) -> None:
     p.add_argument("--save", metavar="DIR", help="save the predictor to a folder")
 
 
+def _mcp(args: argparse.Namespace) -> dict[str, Any]:
+    """Serve the MCP server over stdio until the client disconnects; not a command of
+    :mod:`kerteriz.commands`, so it returns nothing to print."""
+    if args.root is None:
+        raise CommandError(
+            "mcp needs --root DIR, the folder the server may read and write (see kerteriz mcp "
+            "--help)",
+            EXIT_INVALID,
+            "UsageError",
+        )
+    from kerteriz.mcp_server import serve
+
+    serve(args.root, args.max_samples, args.max_evaluations)
+    return {}
+
+
+@command
+def _register_mcp(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub,
+        common,
+        "mcp",
+        _mcp,
+        "Serve kerteriz to AI agents over the Model Context Protocol (stdio; needs kerteriz[mcp])",
+    )
+    p.set_defaults(serve=True)
+    p.add_argument(
+        "--root",
+        metavar="DIR",
+        help="the folder the server may read and write; every path must lie inside it (required)",
+    )
+    p.add_argument(
+        "--max-samples",
+        type=positive_int,
+        default=200_000,
+        metavar="N",
+        help="largest number of samples a tool may ask for (default 200000)",
+    )
+    p.add_argument(
+        "--max-evaluations",
+        type=positive_int,
+        default=50_000,
+        metavar="N",
+        help="largest number of model evaluations of an optimization or Sobol analysis "
+        "(default 50000)",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -527,6 +575,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise CommandError(
                 "a command is required (see kerteriz --help)", EXIT_INVALID, "UsageError"
             )
+        if getattr(args, "serve", False):
+            args.handler(args)
+            return EXIT_OK
         out = Output(args.json, args.quiet, stdout, stderr)
         document = cmd.execute(args.command, report=out, **args.handler(args))
         if args.json:
