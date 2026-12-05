@@ -1,0 +1,74 @@
+"""The command line output shown in the docs is the real output.
+
+Every ``$ kerteriz ...`` line of a ``console`` block in docs/cli.md and README.md is run
+through :func:`kerteriz.cli.main`, and what it prints (stdout, then stderr) is compared with
+the lines under it. Commands run in order in one scratch folder that sees the repository's
+``examples`` and ``tests/data``, so files they save stay out of the repository. The shell
+forms used in the docs are emulated: ``; echo "exit $?"`` and ``| head -N``. Blocks for
+``--help`` are skipped: argparse lays out help differently across Python versions.
+"""
+
+import re
+import shlex
+from pathlib import Path
+
+import pytest
+
+from kerteriz.cli import main
+
+ROOT = Path(__file__).resolve().parent.parent
+FILES = ["docs/cli.md", "README.md"]
+ECHO_EXIT = '; echo "exit $?"'
+
+
+def documented(path: Path) -> list[tuple[str, list[str]]]:
+    """``(command, expected output lines)`` for every command in the console blocks."""
+    commands: list[tuple[str, list[str]]] = []
+    for block in re.findall(r"```console\n(.*?)```", path.read_text(encoding="utf-8"), re.S):
+        for line in block.splitlines():
+            if line.startswith("$ "):
+                commands.append((line[2:], []))
+            elif commands:
+                commands[-1][1].append(line)
+    return commands
+
+
+def run(command: str, capsys) -> list[str]:
+    echo = command.endswith(ECHO_EXIT)
+    if echo:
+        command = command[: -len(ECHO_EXIT)]
+    head = None
+    if "|" in command:
+        command, pipe = (part.strip() for part in command.split("|", 1))
+        match = re.fullmatch(r"head -(\d+)", pipe)
+        assert match, f"unsupported pipe in the docs: {pipe!r}"
+        head = int(match.group(1))
+    argv = shlex.split(command)
+    assert argv[0] == "kerteriz", command
+    code = main(argv[1:])
+    out, err = capsys.readouterr()
+    lines = (out + err).rstrip("\n").splitlines() if (out + err).strip() else []
+    if head is not None:
+        lines = lines[:head]
+    if echo:
+        lines.append(f"exit {code}")
+    else:
+        assert code == 0, f"{command} exited with {code}: {err}"
+    return lines
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_documented_output_matches(name, tmp_path, monkeypatch, capsys):
+    (tmp_path / "examples").symlink_to(ROOT / "examples", target_is_directory=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "data").symlink_to(ROOT / "tests" / "data", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    commands = [(c, e) for c, e in documented(ROOT / name) if "--help" not in c]
+    assert commands, f"no commands found in {name}"
+    mismatches = []
+    for command, expected in commands:
+        got = run(command, capsys)
+        if got != expected:
+            mismatches.append(f"$ {command}\n--- documented\n" + "\n".join(expected))
+            mismatches[-1] += "\n--- actual\n" + "\n".join(got)
+    assert not mismatches, "\n\n".join(mismatches)
