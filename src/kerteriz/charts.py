@@ -745,6 +745,7 @@ def _check_kind(kind: str, kinds: Sequence[str], what: str) -> None:
 
 
 QUANTILE_STEPS = np.linspace(0, 100, 101)
+SHADES = 8  # shade levels of a binned scatter
 
 
 # ---------------------------------------------------------------------------
@@ -957,15 +958,22 @@ def scatter_chart(
     frame = _Frame(title or f"{x_name} and {y_name}", xs, ys, subtitle=subtitle, legend=legend)
     top = counts.max() or 1.0
     rows = []
+    shades: dict[int, list[str]] = {}  # shade level (1 to 8) -> cells as path pieces
     for i in range(counts.shape[0]):
         for j in range(counts.shape[1]):
             c = counts[i, j]
             if c <= 0:
                 continue
-            opacity = max(0.08, round(math.sqrt(c / top), 2))
+            level = max(1, math.ceil(math.sqrt(c / top) * SHADES))
             x0, x1, y0, y1 = xs(xe[i]), xs(xe[i + 1]), ys(ye[j]), ys(ye[j + 1])
-            frame.svg.rect(x0, y1, x1 - x0, y0 - y1, "f0", opacity=opacity)
+            shades.setdefault(level, []).append(
+                f"M{_c(x0)} {_c(y1)}h{_c(x1 - x0)}v{_c(y0 - y1)}h{_c(x0 - x1)}z"
+            )
             rows.append((xe[i], xe[i + 1], ye[j], ye[j + 1], int(c)))
+    for level in sorted(shades):
+        frame.svg.add(
+            f'<path d="{"".join(shades[level])}" class="f0" fill-opacity="{level / SHADES:.3f}"/>'
+        )
     data = pd.DataFrame(rows, columns=["x_low", "x_high", "y_low", "y_high", "count"])
     data.attrs.update(correlation=correlation, n=a.size)
     return _chart(frame, data, "scatter", f"binned density of {x_name} and {y_name}")
