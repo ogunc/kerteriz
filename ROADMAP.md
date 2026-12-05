@@ -21,7 +21,7 @@ one slice and marks it done here when it finishes.
 - [x] S10 Schedule and cost risk
 - [x] S10b Schedule import (MSPDI XML, XER)
   - [ ] Verify both readers against real exports
-- [ ] S11 Statistics and regression
+- [x] S11 Statistics and regression
 - [ ] S11b Forecasting
 - [ ] S12 Tabular prediction
 - [ ] S13 CLI

@@ -28,6 +28,7 @@ audited, reproduced and built by people and AI agents alike.
 ```text
 pip install kerteriz          # core
 pip install kerteriz[sobol]   # adds SALib for Sobol sensitivity indices
+pip install kerteriz[stats]   # adds statsmodels for regression
 ```
 
 ## Quick example
@@ -205,6 +206,48 @@ the plan, and `plan.report` lists what the file holds that the schedule does not
 such as date constraints and resources. The readers were tested on hand written files only;
 check results on real exports against the source tool's own dates. See
 [Importing a plan](docs/schedule.md#importing-a-plan).
+
+## Statistics
+
+```python
+from kerteriz import compare_means, describe, load_table, regress
+
+table = load_table("examples/site_productivity/data.csv")
+print(describe(table).numeric[["count", "missing", "mean", "std", "min", "max"]].round(2))
+print(compare_means(table, "output_m2", group="shift").conclusion)
+model = regress(table, "output_m2", ["crew_size", "experience_years", "temperature_c", "shift"])
+print(model.text())
+```
+
+```text
+                  count  missing   mean    std   min    max
+column                                                     
+crew_size           120        0   8.23   2.50   4.0   12.0
+experience_years    120        0  11.56   5.60   1.2   19.9
+temperature_c       117        3  13.88  11.22  -4.6   34.4
+output_m2           120        0  75.85  18.04  33.9  116.1
+At the 0.05 level the data indicate a difference in the mean of output_m2 among the 3 groups of shift (p = 0.007, 1 of 3 pairs differ after Holm adjustment); a result this extreme would be unlikely if all group means are equal.
+Linear regression of output_m2 on crew_size, experience_years, temperature_c, shift (117 rows used, 3 dropped for missing values)
+R squared 0.900 (adjusted 0.896): the columns account for 90% of the variation in output_m2; residual std 5.87
+shift: compared with reference level 'day'
+Coefficients (95% intervals):
+  intercept: 21.83 (16.75 to 26.9, p < 0.001)
+  crew_size: 5.707 (5.272 to 6.142, p < 0.001)
+  experience_years: 1.58 (1.381 to 1.779, p < 0.001)
+  temperature_c: -0.4359 (-0.5327 to -0.3392, p < 0.001)
+  shift[evening]: -6.07 (-8.683 to -3.457, p < 0.001)
+  shift[night]: -11.16 (-13.81 to -8.515, p < 0.001)
+6 influential row(s) by Cook's distance.
+```
+
+`describe` summarizes every column, `compare_means` picks the test for the question (here a
+one way analysis of variance over the three shifts, with Holm adjusted pairwise comparisons)
+and states the finding in one sentence that does not overstate it, and `regress` fits a linear
+or logistic regression with categorical columns encoded against a reference level. The data
+([examples/site_productivity](examples/site_productivity)) are synthetic, generated from known
+coefficients, all of which fall inside the intervals above. A fitted regression also predicts
+new rows with intervals and turns a prediction into a distribution for a model input. See
+[docs/statistics.md](docs/statistics.md).
 
 **Status: early development**
 
