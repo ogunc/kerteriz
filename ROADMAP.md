@@ -23,7 +23,7 @@ one slice and marks it done here when it finishes.
   - [ ] Verify both readers against real exports
 - [x] S11 Statistics and regression
 - [x] S11b Forecasting
-- [ ] S12 Tabular prediction
+- [x] S12 Tabular prediction
 - [ ] S13 CLI
 - [ ] S14 MCP server for AI agents
 - [ ] S15 Web UI

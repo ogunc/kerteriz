@@ -29,6 +29,7 @@ audited, reproduced and built by people and AI agents alike.
 pip install kerteriz          # core
 pip install kerteriz[sobol]   # adds SALib for Sobol sensitivity indices
 pip install kerteriz[stats]   # adds statsmodels for regression and forecasting
+pip install kerteriz[predict] # adds scikit-learn for tabular prediction
 ```
 
 ## Quick example
@@ -281,6 +282,44 @@ total is summed over simulated paths, so a demand that runs high in one month an
 widens it as it should, and `f.total()` can be the input of a model like any other
 distribution. The data ([examples/monthly_demand](examples/monthly_demand)) are synthetic.
 See [docs/forecasting.md](docs/forecasting.md).
+
+## Prediction
+
+```python
+import pandas as pd
+
+from kerteriz import train
+
+p = train(
+    "examples/site_productivity/data.csv",
+    "output_m2",
+    features=["crew_size", "experience_years", "temperature_c", "shift"],
+    seed=7,
+)
+print(p.text())
+rows = pd.read_csv("examples/site_productivity/data.csv").head(3)
+print(p.predict(rows, level=0.9).round(1))
+```
+
+```text
+Prediction of output_m2 (regression) from 4 column(s): crew_size, experience_years, temperature_c, shift.
+Rows: 96 for training (24 of them also held out for the intervals), 24 for the test, 0 with a missing target set aside.
+Method: linear (lowest cross validated root mean squared error over 5 folds; seed 7).
+Test: root mean squared error 6.991 (baseline 18.78), mean absolute error 5.72 (baseline 14.92), R squared 0.855.
+Top drivers: crew_size, experience_years, temperature_c.
+   prediction  lower  upper
+0        79.2   71.2   87.2
+1        83.2   75.2   91.2
+2        83.0   75.0   91.0
+```
+
+`train` holds out a fifth of the rows as a test set, scores a baseline, a linear model, a
+random forest, gradient boosting and a small neural network by five fold cross validation on
+the rest, fits the best again and reports it on the test set next to the baseline. The data
+are linear by construction, so the linear model wins here. The intervals are split conformal:
+their width comes from the errors on training rows held out from a fit, so about 90 % of new
+values fall inside. `p.distribution(row)` turns a prediction into a model input. Needs
+`pip install kerteriz[predict]`. See [docs/prediction.md](docs/prediction.md).
 
 **Status: early development**
 
