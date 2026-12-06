@@ -12,20 +12,15 @@ tests/test_gallery.py runs the check.
 from __future__ import annotations
 
 import re
-import runpy
 import sys
 from collections.abc import Callable, Collection
 from functools import cache
 from pathlib import Path
 
-# pin the OpenBLAS kernel the tests pin, before NumPy loads, so the neural network in the
-# prediction charts trains as it does in the tests (the reason is in tests/conftest.py)
-runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests" / "conftest.py"))
+import pandas as pd
 
-import pandas as pd  # noqa: E402
-
-import kerteriz as kz  # noqa: E402
-from kerteriz.charts import Chart  # noqa: E402
+import kerteriz as kz
+from kerteriz.charts import Chart
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -125,8 +120,9 @@ NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 ID_PREFIX = re.compile(r"\bkz[0-9a-f]{8}(?=h\d)")
 
 
-def same(old: str, new: str, tolerance: float = 0.5) -> bool:
-    """``old`` and ``new`` are the same chart, numbers allowed to differ by ``tolerance``.
+def same(old: str, new: str, tolerance: float = 0.5, relative: float = 0.0) -> bool:
+    """``old`` and ``new`` are the same chart, numbers allowed to differ by ``tolerance``, or
+    by ``relative`` times the larger of the two.
 
     Charts round coordinates to 0.1, but a model fit by a numerical optimizer can move a point
     by a hair between platforms or library builds; text and structure must match exactly.
@@ -138,7 +134,24 @@ def same(old: str, new: str, tolerance: float = 0.5) -> bool:
     if NUMBER.sub("#", old) != NUMBER.sub("#", new):
         return False
     pairs = zip(NUMBER.findall(old), NUMBER.findall(new), strict=True)
-    return all(abs(float(a) - float(b)) <= tolerance for a, b in pairs)
+    return all(
+        abs(float(a) - float(b)) <= max(tolerance, relative * max(abs(float(a)), abs(float(b))))
+        for a, b in pairs
+    )
+
+
+# Relative tolerance per chart, on top of the absolute one of same(). model_comparison draws the
+# cross validated scores of the prediction example, and its neural network's scores differ by up
+# to about 1e-2 relative between OpenBLAS kernels (see tests/test_docs_cli.py, PREDICT_REL_TOL).
+RELATIVE_TOLERANCE = {"model_comparison": 1e-2}
+
+
+def same_chart(name: str, old: str, new: str) -> bool:
+    """:func:`same`, with the chart's relative tolerance where it has one."""
+    rel = RELATIVE_TOLERANCE.get(name)
+    if rel is None:
+        return same(old, new)
+    return same(old, new, relative=rel)
 
 
 def stale(images: Path = IMAGES, names: Collection[str] | None = None) -> list[str]:
@@ -148,7 +161,7 @@ def stale(images: Path = IMAGES, names: Collection[str] | None = None) -> list[s
     found = []
     for name, chart in charts.items():
         path = images / f"{name}.svg"
-        if not path.is_file() or not same(path.read_text(encoding="utf-8"), chart.svg):
+        if not path.is_file() or not same_chart(name, path.read_text(encoding="utf-8"), chart.svg):
             found.append(path.name)
     made = {f"{name}.svg" for name in charts}
     if names is None:

@@ -1,28 +1,14 @@
-"""Test session setup: one OpenBLAS kernel on every machine.
+"""Test session setup.
 
-OpenBLAS picks a kernel for the CPU when it loads, and kernels round differently. Forecasting
-no longer depends on that (S11c: fixed starting points, tighter tolerances and tie margins;
-tests/test_forecast_stability.py runs the example under every kernel without this pin), but
-prediction still does: scikit-learn's neural network trains to slightly different weights, so
-its cross validated error on examples/site_productivity moves by up to about 8e-4 relative
-between kernels (6.4088 to 6.4136; the chosen method stays linear). That is more than the 1e-4
-the documented command output allows and moves points of docs/images/model_comparison.svg by
-more than the gallery's 0.5 tolerance. CI runners differ in whether they have AVX-512, so the
-tests pin the AVX2 (Haswell) kernel, which every runner has, and the documented output and the
-gallery are made with it (scripts/make_gallery.py pins it too). This runs before NumPy is first
-imported. It changes nothing without AVX2, on other platforms, or with another BLAS.
+No OpenBLAS kernel is pinned: tests run with the kernel OpenBLAS picks for the processor.
+Kernels round differently, which matters for two fitted models in the examples:
+
+- forecasting (examples/monthly_demand) chooses the same method and model form under every
+  kernel (S11c; tests/test_forecast_stability.py runs it under each kernel the processor
+  supports), and its forecasts agree to about 1e-5 relative;
+- prediction (examples/site_productivity) trains scikit-learn's neural network to slightly
+  different weights, so its cross validated error moves by up to about 1e-3 relative; the
+  chosen method stays linear. The documented ``predict`` output (tests/test_docs_cli.py) and
+  docs/images/model_comparison.svg (scripts/make_gallery.py) are therefore compared with a
+  looser tolerance than other output.
 """
-
-import os
-import platform
-import sys
-from pathlib import Path
-
-
-def _has_avx2() -> bool:
-    cpuinfo = Path("/proc/cpuinfo")
-    return cpuinfo.is_file() and " avx2" in cpuinfo.read_text(encoding="utf-8", errors="ignore")
-
-
-if sys.platform == "linux" and platform.machine() == "x86_64" and _has_avx2():
-    os.environ.setdefault("OPENBLAS_CORETYPE", "Haswell")

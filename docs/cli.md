@@ -583,7 +583,7 @@ cross validation (rmse, lower is better):
           cv_mean   cv_std  chosen note
 method                                 
 linear    5.86021  1.04073    True     
-neural    6.41358  1.08938   False     
+neural    6.40884  1.09409   False     
 boosting  7.94557 0.719216   False     
 forest    8.35264  1.35566   False     
 baseline  18.1619  1.96204   False     

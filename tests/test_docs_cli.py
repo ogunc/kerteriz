@@ -9,7 +9,8 @@ forms used in the docs are emulated: ``; echo "exit $?"`` and ``| head -N``. Blo
 
 Lines are compared word by word, and numbers to a relative tolerance of 1e-4: iterative fits
 (such as ARIMA) can differ in the sixth digit between Python versions and platforms, which
-also shifts the alignment of table columns.
+also shifts the alignment of table columns. The output of ``predict`` is compared to 1e-2
+(see :data:`PREDICT_REL_TOL`).
 
 The output of ``forecast`` and ``predict`` comes from fitted models whose numbers move between
 library releases, so it is compared only when the installed libraries are the versions in
@@ -46,25 +47,35 @@ def documented(path: Path) -> list[tuple[str, list[str]]]:
 
 
 REL_TOL = 1e-4
+# The neural network that ``predict`` compares trains to slightly different weights under each
+# OpenBLAS kernel (the processor decides which one runs), so its cross validated scores differ
+# between machines: on examples/site_productivity the mean by up to about 1e-3 relative and
+# the spread over the folds by up to about 1e-2 across the five x86-64 kernels. That is
+# inherent to the fit, not a defect, and the chosen method does not change. The documented
+# block was made under the kernel in the middle of that range, within 7e-3 of every other.
+PREDICT_REL_TOL = 1e-2
+PREDICT = "kerteriz predict "
 
 
-def _same_word(expected: str, got: str) -> bool:
+def _same_word(expected: str, got: str, rel_tol: float = REL_TOL) -> bool:
     if expected == got:
         return True
     try:
         a, b = float(expected.rstrip(",.")), float(got.rstrip(",."))
     except ValueError:
         return False
-    return math.isclose(a, b, rel_tol=REL_TOL, abs_tol=1e-9)
+    return math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-9)
 
 
-def same_output(expected: list[str], got: list[str]) -> bool:
-    """Whether the lines match word by word, numbers to :data:`REL_TOL`."""
+def same_output(expected: list[str], got: list[str], rel_tol: float = REL_TOL) -> bool:
+    """Whether the lines match word by word, numbers to ``rel_tol``."""
     if len(expected) != len(got):
         return False
     for e, g in zip(expected, got, strict=True):
         ew, gw = e.split(), g.split()
-        if len(ew) != len(gw) or not all(map(_same_word, ew, gw)):
+        if len(ew) != len(gw):
+            return False
+        if not all(_same_word(a, b, rel_tol) for a, b in zip(ew, gw, strict=True)):
             return False
     return True
 
@@ -113,7 +124,8 @@ def test_documented_output_matches(name, fitted, tmp_path, monkeypatch, capsys):
         got = run(command, capsys)
         if command.startswith(FITTED) and not matches_lock():
             continue  # other library versions than the locked ones: run, but do not compare
-        if not same_output(expected, got):
+        rel_tol = PREDICT_REL_TOL if command.startswith(PREDICT) else REL_TOL
+        if not same_output(expected, got, rel_tol):
             mismatches.append(f"$ {command}\n--- documented\n" + "\n".join(expected))
             mismatches[-1] += "\n--- actual\n" + "\n".join(got)
     assert not mismatches, "\n\n".join(mismatches)

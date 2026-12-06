@@ -98,7 +98,7 @@ def reference(demand):
 
 def _run_under(kernel: str | None) -> dict:
     env = dict(os.environ)
-    env.pop("OPENBLAS_CORETYPE", None)  # tests/conftest.py pins one; here each run sets its own
+    env.pop("OPENBLAS_CORETYPE", None)  # one set outside the tests; here each run sets its own
     if kernel is not None:
         env["OPENBLAS_CORETYPE"] = kernel
     code = f"DATA = {str(DEMAND)!r}\n{RUN}"

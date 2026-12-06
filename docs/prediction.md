@@ -65,6 +65,8 @@ that row is treated as belonging to none of the known categories.
 
 Without a seed, one is drawn and recorded in `p.seed`. The seed fixes the test split, the
 folds and the estimators, so `train(..., seed=p.seed)` gives the same predictor again.
+Scores of the neural method can still differ in the third or fourth digit between machines,
+because its fit depends on how the processor rounds; the chosen method is what to compare.
 
 ## Methods
 

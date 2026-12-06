@@ -65,3 +65,15 @@ def test_numbers_may_move_by_a_hair():
     assert same(old, new)
     assert not same(old, new.replace("10.2", "12.2"))
     assert not same(old, new.replace("h1", "h2"))
+    # a relative tolerance on top, for charts of fits that differ between processor kernels
+    assert not same("<text>6.48</text>", "<text>6.51</text>", tolerance=0)
+    assert same("<text>6.48</text>", "<text>6.51</text>", tolerance=0, relative=1e-2)
+    assert not same("<text>6.48</text>", "<text>6.58</text>", tolerance=0, relative=1e-2)
+
+
+def test_relative_tolerance_only_for_the_model_comparison():
+    script = _script()
+    assert script.RELATIVE_TOLERANCE == {"model_comparison": 1e-2}
+    old, new = '<rect width="119.7"/>', '<rect width="120.3"/>'  # 0.6 apart
+    assert script.same_chart("model_comparison", old, new)
+    assert not script.same_chart("importance", old, new)
