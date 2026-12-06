@@ -113,14 +113,18 @@ def _design(
 # ---------------------------------------------------------------------------
 
 
-def _triangular(x: np.ndarray) -> np.ndarray:
-    """The upper triangular ``R`` of ``x = QR`` (columns), computed block by block so only
-    ``QR_BLOCK_ROWS`` rows are factored at a time; ``Q`` is never formed."""
-    n, k = x.shape
+def _triangular(x: np.ndarray, last: np.ndarray | None = None) -> np.ndarray:
+    """The upper triangular ``R`` of ``x = QR`` (columns), with ``last`` as one more column
+    if given, computed block by block so only ``QR_BLOCK_ROWS`` rows are factored at a time;
+    ``Q`` is never formed and the columns are never copied as a whole."""
+    n = x.shape[0]
+    k = x.shape[1] + (last is not None)
     r = np.zeros((0, k))
     for start in range(0, n, QR_BLOCK_ROWS):
-        block = np.vstack([r, x[start : start + QR_BLOCK_ROWS]])
-        r = np.linalg.qr(block, mode="r")
+        rows = x[start : start + QR_BLOCK_ROWS]
+        if last is not None:
+            rows = np.column_stack([rows, last[start : start + QR_BLOCK_ROWS]])
+        r = np.linalg.qr(np.vstack([r, rows]), mode="r")
     if r.shape[0] < k:  # fewer rows than columns
         r = np.vstack([r, np.zeros((k - r.shape[0], k))])
     return np.triu(r[:k])
@@ -164,7 +168,7 @@ def _ols_qr(sm: Any, yv: pd.Series, design: pd.DataFrame) -> tuple[Any, np.ndarr
     model = sm.OLS(yv, design)
     x = np.asarray(model.exog, dtype=float)
     k = x.shape[1]
-    augmented = _triangular(np.column_stack([x, np.asarray(model.endog, dtype=float)]))
+    augmented = _triangular(x, np.asarray(model.endog, dtype=float))
     r = augmented[:k, :k]
     singular = _full_rank(r)
     if singular is None:
@@ -443,7 +447,8 @@ def regress(
     data = df[[y, *xs]]
     keep = data.notna().all(axis=1)
     dropped = int((~keep).sum())
-    data = data[keep]
+    if dropped:
+        data = data[keep]
 
     event = other = None
     if kind == "linear":
@@ -547,10 +552,13 @@ def regress(
         )
         fitted = pd.Series(prob, index=data.index, name="probability")
         residuals = pd.Series(yv.to_numpy() - prob, index=data.index, name="residual")
-        influence = _logistic_influence(design.to_numpy(dtype=float), yv.to_numpy(), prob)
+        influence = _logistic_influence(
+            np.asarray(model.model.exog, dtype=float), yv.to_numpy(), prob
+        )
 
-    vif = _vif(design)
-    diagnostics = _diagnostics(kind, design, residuals, influence, n, r_inverse)
+    values = np.asarray(model.model.exog, dtype=float)  # the design as the fit holds it
+    vif = _vif(design, values)
+    diagnostics = _diagnostics(kind, design, residuals, influence, n, r_inverse, values)
     encoding = pd.DataFrame(
         [
             {
@@ -624,14 +632,15 @@ def _logistic_influence(x: np.ndarray, y: np.ndarray, prob: np.ndarray) -> _Infl
     return _Influence((_cooks(pearson, 1.0, leverage, x.shape[1]), None), leverage)
 
 
-def _vif(design: pd.DataFrame) -> pd.Series:
+def _vif(design: pd.DataFrame, values: np.ndarray | None = None) -> pd.Series:
     """Variance inflation factor of each non intercept term: ``1 / (1 - R2)`` of that term
     regressed on all the others (intercept included).
 
     That equals the term's centred sum of squares times the diagonal entry of
     ``(X'X)^-1``, which the triangular factor of the design gives without refitting; a
     rank deficient design falls back to statsmodels' refits."""
-    values = design.to_numpy(dtype=float)
+    if values is None:
+        values = design.to_numpy(dtype=float)
     terms = [c for c in design.columns if c != INTERCEPT]
     r = _triangular(values)
     if _full_rank(r) is not None and INTERCEPT in design.columns:
@@ -660,6 +669,7 @@ def _diagnostics(
     influence: Any,
     n: int,
     r_inverse: np.ndarray | None = None,
+    values: np.ndarray | None = None,
 ) -> Diagnostics:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -682,24 +692,26 @@ def _diagnostics(
             resid_normality = normality(pd.DataFrame({"residuals": residuals}), "residuals")
         except StatisticsError:
             resid_normality = None
-        hetero = _breusch_pagan(design, residuals, r_inverse is not None)
+        hetero = _breusch_pagan(design, residuals, r_inverse is not None, values)
     return Diagnostics(resid_normality, hetero, cooks, threshold, influential)
 
 
-def _lagrange_multiplier(design: pd.DataFrame, residuals: pd.Series) -> float:
+def _lagrange_multiplier(x: np.ndarray, residuals: pd.Series) -> float:
     """Koenker's Breusch-Pagan statistic, ``n R2`` of the squared residuals regressed on the
-    design, with the residual sum of squares read off the triangular factor."""
-    x = design.to_numpy(dtype=float)
+    design ``x``, with the residual sum of squares read off the triangular factor."""
     u = residuals.to_numpy(dtype=float) ** 2
     k = x.shape[1]
-    r = _triangular(np.column_stack([x, u]))
+    r = _triangular(x, u)
     rss = float(r[k, k] ** 2)
     tss = float(np.sum((u - u.mean()) ** 2))
     return len(u) * (1 - rss / tss)
 
 
 def _breusch_pagan(
-    design: pd.DataFrame, residuals: pd.Series, by_blocks: bool = True
+    design: pd.DataFrame,
+    residuals: pd.Series,
+    by_blocks: bool = True,
+    values: np.ndarray | None = None,
 ) -> HypothesisTest | None:
     from scipy import stats
     from statsmodels.stats.diagnostic import het_breuschpagan
@@ -709,7 +721,8 @@ def _breusch_pagan(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if by_blocks:
-            lm = _lagrange_multiplier(design, residuals)
+            x = design.to_numpy(dtype=float) if values is None else values
+            lm = _lagrange_multiplier(x, residuals)
             p = float(stats.chi2.sf(lm, design.shape[1] - 1))
         else:
             lm, p, _, _ = het_breuschpagan(residuals.to_numpy(), design.to_numpy())
