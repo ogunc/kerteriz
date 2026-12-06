@@ -361,13 +361,13 @@ print({f"P{p}": round(float(total.ppf(p / 100)), 1) for p in (10, 50, 90)})
 Forecast of demand from 72 values: 12 monthly steps, 2025-01-01 to 2025-12-01.
 Method: arima, ARIMA(0,0,1)(0,1,1)[12] with drift (lowest scaled error on the holdout).
 Holdout of the last 12 values: scaled error 0.353, seasonal naive 1.03 (1 is the typical one step error of the seasonal naive method on the fitted part).
-Step 1 (2025-01-01): 790.9, 95% interval 751.1 to 830.8.
+Step 1 (2025-01-01): 790.9, 95% interval 751 to 830.8.
 Step 12 (2025-12-01): 816.1, 95% interval 775.9 to 856.3.
    step       time   mean  lower  upper
-0     1 2025-01-01  790.9  751.1  830.8
+0     1 2025-01-01  790.9  751.0  830.8
 1     2 2025-02-01  826.0  785.8  866.2
 2     3 2025-03-01  857.9  817.7  898.1
-{'P10': 9698.6, 'P50': 9799.9, 'P90': 9901.5}
+{'P10': 9698.7, 'P50': 9799.4, 'P90': 9899.9}
 ```
 
 `forecast` holds out the last year, lets five methods (naive, seasonal naive, drift,

@@ -17,7 +17,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-# pin the OpenBLAS kernel the tests pin, before NumPy loads, so fitted models match them
+# pin the OpenBLAS kernel the tests pin, before NumPy loads, so the neural network in the
+# prediction charts trains as it does in the tests (the reason is in tests/conftest.py)
 runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests" / "conftest.py"))
 
 import pandas as pd  # noqa: E402
