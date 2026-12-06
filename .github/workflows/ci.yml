@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# the browser runtime the test (pyodide) job runs the suite in, and the Node that hosts it
+env:
+  PYODIDE_VERSION: "314.0.8"
+  NODE_VERSION: "22.23.5"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -57,3 +62,39 @@ jobs:
 
       - name: Tests
         run: .venv/bin/python -m pytest
+
+  # the suite in Pyodide (Python compiled to WebAssembly) under Node, as in a browser
+  test-pyodide:
+    name: test (pyodide)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build the wheel
+        run: uv build --wheel
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Pyodide keeps the packages it downloads next to itself, so this caches them too
+      - name: Cache Pyodide
+        id: pyodide-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules/pyodide
+          key: pyodide-${{ env.PYODIDE_VERSION }}
+
+      - name: Install Pyodide
+        if: steps.pyodide-cache.outputs.cache-hit != 'true'
+        run: npm install --no-save --no-audit --no-fund "pyodide@${PYODIDE_VERSION}"
+
+      - name: Tests
+        run: node scripts/run_pyodide_tests.mjs dist/kerteriz-*.whl

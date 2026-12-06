@@ -47,6 +47,9 @@ coverage.xml
 .DS_Store
 Thumbs.db
 
+# Node, used only by scripts/run_pyodide_tests.mjs
+node_modules/
+
 # Environment files
 .env
 .env.*
