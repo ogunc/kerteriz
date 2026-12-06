@@ -260,6 +260,46 @@ ARIMA_SEASONAL_PQ = ((0, 1), (1, 0))
 SEASONAL_STRENGTH = 0.64  # seasonal difference above this STL seasonal strength
 MIN_TRAIN = 3
 
+# Selection must not depend on the last bits of the arithmetic, which differ between
+# processors and BLAS kernels. Four measures keep it stable:
+#
+# 1. ETS likelihoods can have several local optima. On examples/monthly_demand the training fit
+#    of ETS(A,A,A) has one with alpha 0.19 (AIC 597.85) and a better one with alpha at its lower
+#    bound (AIC 596.27); statsmodels' own start lies between the two, so the AVX-512 and AVX2
+#    kernels reached different ones. Each ETS form is therefore fitted from these fixed starts
+#    (alpha, beta, gamma, phi; None is statsmodels' own start) and the best converged fit kept.
+ETS_STARTS: tuple[tuple[float, float, float, float] | None, ...] = (
+    None,
+    (0.5, 0.05, 0.05, 0.9),
+    (0.001, 0.0001, 0.0001, 0.98),
+)
+ETS_MAX_ITERATIONS = 2000  # statsmodels' default is 1000; damped seasonal fits can need more
+# statsmodels' default for ARIMA is 50, which seasonal fits on monthly data reach (51 for one
+# order on the example); a fit stopped by the cap has not converged
+ARIMA_MAX_ITERATIONS = 500
+#
+# 2. ETS and ARIMA fits run L-BFGS with tighter tolerances than scipy's defaults (factr 1e7,
+#    pgtol 1e-5), which left forecasts of the same model differing by about 1e-5 relative
+#    between kernels on the example; these bring that below 1e-6. Tighter still does not help
+#    (the likelihood's own rounding sets the floor) and makes damped fits stop with an abnormal
+#    line search, so a start that does not converge with these is fitted again with the
+#    defaults before it counts as failed.
+OPTIMIZER_FACTR = 1e3
+OPTIMIZER_PGTOL = 1e-7
+#
+# 3. Candidate model forms whose AIC differ by less than this are a tie, settled by the fixed
+#    preference: fewer parameters first, then the order of the candidate list. Fits of the
+#    same optimum from different starts or on different processors differ by up to about
+#    0.002 in AIC; a difference below 0.01 says nothing about which form fits better (an AIC
+#    difference only starts to matter around 2).
+AIC_TIE_MARGIN = 0.01
+#
+# 4. Methods whose holdout scaled error is within this relative margin of the lowest are a
+#    near tie, settled by the order of METHODS (simpler methods first). The same model scored on
+#    different processors differs by about 2e-5 relative (an ARIMA on the example); 0.1 % is
+#    50 times that and still far below the sampling noise of a holdout of a few values.
+HOLDOUT_TIE_MARGIN = 1e-3
+
 
 def _statsmodels() -> None:
     try:
@@ -414,20 +454,68 @@ def _ets_name(spec: tuple[str | None, bool, str | None]) -> str:
     return f"ETS(A,{t},{'N' if seasonal is None else 'A'})"
 
 
+_TIGHT = {"factr": OPTIMIZER_FACTR, "pgtol": OPTIMIZER_PGTOL}
+
+
+def _converged(result: object) -> bool:
+    retvals = getattr(result, "mle_retvals", None) or {}
+    return bool(retvals.get("converged", False)) and np.isfinite(float(result.aic))  # type: ignore[attr-defined]
+
+
+def _pick(candidates: Sequence[tuple[object, float, int]]) -> object:
+    """The candidate (spec, aic, number of parameters) with the lowest AIC, where those
+    within :data:`AIC_TIE_MARGIN` of it count as tied and the fewest parameters win, then the
+    earliest in the list."""
+    best = min(aic for _, aic, _ in candidates)
+    tied = [
+        (k, i, spec) for i, (spec, aic, k) in enumerate(candidates) if aic <= best + AIC_TIE_MARGIN
+    ]
+    return min(tied, key=lambda t: (t[0], t[1]))[2]
+
+
 def _ets_model(y: np.ndarray, spec: tuple[str | None, bool, str | None], season: int | None):
+    """The best converged fit of one ETS form from the fixed :data:`ETS_STARTS`.
+
+    Raises :class:`_Skip` when no start converges."""
     from statsmodels.tsa.exponential_smoothing.ets import ETSModel
 
     trend, damped, seasonal = spec
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return ETSModel(
+        model = ETSModel(
             pd.Series(y),
             error="add",
             trend=trend,
             damped_trend=damped,
             seasonal=seasonal,
             seasonal_periods=season if seasonal else None,
-        ).fit(disp=False)
+        )
+        fits: list[tuple[object, float, int]] = []
+        error = "did not converge"
+        for start in ETS_STARTS:
+            x = None
+            if start is not None:
+                alpha, beta, gamma, phi = start
+                smoothing = [alpha]
+                smoothing += [beta] if trend else []
+                smoothing += [gamma] if seasonal else []
+                smoothing += [phi] if damped else []
+                x = np.asarray(model.start_params, dtype=float).copy()
+                x[: len(smoothing)] = smoothing
+            for tolerance in (_TIGHT, {}):
+                try:
+                    result = model.fit(
+                        start_params=x, maxiter=ETS_MAX_ITERATIONS, disp=False, **tolerance
+                    )
+                except Exception as exc:  # noqa: BLE001 - a failed start is left out
+                    error = str(exc)
+                    continue
+                if _converged(result):
+                    fits.append((result, float(result.aic), 0))
+                    break
+    if not fits:
+        raise _Skip(f"{_ets_name(spec)} {error} from any of {len(ETS_STARTS)} starting points")
+    return _pick(fits)  # the same parameter count: the lowest AIC, the earliest start on a tie
 
 
 def _fit_ets(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
@@ -438,19 +526,20 @@ def _fit_ets(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
         candidates = [(None, False, None), ("add", False, None), ("add", True, None)]
         if m:
             candidates += [(t, d, "add") for t, d, _ in candidates]
-        best, best_aic, error = None, np.inf, ""
+        fitted: list[tuple[object, float, int]] = []
+        failed: list[str] = []
         for candidate in candidates:
             try:
                 result = _ets_model(y, candidate, m)
-            except Exception as exc:  # noqa: BLE001 - any failed candidate is skipped
-                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 - any failed candidate is left out
+                failed.append(str(exc))
                 continue
-            aic = float(result.aic)
-            if np.isfinite(aic) and aic < best_aic:
-                best, best_aic = candidate, aic
-        if best is None:
-            raise _Skip(f"fit failed: {error}")
-        spec = best
+            fitted.append((candidate, float(result.aic), int(np.size(result.params))))  # type: ignore[attr-defined]
+        if not fitted:
+            raise _Skip(f"fit failed: {'; '.join(failed)}")
+        spec = _pick(fitted)
+        if failed:
+            note = "; ".join([x for x in (note, f"left out {', '.join(failed)}") if x])
     try:
         result = _ets_model(y, spec, m)  # type: ignore[arg-type]
     except Exception as exc:  # noqa: BLE001
@@ -511,16 +600,29 @@ def _differences(y: np.ndarray, m: int | None) -> tuple[int, int]:
 def _arima_model(y: np.ndarray, spec: tuple, m: int | None):
     from statsmodels.tsa.arima.model import ARIMA
 
+    """A converged fit of one ARIMA order: from statsmodels' start, then once more from zero
+    AR and MA coefficients. Raises :class:`_Skip` when neither converges."""
     (p, d, q), (P, D, Q) = spec
     trend = {0: "c", 1: "t"}.get(d + D, "n")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return ARIMA(
+        model = ARIMA(
             y,
             order=(p, d, q),
             seasonal_order=(P, D, Q, m) if m else (0, 0, 0, 0),
             trend=trend,
-        ).fit()
+        )
+        zero = np.asarray(model.start_params, dtype=float).copy()
+        for i, name in enumerate(model.param_names):
+            if name.startswith(("ar.", "ma.")):
+                zero[i] = 0.0
+        for start in (None, zero):
+            for tolerance in (_TIGHT, {}):
+                options = {"maxiter": ARIMA_MAX_ITERATIONS, **tolerance}
+                result = model.fit(start_params=start, method_kwargs=options)
+                if _converged(result):
+                    return result
+    raise _Skip(f"{_arima_name(spec, m)} did not converge from 2 starting points")
 
 
 def _arima_name(spec: tuple, m: int | None) -> str:
@@ -542,21 +644,22 @@ def _fit_arima(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
     if spec is None:
         d, D = _differences(y, m)
         seasonal = ARIMA_SEASONAL_PQ if m else ((0, 0),)
-        best, best_aic, error = None, np.inf, ""
+        fitted: list[tuple[object, float, int]] = []
+        failed: list[str] = []
         for p, q in ARIMA_PQ:
             for P, Q in seasonal:
                 candidate = ((p, d, q), (P, D if m else 0, Q))
                 try:
                     result = _arima_model(y, candidate, m)
                 except Exception as exc:  # noqa: BLE001
-                    error = str(exc)
+                    failed.append(str(exc))
                     continue
-                aic = float(result.aic)
-                if np.isfinite(aic) and aic < best_aic:
-                    best, best_aic = candidate, aic
-        if best is None:
-            raise _Skip(f"fit failed: {error}")
-        spec = best
+                fitted.append((candidate, float(result.aic), int(np.size(result.params))))
+        if not fitted:
+            raise _Skip(f"fit failed: {'; '.join(failed)}")
+        spec = _pick(fitted)
+        if failed:
+            note = "; ".join([x for x in (note, f"left out {', '.join(failed)}") if x])
     try:
         result = _arima_model(y, spec, m)  # type: ignore[arg-type]
     except Exception as exc:  # noqa: BLE001
@@ -585,7 +688,7 @@ _FITTERS = {
 # Accuracy and selection
 # ---------------------------------------------------------------------------
 
-ACCURACY_COLUMNS = ["model", "mae", "rmse", "mape", "mase", "chosen", "skipped", "note"]
+ACCURACY_COLUMNS = ["model", "mae", "rmse", "mape", "mase", "chosen", "near_tie", "skipped", "note"]
 
 
 def accuracy_measures(
@@ -637,6 +740,8 @@ class Forecast:
     ``accuracy`` has one row per method scored on the holdout, and per method skipped with
     its reason; ``chosen`` names the method used for the forecast and ``model`` its form;
     ``auto`` tells whether it won the holdout competition or was named in the call.
+    ``near_tie`` in ``accuracy`` marks the other methods whose scaled error was within
+    :data:`HOLDOUT_TIE_MARGIN` of the lowest, so that the choice between them was close.
     ``diagnostics`` holds the residuals and fitted values of the final fit and a Ljung-Box
     test of the residuals; ``seed`` fixes the simulated paths.
     """
@@ -723,6 +828,12 @@ class Forecast:
         acc = self.accuracy
         chosen = acc.loc[self.chosen]
         how = "lowest scaled error on the holdout" if self.auto else "named in the call"
+        near = [str(k) for k in acc.index[acc["near_tie"].astype(bool)]]
+        if near:
+            how = (
+                f"near tie with {', '.join(near)} on the holdout scaled error (within "
+                f"{HOLDOUT_TIE_MARGIN:.1%}), settled by preferring the simpler method"
+            )
         lines.append(f"Method: {self.chosen}, {self.model} ({how}).")
         bench = _benchmark(s.season)
         if bench not in acc.index or acc.loc[bench, "skipped"]:
@@ -823,7 +934,9 @@ def forecast(
 
     ``method="auto"`` holds out the last ``holdout`` values (default: the horizon, at most
     20 % of the series), fits every method to the rest, scores each on the held out values
-    and chooses the lowest mean absolute scaled error; the chosen model form is then fitted
+    and chooses the lowest mean absolute scaled error (scores within :data:`HOLDOUT_TIE_MARGIN`
+    of the lowest are a near tie, settled by the order of ``METHODS``, simpler methods first,
+    and marked in the ``near_tie`` column); the chosen model form is then fitted
     again to the whole series. A named method (``"naive"``, ``"seasonal_naive"``,
     ``"drift"``, ``"ets"``, ``"arima"``) is used directly, but is still scored on the
     holdout next to the naive benchmarks. Intervals are at ``level``. ``seed`` fixes the
@@ -864,7 +977,7 @@ def forecast(
     fits: dict[str, _Fit] = {}
     for name in candidates:
         row: dict[str, object] = dict.fromkeys(ACCURACY_COLUMNS, None)
-        row.update(model="", chosen=False, skipped="", note="")
+        row.update(model="", chosen=False, near_tie=False, skipped="", note="")
         try:
             fit = _FITTERS[name](train, m)
             mean, _, _ = fit.forecast(holdout, level)
@@ -886,7 +999,12 @@ def forecast(
         if not scored:
             reasons = "; ".join(f"{k}: {r['skipped']}" for k, r in rows.items())
             raise StatisticsError(f"no method could be fitted to the series ({reasons})")
-        chosen = min(scored, key=lambda k: (scored[k], METHODS.index(k)))
+        # scores within the margin of the lowest are a near tie: the simplest method wins
+        lowest = min(scored.values())
+        near = [k for k in scored if scored[k] - lowest <= HOLDOUT_TIE_MARGIN * abs(lowest)]
+        chosen = min(near, key=METHODS.index)
+        for k in near:
+            rows[k]["near_tie"] = k != chosen
     else:
         chosen = method
     spec = fits[chosen].spec if chosen in fits else None
@@ -903,6 +1021,7 @@ def forecast(
     for column in ("mae", "rmse", "mape", "mase"):
         accuracy[column] = accuracy[column].astype(float)
     accuracy["chosen"] = accuracy["chosen"].astype(bool)
+    accuracy["near_tie"] = accuracy["near_tie"].astype(bool)
     scored_first = accuracy["skipped"] == ""
     accuracy = pd.concat(
         [accuracy[scored_first].sort_values("mase", kind="stable"), accuracy[~scored_first]]

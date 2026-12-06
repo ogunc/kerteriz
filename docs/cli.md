@@ -545,21 +545,21 @@ The residuals keep some autocorrelation (Ljung-Box p = 0.033); the intervals may
 
 forecast:
  step       time    mean   lower   upper
-    1 2025-01-01 790.864 756.809 824.919
-    2 2025-02-01 826.011 791.957 860.066
-    3 2025-03-01 857.862 823.807 891.917
-    4 2025-04-01 858.964 824.909 893.019
-    5 2025-05-01  852.53 818.475 886.584
-    6 2025-06-01 850.062 816.008 884.117
+    1 2025-01-01 790.865  756.81  824.92
+    2 2025-02-01 826.011 791.956 860.066
+    3 2025-03-01 857.861 823.806 891.916
+    4 2025-04-01 858.961 824.906 893.016
+    5 2025-05-01 852.528 818.473 886.583
+    6 2025-06-01 850.062 816.007 884.117
 
 accuracy on the holdout:
-                                               model     mae    rmse    mape     mase  chosen skipped note
-method                                                                                                    
-ets                                       ETS(A,A,A) 16.2927 24.3216 2.27744 0.339182    True             
-arima             ARIMA(1,0,0)(0,1,1)[12] with drift   17.21 25.1009 2.39313 0.358279   False             
-naive                                     last value   44.85 56.8488 6.30323 0.933691   False             
-drift           last value plus average change 4.343 58.6031 70.6606 8.19107     1.22   False             
-seasonal_naive            value one season (12) back 63.6167 69.8358 8.38084  1.32438   False             
+                                               model     mae    rmse    mape     mase  chosen  near_tie skipped note
+method                                                                                                              
+ets                                       ETS(A,A,A) 16.2863 24.3148 2.27658  0.33905    True     False             
+arima             ARIMA(1,0,0)(0,1,1)[12] with drift 17.2103 25.1009 2.39317 0.358285   False     False             
+naive                                     last value   44.85 56.8488 6.30323 0.933691   False     False             
+drift           last value plus average change 4.343 58.6031 70.6606 8.19107     1.22   False     False             
+seasonal_naive            value one season (12) back 63.6167 69.8358 8.38084  1.32438   False     False             
 ```
 
 ## predict

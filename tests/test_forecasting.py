@@ -228,7 +228,7 @@ def test_auto_on_a_seasonal_series(demand):
     assert acc.loc[demand.chosen, "mase"] == acc["mase"].min()
     assert demand.holdout == 12
     assert list(acc.columns) == [
-        "model", "mae", "rmse", "mape", "mase", "chosen", "skipped", "note",
+        "model", "mae", "rmse", "mape", "mase", "chosen", "near_tie", "skipped", "note",
     ]  # fmt: skip
 
 
