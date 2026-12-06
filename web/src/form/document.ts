@@ -225,7 +225,8 @@ export function usesName(formula: string, name: string): boolean {
 /** `formula` with every whole word `from` replaced by `to`. */
 export function renameInFormula(formula: string, from: string, to: string): string {
   if (from === "") return formula;
-  return formula.replace(wholeWord(from), to);
+  // a function, so "$" in `to` is not read as a replacement pattern
+  return formula.replace(wholeWord(from), () => to);
 }
 
 /** The outputs whose formula uses `name`. */
