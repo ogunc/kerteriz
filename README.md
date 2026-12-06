@@ -39,6 +39,8 @@ pip install kerteriz[predict] # adds scikit-learn for tabular prediction
 pip install kerteriz[mcp]     # adds the MCP SDK for the server for AI agents
 ```
 
+The engine also runs in a web browser through Pyodide; see [docs/browser.md](docs/browser.md).
+
 ## Command line
 
 Every analysis also runs from a terminal with the `kerteriz` command; add `--json` for one
