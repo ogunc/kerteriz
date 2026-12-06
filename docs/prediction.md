@@ -69,9 +69,30 @@ predicting: that row is treated as belonging to none of the known categories.
 On a large table, everything above runs on a random sample: with more than `TRAIN_ROWS`
 (200000) rows that have a target, `train` draws that many of them with the seed (stratified
 by class for a classification), records `{"rows", "of", "seed"}` in `p.subsample` and in
-`info.json`, and says so in `p.text()`. `max_rows=None` uses every row. Even so, training is
-slow on large samples: on one machine, the default settings took 470 s on a table of 125000
-rows and 10 feature columns, most of it in the forest and the neural network.
+`info.json`, and says so in `p.text()`. `max_rows=None` uses every row.
+
+With more than `COMPARE_ROWS` (10000) training rows, the work of every step is bounded as
+well; each bound is a named constant whose comment gives the measured reason for its size:
+
+- the methods are compared by cross validation on a random sample of `COMPARE_ROWS` training
+  rows (stratified by class), and the chosen method is then fitted to every training row;
+- the neural network stops after at most `NEURAL_MAX_ITER` (200) iterations of its solver,
+  and the linear algebra library runs on one thread, which made it 4.7 times faster;
+- at most `CALIBRATION_ROWS` (10000) training rows are held out for the intervals;
+- the permutation importance shuffles at most `IMPORTANCE_ROWS` (5000) test rows.
+
+`p.row_counts` (also in `info.json`) holds the rows each step used: `comparison`, `final`,
+`calibration`, `test` and `importance`; `p.text()` lists them when a bound applied.
+`train(..., bounded=False)` lifts these bounds. The forest builds its trees on every core
+(on one where the runtime has no threads, as in a browser) and predicts on one, which gives
+the same numbers as one core throughout. Below the bounds nothing else changes.
+
+On one machine, with the default settings, a table of 125000 rows and 10 feature columns
+trained in 12 s (455 s with the bounds lifted before this change, 284 s with them lifted
+now), and tables of 1.25 and 6.2 million rows in 13 s and 19 s. The test error was the same
+with and without the bounds on the 125000 row table, where the linear method won both
+comparisons. Named methods on the 200000 row sample of the larger table took longer: 85 s for
+the forest and 62 s for the neural network, plus 24 s for the forest's importance.
 
 Without a seed, one is drawn and recorded in `p.seed`. The seed fixes the test split, the
 folds and the estimators, so `train(..., seed=p.seed)` gives the same predictor again.
@@ -293,8 +314,9 @@ trust. `info.json` can be read safely without loading anything.
   categories when named), and long text is dropped as an identifier or as having too many
   levels. Turn them into numbers first (for example the month, or the day of the week).
 - **Small to medium data.** Every method is fitted once per fold and the chosen one twice
-  more, which takes seconds for a few thousand rows and minutes for a hundred thousand;
-  there is no early stopping. Tables beyond `TRAIN_ROWS` rows are sampled, see above.
+  more, which takes seconds for a few thousand rows; there is no early stopping. Beyond
+  `COMPARE_ROWS` training rows the steps are bounded and beyond `TRAIN_ROWS` rows the table is
+  sampled, see above.
 - **One target, rows independent.** Rows are split at random, so data ordered in time,
   where the future must be predicted from the past, need [forecasting](forecasting.md)
   instead; random splits there give scores that are too optimistic. Rows that come in

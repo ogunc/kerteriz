@@ -120,6 +120,14 @@ scores come from every value; `refit="all"` fits every family to all values, the
 as `rank_rows=None` and as before the limit existed, and takes minutes on millions of values.
 At or below the limit nothing changes.
 
+On one machine, fitting one column (normal data, loading included) took 5.4 s at 1.25 million
+values and 6.8 s at 6.2 million, against 47 s and 231 s for every family on every value. On
+eight such columns of 1.25 million values the subsample parameters were within 3.1e-3
+standard deviations (mean) and 2.4e-3 relative (standard deviation) of the fit to all values,
+the sampling error of 200000 values; the best family was the same on seven, and on the
+eighth the full fit preferred beta (with both shapes near 270, practically a normal) by 1.1
+AIC points out of 3.5 million.
+
 ## Fitting from percentile estimates
 
 Without data, an expert can often say "10 % chance below 85, median 100, 10 % chance above
