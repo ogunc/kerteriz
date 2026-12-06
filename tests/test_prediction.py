@@ -576,3 +576,149 @@ def test_a_large_table_with_a_date_column_trains_with_defaults():
     assert p.dropped == {"date": "date stored as text"}
     assert p.subsample is None and len(p.rows["test"]) == 25_000
     assert p.test["r_squared"] > 0.7
+
+
+# ---------------------------------------------------------------------------
+# Bounded work on large tables
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def small_bounds(monkeypatch):
+    """The large table bounds scaled down, so a table of 1000 rows takes the bounded route."""
+    import kerteriz.prediction as prediction
+
+    bounds = {
+        "COMPARE_ROWS": 200,
+        "NEURAL_MAX_ITER": 30,
+        "CALIBRATION_ROWS": 90,
+        "IMPORTANCE_ROWS": 70,
+    }
+    for name, value in bounds.items():
+        monkeypatch.setattr(prediction, name, value)
+    return bounds
+
+
+def test_bounded_route_row_counts(small_bounds, tmp_path):
+    p = train(nonlinear(1000, 3), "y", seed=4)
+    assert p.row_counts == {
+        "comparison": 200,
+        "final": 800,
+        "calibration": 90,
+        "test": 200,
+        "importance": 70,
+    }
+    assert len(p.rows["training"]) == 800 and len(p.rows["calibration"]) == 90
+    assert (
+        "Rows used: comparison 200, final fit 800, calibration 90, test 200, importance 70."
+        in p.text()
+    )
+    p.save(tmp_path / "saved")
+    info = json.loads((tmp_path / "saved" / "info.json").read_text())
+    assert info["row_counts"] == p.row_counts
+
+
+def test_bounded_route_bounds_the_neural_network(small_bounds):
+    p = train(linear_data(1000, 2), "y", method="neural", seed=3)
+    assert p._model.named_steps["model"].regressor.max_iter == 30
+
+
+def test_bounded_route_is_reproducible(small_bounds):
+    df = classes_data(1000, 5, 3)
+    a, b = train(df, "label", seed=6, folds=3), train(df, "label", seed=6, folds=3)
+    assert a.row_counts["comparison"] == 200
+    pd.testing.assert_frame_equal(
+        a.comparison.drop(columns="fit_seconds"), b.comparison.drop(columns="fit_seconds")
+    )
+    pd.testing.assert_frame_equal(a.predict(df.head(50)), b.predict(df.head(50)))
+    pd.testing.assert_frame_equal(a.importance(), b.importance())
+
+
+def test_bounded_false_lifts_the_bounds(small_bounds):
+    p = train(nonlinear(1000, 3), "y", seed=4, folds=3, bounded=False)
+    assert p.row_counts == {
+        "comparison": 800,
+        "final": 800,
+        "calibration": 200,
+        "test": 200,
+        "importance": 200,
+    }
+    assert "Rows used" not in p.text()
+
+
+def test_small_tables_take_the_unbounded_route():
+    from kerteriz.prediction import (
+        CALIBRATION_ROWS,
+        COMPARE_ROWS,
+        IMPORTANCE_ROWS,
+        NEURAL_MAX_ITER,
+    )
+
+    assert (COMPARE_ROWS, NEURAL_MAX_ITER, CALIBRATION_ROWS, IMPORTANCE_ROWS) == (
+        10_000,
+        200,
+        10_000,
+        5_000,
+    )
+    df = nonlinear(150, 8)
+    p, q = train(df, "y", seed=2, folds=3), train(df, "y", seed=2, folds=3, bounded=False)
+    assert p.row_counts == {
+        "comparison": 120,
+        "final": 120,
+        "calibration": 30,
+        "test": 30,
+        "importance": 30,
+    }
+    pd.testing.assert_frame_equal(
+        p.comparison.drop(columns="fit_seconds"), q.comparison.drop(columns="fit_seconds")
+    )
+    assert p.test == q.test and "Rows used" not in p.text()
+    np.testing.assert_array_equal(p._residuals, q._residuals)
+
+
+@pytest.mark.parametrize("kind", ["regression", "classification"])
+def test_single_thread_fallback_gives_the_same_predictor(monkeypatch, kind):
+    import kerteriz.prediction as prediction
+
+    df, target = (
+        (nonlinear(150, 9), "y")
+        if kind == "regression"
+        else (
+            classes_data(150, 9, 2),
+            "label",
+        )
+    )
+    threaded = train(df, target, method="forest", seed=1, folds=3)
+    forest = threaded._model.named_steps["model"]
+    assert forest.n_jobs == 1  # cores for fitting only; one for predicting
+    monkeypatch.setattr(prediction, "BROWSER", True)
+    assert prediction._threads() == 1
+    calls = []
+    original = prediction._threads
+    monkeypatch.setattr(prediction, "_threads", lambda: calls.append(1) or original())
+    single = train(df, target, method="forest", seed=1, folds=3)
+    assert calls  # every forest fit asked, and got one thread
+    pd.testing.assert_frame_equal(
+        threaded.comparison.drop(columns="fit_seconds"),
+        single.comparison.drop(columns="fit_seconds"),
+    )
+    pd.testing.assert_frame_equal(threaded.predict(df.head(40)), single.predict(df.head(40)))
+
+
+@pytest.mark.slow
+def test_large_table_uses_the_bounds():
+    df = date_table(125_000, 11)
+    p = train(df, "y", seed=1)
+    assert p.row_counts == {
+        "comparison": 10_000,
+        "final": 100_000,
+        "calibration": 10_000,
+        "test": 25_000,
+        "importance": 5_000,
+    }
+    assert p.test["r_squared"] > 0.7
+    again = train(df, "y", seed=1)
+    pd.testing.assert_frame_equal(
+        p.comparison.drop(columns="fit_seconds"), again.comparison.drop(columns="fit_seconds")
+    )
+    assert p.test == again.test

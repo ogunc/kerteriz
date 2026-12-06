@@ -343,3 +343,107 @@ def test_large_column_ranked_on_a_subsample_finds_the_full_fit_best():
     full = fit(x, rank_rows=None)
     assert sampled.best_name == full.best_name == "lognormal"
     assert sampled.best.params == full.best.params
+
+
+# -- parameters from the subsample, refit options ------------------------------------------
+
+
+@pytest.fixture
+def fit_sizes(monkeypatch):
+    """The number of values every family fit is given."""
+    import dataclasses
+
+    from kerteriz import fitting
+
+    sizes: list[tuple[str, int]] = []
+    families = dict(fitting._FAMILIES)
+    for name, family in families.items():
+
+        def spy(x, _fit=family.fit, _name=name):
+            sizes.append((_name, x.size))
+            return _fit(x)
+
+        families[name] = dataclasses.replace(family, fit=spy)
+    monkeypatch.setattr(fitting, "_FAMILIES", families)
+    return sizes
+
+
+SUBSAMPLE_X = np.random.default_rng(8).lognormal(1.0, 0.6, 6000)
+
+
+def test_default_above_the_limit_fits_nothing_to_all_values(fit_sizes):
+    from kerteriz.fitting import _FAMILIES, _goodness
+
+    result = fit(SUBSAMPLE_X, rank_rows=1500)
+    assert fit_sizes and all(size == 1500 for _, size in fit_sizes)
+    sub = result.subsample
+    assert sub["size"] == 1500 and sub["seed"] == 0
+    assert sub["refit"] is None and sub["refitted"] == []
+    table = result.table
+    assert table[table["skipped"].isna()]["subsample"].all()
+    best = result.best_name
+    assert best == "lognormal"
+    expected = _goodness(_FAMILIES[best], SUBSAMPLE_X, result._fits[best][1])
+    assert table.loc[best, "statistic_all"] == sub["statistic_all"] == expected["statistic"]
+    assert table.loc[best, "p_value_all"] == sub["p_value_all"] == expected["p_value"]
+    assert table.drop(index=best)[["statistic_all", "p_value_all"]].isna().all().all()
+    columns = list(table.columns)
+    assert columns.index("statistic_all") == columns.index("p_value") + 1
+    assert list(table["rank"].dropna()) == list(range(1, int(table["rank"].max()) + 1))
+    assert table["aic"].dropna().is_monotonic_increasing
+    assert result.values.size == SUBSAMPLE_X.size
+
+
+def test_refit_best_fits_only_the_best_family_to_all_values(fit_sizes):
+    result = fit(SUBSAMPLE_X, rank_rows=1500, refit="best")
+    on_all = [name for name, size in fit_sizes if size == SUBSAMPLE_X.size]
+    assert on_all == [result.best_name] == result.subsample["refitted"]
+    row = result.table.loc[result.best_name]
+    assert not row["subsample"]
+    full = fit(SUBSAMPLE_X, candidates=result.best_name, rank_rows=None)
+    assert result.best.params == full.best.params
+    assert row["aic"] == full.table.loc[result.best_name, "aic"]
+    assert row["statistic_all"] == row["statistic"]
+
+
+def test_refit_all_is_the_full_fit():
+    every = fit(SUBSAMPLE_X, rank_rows=1500, refit="all")
+    old = fit(SUBSAMPLE_X, rank_rows=None)
+    pd.testing.assert_frame_equal(every.table, old.table)
+    assert every.subsample is None and every.best.params == old.best.params
+
+
+@pytest.mark.parametrize("refit", [None, "best", "all"])
+def test_refit_changes_nothing_at_or_below_the_limit(refit):
+    x = np.random.default_rng(4).gamma(2.0, 3.0, 400)
+    pd.testing.assert_frame_equal(fit(x, refit=refit).table, fit(x, rank_rows=None).table)
+    pd.testing.assert_frame_equal(fit(x, rank_rows=400, refit=refit).table, fit(x).table)
+
+
+@pytest.mark.parametrize("bad", ["three", 3, True, ["best"]])
+def test_refit_must_be_a_known_option(bad):
+    with pytest.raises(ValueError, match="refit"):
+        fit(np.arange(10.0), refit=bad)
+
+
+def test_fit_command_reports_the_subsample_route(tmp_path, monkeypatch):
+    import functools
+
+    from kerteriz import commands, fitting
+
+    monkeypatch.setattr(fitting, "fit", functools.partial(fitting.fit, rank_rows=1500))
+    path = tmp_path / "x.csv"
+    pd.DataFrame({"x": SUBSAMPLE_X}).to_csv(path, index=False)
+    doc = commands.fit(str(path), column="x", refit="best")
+    assert doc["subsample"]["refitted"] == ["lognormal"]
+    assert "statistic_all" in doc["subsample"]
+
+
+@pytest.mark.slow
+def test_large_column_default_keeps_the_best_family_of_the_refit():
+    x = np.random.default_rng(12).lognormal(2.0, 0.5, 500_000)
+    default, best = fit(x), fit(x, refit="best")
+    assert default.best_name == best.best_name == "lognormal"
+    for a, b in zip(default.best.params.values(), best.best.params.values(), strict=True):
+        assert a == pytest.approx(b, rel=1e-2)
+    assert default.subsample["statistic_all"] < 0.01
