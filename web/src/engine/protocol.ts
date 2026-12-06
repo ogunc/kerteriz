@@ -1,0 +1,52 @@
+// The messages between the page (WorkerEngine) and the engine worker (worker.ts).
+
+/** The error part of the engine's JSON error document, `{"error": {"type", "message"}}`. */
+export interface ErrorInfo {
+  type: string;
+  message: string;
+}
+
+/** Where loading the engine is: a stage name, the fraction done, and the bytes downloaded. */
+export interface Progress {
+  stage: string;
+  /** 0 to 1, over the whole load */
+  fraction: number;
+  /** bytes of the engine files downloaded so far */
+  loaded: number;
+  /** bytes of all the engine files */
+  total: number;
+}
+
+/** A YAML file from the repository's examples, as the engine sees it. */
+export interface ExampleFile {
+  /** a short name: the folder, and the file name when it is not model.yaml */
+  name: string;
+  /** the path in the engine's file system, to pass as `file` to a command */
+  path: string;
+  /** model, tree, diagram or schedule */
+  kind: string;
+}
+
+/** What the engine reports once it is ready. */
+export interface EngineInfo {
+  pyodide: string;
+  python: string;
+  kerteriz: string;
+  examples: ExampleFile[];
+  /** seconds from the start of loading to ready */
+  seconds: number;
+}
+
+export type Request =
+  | { id: number; type: "execute"; command: string; args: Record<string, unknown> }
+  | { id: number; type: "writeFile"; path: string; data: string | Uint8Array }
+  | { id: number; type: "readFile"; path: string; encoding: "utf8" | "binary" };
+
+export type ToWorker = { type: "init"; engineUrl: string } | Request;
+
+export type FromWorker =
+  | ({ type: "progress" } & Progress)
+  | { type: "ready"; info: EngineInfo }
+  | { type: "failed"; error: ErrorInfo }
+  | { type: "result"; id: number; ok: true; value: unknown }
+  | { type: "result"; id: number; ok: false; error: ErrorInfo };
