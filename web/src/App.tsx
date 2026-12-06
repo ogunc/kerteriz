@@ -8,12 +8,15 @@ import { browserDraftStore, type DraftStore } from "./draft";
 import { megabytes } from "./format";
 import { fileName } from "./modelText";
 import { blockedBecause, DEFAULT_SETTINGS, IDLE, parseSettings, runReducer } from "./run";
+import type { CatalogType } from "./form/document";
+import { FormView } from "./screen/FormView";
 import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
 import { Tabs } from "./screen/Tabs";
 import { useValidation } from "./screen/useValidation";
 import { ValidationStatus } from "./screen/ValidationStatus";
+import { browserViewStore, type View, type ViewStore } from "./view";
 
 type Load =
   | { state: "loading"; progress: Progress | undefined }
@@ -30,10 +33,12 @@ const REPLACE_QUESTION =
 export function App({
   start = startBrowserEngine,
   drafts = defaultDrafts,
+  views = defaultViews,
   confirm = (question: string) => window.confirm(question),
 }: {
   start?: () => Engine;
   drafts?: DraftStore;
+  views?: ViewStore;
   confirm?: (question: string) => boolean;
 }) {
   const [load, setLoad] = useState<Load>({ state: "loading", progress: undefined });
@@ -48,6 +53,9 @@ export function App({
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [run, dispatch] = useReducer(runReducer, IDLE);
   const runs = useRef(0);
+  const [view, setView] = useState<View>(() => views.load());
+  // the distribution types, from the engine once it is ready; kept while it reloads
+  const [catalog, setCatalog] = useState<CatalogType[]>();
 
   useEffect(() => {
     const engine = start();
@@ -92,6 +100,20 @@ export function App({
       current = false;
     };
   }, [engine, examples, text]);
+
+  useEffect(() => {
+    if (!engine || catalog) return;
+    let current = true;
+    engine.execute("distribution_catalog").then(
+      (answer) => {
+        if (current) setCatalog(answer.types as CatalogType[]);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [engine, catalog]);
 
   const checked = useValidation(engine, text);
   const statusId = useId();
@@ -200,6 +222,26 @@ export function App({
                     onDownload={() => {
                       setSaved(text);
                     }}
+                    view={view}
+                    onView={(next) => {
+                      setView(next);
+                      views.save(next);
+                    }}
+                    form={
+                      <FormView
+                        engine={engine}
+                        text={text}
+                        catalog={catalog}
+                        onText={(next) => {
+                          edit(next);
+                        }}
+                        onShowText={() => {
+                          setView("text");
+                          views.save("text");
+                        }}
+                        confirm={confirm}
+                      />
+                    }
                     editorProps={{
                       markedLine:
                         checked.validation.state === "invalid"
@@ -245,6 +287,7 @@ export function App({
 }
 
 const defaultDrafts = browserDraftStore();
+const defaultViews = browserViewStore();
 
 function asEngineError(error: unknown): EngineError {
   if (error instanceof EngineError) return error;

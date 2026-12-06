@@ -1,7 +1,9 @@
-// The Model tab: the model text with its examples menu, Open and Download.
+// The Model tab: the model in the Form or the Text view, with its examples menu, Open and
+// Download.
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { ExampleFile } from "../engine/engine";
+import type { View } from "../view";
 import { ModelEditor } from "./ModelEditor";
 
 export function ModelTab({
@@ -15,6 +17,9 @@ export function ModelTab({
   onDownload,
   children,
   editorProps,
+  view = "text",
+  onView,
+  form,
 }: {
   text: string;
   onText: (text: string) => void;
@@ -32,6 +37,11 @@ export function ModelTab({
   /** what follows the editor: the validation status and the run controls */
   children?: ReactNode;
   editorProps?: { markedLine?: number | undefined; describedBy?: string };
+  /** which view shows the model */
+  view?: View;
+  onView?: (view: View) => void;
+  /** the Form view, shown instead of the text in the form view */
+  form?: ReactNode;
 }) {
   const id = useId();
   const models = examples.filter((example) => example.kind === "model");
@@ -116,20 +126,45 @@ export function ModelTab({
           </button>
         </div>
       </div>
-      <label htmlFor={`${id}-text`} className="editor-label">
-        Model YAML
-      </label>
-      <p id={`${id}-keys`} className="hint">
-        Tab inserts two spaces. Press Escape, then Tab, to move on from the editor. The text is kept
-        in this browser only.
-      </p>
-      <ModelEditor
-        id={`${id}-text`}
-        value={text}
-        onChange={onText}
-        markedLine={editorProps?.markedLine}
-        describedBy={[`${id}-keys`, editorProps?.describedBy].filter(Boolean).join(" ")}
-      />
+      {onView && (
+        <fieldset className="view-switch">
+          <legend>View</legend>
+          {(["form", "text"] as const).map((v) => (
+            <label key={v}>
+              <input
+                type="radio"
+                name={`${id}-view`}
+                value={v}
+                checked={view === v}
+                onChange={() => {
+                  onView(v);
+                }}
+              />
+              {v === "form" ? "Form" : "Text"}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {view === "form" && form !== undefined ? (
+        form
+      ) : (
+        <>
+          <label htmlFor={`${id}-text`} className="editor-label">
+            Model YAML
+          </label>
+          <p id={`${id}-keys`} className="hint">
+            Tab inserts two spaces. Press Escape, then Tab, to move on from the editor. The text is
+            kept in this browser only.
+          </p>
+          <ModelEditor
+            id={`${id}-text`}
+            value={text}
+            onChange={onText}
+            markedLine={editorProps?.markedLine}
+            describedBy={[`${id}-keys`, editorProps?.describedBy].filter(Boolean).join(" ")}
+          />
+        </>
+      )}
       {children}
     </section>
   );
