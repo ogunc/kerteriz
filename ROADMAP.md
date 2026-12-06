@@ -24,7 +24,7 @@ one slice and marks it done here when it finishes.
 - [x] S11 Statistics and regression
 - [x] S11b Forecasting
 - [x] S11c Stable forecast method selection
-- [ ] S11d Test suite speed and kernel pin removal
+- [x] S11d Test suite speed and kernel pin removal
 - [x] S12 Tabular prediction
 - [x] S13 CLI
 - [x] S14 MCP server for AI agents
