@@ -35,8 +35,7 @@ one slice and marks it done here when it finishes.
 - [x] S15b-1 Web app shell with the browser engine
 - [x] S15b-2 Model editor and simulation screen
 - [x] S15b-2b Form based model editor
-  - [ ] Rename an input in correlation pairs too, not only in formulas
-- [ ] S15b-2c Distribution preview and correlation form
+- [x] S15b-2c Distribution preview and correlation form
 - [ ] S15b-2d Input from estimates (percentiles to a distribution)
 - [ ] S15b-3 Results: sensitivity, charts, report download
 - [ ] S15b-4 Data files and fitting

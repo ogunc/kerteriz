@@ -16,7 +16,8 @@ The page has two tabs, **Model** and **Results**. Arrow keys move between them w
 the focus.
 
 **Model** holds the model text, in the YAML format of [model.md](model.md). The **View**
-switch above it shows the model as a **Form** or as **Text**; the page remembers the choice.
+switch above it shows the model as a **Form** or as **Text**. A first visit opens the Form;
+after that the page remembers the choice.
 Both show the same model: the text is the one stored form, and the form is a view of it (see
 [The Form view](#the-form-view)).
 
@@ -57,6 +58,29 @@ The form builds a model without writing YAML:
   also take optional `lower` and `upper` truncation bounds. Changing the kind keeps the
   parameters of the same name and fills the others from an example. A new input starts as a
   PERT.
+- **Preview**: next to the fields of each distribution input are a small chart of its shape
+  (the density curve, or a bar per value for a discrete type, with markers at P5, P50 and
+  P95) and one line of numbers: mean, std, P5, P50 and P95. It is drawn by the engine
+  (`preview_distribution`) a quarter of a second after typing pauses, and only the answer to
+  the latest parameters is shown, so a slow answer never overwrites a newer one. While
+  parameters are missing or break a rule of the type (such as `mode must be at most high`),
+  the preview says so instead, or gives the engine's message, and the field it names is
+  described by it. For screen readers the chart is an image whose text alternative gives the
+  range and the numbers. Fixed numbers have no preview.
+- **Correlations**: rank correlations between uncertain inputs (see
+  [correlation.md](correlation.md)), after Inputs. A grid has the uncertain inputs as rows and
+  columns: the cells above the diagonal take a value from -1 to 1, the lower half mirrors them
+  and the diagonal is 1; an empty cell means 0. It is a table with row and column headers, and
+  Tab moves through its cells. With more than 8 uncertain inputs (or a pair naming an input
+  that is not an uncertain one) the section is a list of pairs, each with two inputs and a
+  value. **Method** chooses Iman-Conover, the Gaussian copula or the t copula, each with a
+  one line description; the t copula adds **Degrees of freedom**. **Adjust** runs an
+  impossible matrix with the nearest valid one. The section writes the model's
+  `correlations` with the non zero pairs only, and no section without pairs. Whether the
+  matrix is valid is the engine's call: its message is shown at the section, with a pointer to
+  Adjust when the pairs contradict each other. Fixed numbers are not in the grid; making a
+  correlated input a fixed number, or removing it, asks before removing its pairs, and
+  renaming an input renames it in its pairs.
 - **Outputs**: one row per output, with its name and its formula. Under the formula are the
   names it can use (inputs, decisions and the other outputs), the functions and the operators
   of [model.md](model.md#output-formulas).
@@ -73,8 +97,9 @@ What stays in the Text view:
 - Inputs fitted to a data column (`type: fit`), empirical inputs that read a data column and
   inputs with keys the form does not know are shown read only, with a note; they keep their
   place among the rows.
-- The `data`, `correlations`, `decisions` and `optimize` sections, and any other key, are kept
-  exactly as they are and listed under **Edited in the Text view**.
+- The `data`, `decisions` and `optimize` sections, and any other key, are kept exactly as they
+  are and listed under **Edited in the Text view**; so is a `correlations` section in a form
+  the grid does not cover (such as pairs written as lists).
 
 How the two views stay in step:
 
@@ -157,8 +182,8 @@ npm run format      # rewrite the files in Prettier's style
 ```
 
 The end to end test ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
-from a server it starts and stops itself and checks the screen in headless Chromium: the draft
-survives a reload; a broken model shows the engine's error, marks its line and disables Run,
+from a server it starts and stops itself and checks the screen in headless Chromium: a first
+visit opens the Form view; the draft survives a reload; a broken model shows the engine's error, marks its line and disables Run,
 and fixing it enables Run; a run of `project_cost` with seed 1 and the question
 `total > 250` shows the same probability and mean of `total` as the repository's Python for
 the same run; the cumulative curve replaces the histogram; Download gives exactly the editor
@@ -168,7 +193,12 @@ them), checks a run with seed 1 against Python's mean, checks that the text it w
 Python as the same model, that a parameter edited in the text shows in the form, that a broken
 formula shows its error at its row, that the comment warning comes once and Cancel leaves the
 text unchanged, and that a form edit of `project_cost` keeps its `data` and `correlations`
-sections. It fails if
+sections, and shows its pair in the correlation grid. Then a PERT input shows the preview
+numbers Python gives, changing `high` changes them, and an invalid `mode` shows the reason; one
+correlation set in the grid and run with seed 1 gives, in Python on the downloaded model, an
+achieved rank correlation within 0.02 of the target; an impossible three input matrix shows the
+engine's message and Adjust makes it run; and renaming a correlated input keeps its pair. It
+fails if
 the page requests anything from another origin. It
 needs Chromium for Playwright (`npx playwright install chromium`) and `uv sync` in the
 repository root. The CI job `web` runs all of these.
@@ -179,12 +209,13 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 
 | What | Measured |
 |---|---|
-| The page itself (HTML, JavaScript, CSS) | 0.29 MB, 0.09 MB compressed |
+| The page itself (HTML, JavaScript, CSS) | 0.30 MB, 0.09 MB compressed |
 | The engine files | 48.0 MB, 40.2 MB compressed |
 | From opening the page to ready (download, start, install, imports) | about 12 to 21 s |
 | First simulation of `project_cost`, 10 000 samples, with its chart | about 1 s |
 | From a pause in typing to the validation answer (400 ms of it the pause) | about 0.5 to 0.8 s |
 | From a change in the Form view to the validation status (a model without data) | about 40 ms |
+| From a parameter edit to the updated preview (250 ms of it the pause) | about 0.3 s |
 
 The browser caches the engine files, so a second visit skips the download.
 
@@ -218,11 +249,15 @@ interface Engine {
   screens validate and run the editor's text with `content` and `base_dir:
   "/home/pyodide/models"` (`MODEL_FOLDER` in [protocol.ts](../web/src/engine/protocol.ts)),
   a folder the worker fills with the data files of the example models.
-- Three commands serve the Form view and are not on the command line or the MCP server:
+- Four commands serve the Form view and are not on the command line or the MCP server:
   `model_to_document` (`content`, `base_dir`: the dict form as `document`, `has_comments`
   and `validation`), `model_from_document` (`document`, `base_dir`: the text as `content`,
-  written as `Model.to_yaml` writes it, and `validation`) and `distribution_catalog` (the
-  `types` of `kerteriz.distribution_catalog()`, see [distributions.md](distributions.md)).
+  written as `Model.to_yaml` writes it, and `validation`), `distribution_catalog` (the
+  `types` of `kerteriz.distribution_catalog()`, see [distributions.md](distributions.md)) and
+  `preview_distribution` (`distribution`, a distribution dict: its `mean`, `std`, `p5`, `p50`,
+  `p95`, its `support` as `lower` and `upper`, `null` where unbounded, `infinite` naming a mean
+  or std that is infinite, which is then `null`, and `svg`, the compact chart of
+  `Distribution.chart`; parameters that make no distribution are an error).
   `validation` is what `validate` gives for that text: `valid` with `kind`, `name` and
   `counts`, or not `valid` with the `error` of its JSON error document. A document that is not
   a valid model still gets its text, so the form can keep editing it.

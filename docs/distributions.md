@@ -7,6 +7,8 @@ methods:
 - `ppf(u)`: inverse cdf, vectorized over NumPy arrays
 - `cdf(x)`: cumulative distribution function, vectorized over NumPy arrays
 - `mean()`, `std()`
+- `support()`: the lowest and highest possible values, `-inf` or `inf` where unbounded
+- `chart(compact=False, title=None)`: the shape of the distribution (see [Charts](#charts))
 - `to_dict()`: plain dict form; `kerteriz.from_dict(d)` rebuilds the distribution
 
 Invalid parameters raise `ValueError`.
@@ -98,6 +100,27 @@ from kerteriz import Normal
 d = Normal(100, 15, lower=90)
 d.to_dict()  # {"type": "normal", "mean": 100.0, "std": 15.0, "lower": 90.0}
 d.mean()  # computed numerically for truncated distributions
+```
+
+### Charts
+
+`d.chart()` draws the shape of a distribution as a `kerteriz.charts.Chart` (SVG text, see
+[reports.md](reports.md)): the density curve of a continuous type, or a bar per value with its
+probability for a discrete one, with dashed markers at the 5th, 50th and 95th percentiles.
+The curve covers the support where it is finite and the 0.1 to 99.9 percentiles otherwise; it
+comes from differences of the cdf, so truncated distributions and the metalog are drawn the
+same way. An empirical or discrete distribution with more than 200 distinct values is shown as
+40 bins. `chart.data` holds the points drawn (`x` with `density` or `probability`) and, in its
+`attrs`, the percentiles, the mean and the std.
+
+`d.chart(compact=True)` gives a small figure (240 by 110 pixels) without title and axis
+titles, for a form; the web app shows it next to each distribution input. Its SVG title and
+description still name the distribution and its numbers.
+
+```python
+from kerteriz import PERT
+
+PERT(10, 20, 40).chart().save("pert.svg")
 ```
 
 ## Sampling
