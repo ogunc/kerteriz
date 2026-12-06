@@ -9,6 +9,7 @@ import statsmodels.api as sm
 from scipy import stats
 
 from kerteriz import Normal, Regression, StatisticsError, regress
+from platforms import needs_native
 
 SITE = Path(__file__).parents[1] / "examples" / "site_productivity" / "data.csv"
 X = ["crew_size", "experience_years", "temperature_c", "shift"]
@@ -350,6 +351,7 @@ def test_missing_statsmodels_raises_with_install_hint(monkeypatch, site):
     assert normality(site, "output_m2").name.startswith("Shapiro-Wilk")
 
 
+@needs_native
 def test_package_imports_without_statsmodels():
     code = "\n".join(
         [

@@ -24,6 +24,7 @@ from kerteriz import (
     tornado,
 )
 from kerteriz.cli import CliError, detect_kind, main, to_jsonable
+from platforms import needs_native
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
@@ -668,6 +669,7 @@ def test_version_and_help(capsys):
 # ---------------------------------------------------------------------------
 
 
+@needs_native
 def test_installed_entry_point():
     exe = shutil.which("kerteriz", path=str(Path(sys.executable).parent))
     assert exe is not None, "the kerteriz entry point is not installed"
@@ -680,6 +682,7 @@ def test_installed_entry_point():
     assert bad.returncode == 2 and bad.stderr.startswith("error: file not found")
 
 
+@needs_native
 def test_python_dash_m():
     out = subprocess.run(
         [sys.executable, "-m", "kerteriz", "validate", SCHEDULE],
@@ -691,6 +694,7 @@ def test_python_dash_m():
     assert "valid schedule file" in out.stdout
 
 
+@needs_native
 def test_version_imports_nothing_heavy():
     code = (
         "import sys\n"

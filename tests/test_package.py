@@ -5,8 +5,10 @@ import sys
 import pytest
 
 import kerteriz
+from platforms import needs_native
 
 
+@needs_native
 def test_import_does_not_load_heavy_modules():
     code = (
         "import sys, kerteriz; "

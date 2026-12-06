@@ -15,8 +15,13 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import anyio
 import pytest
+
+from platforms import skip_module_in_browser
+
+skip_module_in_browser()
+
+import anyio  # noqa: E402
 
 pytest.importorskip("mcp")
 
