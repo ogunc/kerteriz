@@ -581,6 +581,14 @@ async function main() {
       .locator('[data-testid="input-row"][data-name="rate"]')
       .getByRole("textbox", { name: "Value", exact: true })
       .fill("13");
+    // the status was valid before the edit too: wait for the text the edit writes
+    await page.waitForFunction(
+      () => localStorage.getItem("kerteriz.draft")?.includes("rate: 13"),
+      null,
+      {
+        timeout: CHECK_TIMEOUT,
+      },
+    );
     await answer("Valid model project_cost");
     const afterEdit = await showText();
     const sections = parsedSections(project, afterEdit, ["data", "correlations"]);
