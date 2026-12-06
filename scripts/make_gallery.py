@@ -14,7 +14,8 @@ from __future__ import annotations
 import re
 import runpy
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from functools import cache
 from pathlib import Path
 
 # pin the OpenBLAS kernel the tests pin, before NumPy loads, so the neural network in the
@@ -32,55 +33,91 @@ IMAGES = ROOT / "docs" / "images"
 SAMPLES = 5000
 
 
-def gallery() -> dict[str, Chart]:
-    """The gallery's charts by file name (without .svg)."""
+def gallery(names: Collection[str] | None = None) -> dict[str, Chart]:
+    """The gallery's charts by file name (without .svg); only those in ``names`` if given.
+
+    What the charts are drawn from is made when a chart first needs it, so a subset that
+    leaves out the forecast and prediction charts fits no forecasting or prediction model."""
     from kerteriz.sensitivity import sobol
 
-    model = kz.Model.from_yaml(EXAMPLES / "project_cost" / "model.yaml")
-    result = kz.simulate(model, SAMPLES, seed=1)
-    orders = kz.Model.from_yaml(EXAMPLES / "order_quantity" / "model.yaml")
-    tree = kz.DecisionTree.from_yaml(EXAMPLES / "drill_or_not" / "tree.yaml")
-    diagram = kz.InfluenceDiagram.from_yaml(EXAMPLES / "drill_or_not" / "diagram.yaml")
-    schedule = kz.Schedule.from_yaml(EXAMPLES / "small_build" / "schedule.yaml")
-    plan = schedule.simulate(SAMPLES, seed=1)
-    history = pd.read_csv(EXAMPLES / "project_cost" / "data" / "history.csv")
-    site = pd.read_csv(EXAMPLES / "site_productivity" / "data.csv")
-    demand = kz.forecast(EXAMPLES / "monthly_demand" / "data.csv", "demand", time="month", seed=7)
-    fit = kz.fit(history["delay_days"])
-    predictor = kz.train(site, "output_m2", seed=1)
+    @cache
+    def result():
+        return kz.simulate(model(), SAMPLES, seed=1)
+
+    @cache
+    def model():
+        return kz.Model.from_yaml(EXAMPLES / "project_cost" / "model.yaml")
+
+    @cache
+    def orders():
+        return kz.Model.from_yaml(EXAMPLES / "order_quantity" / "model.yaml")
+
+    @cache
+    def tree():
+        return kz.DecisionTree.from_yaml(EXAMPLES / "drill_or_not" / "tree.yaml")
+
+    @cache
+    def plan():
+        schedule = kz.Schedule.from_yaml(EXAMPLES / "small_build" / "schedule.yaml")
+        return schedule.simulate(SAMPLES, seed=1)
+
+    @cache
+    def site():
+        return pd.read_csv(EXAMPLES / "site_productivity" / "data.csv")
+
+    @cache
+    def demand():
+        data = EXAMPLES / "monthly_demand" / "data.csv"
+        return kz.forecast(data, "demand", time="month", seed=7)
+
+    @cache
+    def fit():
+        history = pd.read_csv(EXAMPLES / "project_cost" / "data" / "history.csv")
+        return kz.fit(history["delay_days"])
+
+    @cache
+    def predictor():
+        return kz.train(site(), "output_m2", seed=1)
+
     makers: dict[str, Callable[[], Chart]] = {
-        "histogram": lambda: result.chart("total", target=250),
-        "cumulative": lambda: result.chart("total", kind="cumulative"),
-        "overlay": lambda: result.chart(
-            "total", kind="overlay", compare=[kz.simulate(model, SAMPLES, seed=2, method="mc")]
+        "histogram": lambda: result().chart("total", target=250),
+        "cumulative": lambda: result().chart("total", kind="cumulative"),
+        "overlay": lambda: result().chart(
+            "total", kind="overlay", compare=[kz.simulate(model(), SAMPLES, seed=2, method="mc")]
         ),
-        "convergence": lambda: result.chart("total", kind="convergence"),
-        "scatter": lambda: result.chart("labour", kind="scatter", y="total"),
-        "tornado": lambda: result.chart("total", kind="tornado"),
-        "contribution": lambda: result.chart("total", kind="contribution"),
-        "spider": lambda: result.chart("total", kind="spider"),
+        "convergence": lambda: result().chart("total", kind="convergence"),
+        "scatter": lambda: result().chart("labour", kind="scatter", y="total"),
+        "tornado": lambda: result().chart("total", kind="tornado"),
+        "contribution": lambda: result().chart("total", kind="contribution"),
+        "spider": lambda: result().chart("total", kind="spider"),
         "sobol": lambda: sobol(
-            orders.with_decisions({"order_quantity": 500}), "profit", n=256, seed=1
+            orders().with_decisions({"order_quantity": 500}), "profit", n=256, seed=1
         ).chart(),
-        "fit_density": lambda: fit.chart(name="delay_days"),
-        "fit_quantile": lambda: fit.chart("quantile", name="delay_days"),
-        "optimization_history": lambda: kz.optimize(orders, n=1000, seed=1).chart(),
-        "frontier": lambda: kz.frontier(orders, "std(profit)", 5, n=1000, seed=1).chart(),
-        "tree": lambda: tree.chart(),
-        "risk_profile": lambda: tree.chart("risk_profile"),
-        "diagram": lambda: diagram.chart(),
-        "schedule_bars": lambda: plan.chart("bars"),
-        "schedule_criticality": lambda: plan.chart("criticality"),
-        "schedule_finish": lambda: plan.chart("finish"),
-        "forecast": lambda: demand.chart(),
-        "forecast_holdout": lambda: demand.chart("holdout"),
+        "fit_density": lambda: fit().chart(name="delay_days"),
+        "fit_quantile": lambda: fit().chart("quantile", name="delay_days"),
+        "optimization_history": lambda: kz.optimize(orders(), n=1000, seed=1).chart(),
+        "frontier": lambda: kz.frontier(orders(), "std(profit)", 5, n=1000, seed=1).chart(),
+        "tree": lambda: tree().chart(),
+        "risk_profile": lambda: tree().chart("risk_profile"),
+        "diagram": lambda: kz.InfluenceDiagram.from_yaml(
+            EXAMPLES / "drill_or_not" / "diagram.yaml"
+        ).chart(),
+        "schedule_bars": lambda: plan().chart("bars"),
+        "schedule_criticality": lambda: plan().chart("criticality"),
+        "schedule_finish": lambda: plan().chart("finish"),
+        "forecast": lambda: demand().chart(),
+        "forecast_holdout": lambda: demand().chart("holdout"),
         "regression": lambda: kz.regress(
-            site, "output_m2", ["crew_size", "experience_years", "temperature_c", "shift"]
+            site(), "output_m2", ["crew_size", "experience_years", "temperature_c", "shift"]
         ).chart(),
-        "importance": lambda: predictor.chart(),
-        "model_comparison": lambda: predictor.chart("comparison"),
+        "importance": lambda: predictor().chart(),
+        "model_comparison": lambda: predictor().chart("comparison"),
     }
-    return {name: make() for name, make in makers.items()}
+    if names is not None:
+        unknown = set(names) - set(makers)
+        if unknown:
+            raise ValueError(f"no such gallery chart: {', '.join(sorted(unknown))}")
+    return {name: make() for name, make in makers.items() if names is None or name in names}
 
 
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -100,16 +137,18 @@ def same(old: str, new: str, tolerance: float = 0.5) -> bool:
     return all(abs(float(a) - float(b)) <= tolerance for a, b in pairs)
 
 
-def stale(images: Path = IMAGES) -> list[str]:
-    """The gallery files that are missing, out of date or no longer made."""
-    charts = gallery()
+def stale(images: Path = IMAGES, names: Collection[str] | None = None) -> list[str]:
+    """The gallery files that are missing, out of date or no longer made; with ``names``,
+    only those charts are checked, and files no longer made are not looked for."""
+    charts = gallery(names)
     found = []
     for name, chart in charts.items():
         path = images / f"{name}.svg"
         if not path.is_file() or not same(path.read_text(encoding="utf-8"), chart.svg):
             found.append(path.name)
     made = {f"{name}.svg" for name in charts}
-    found += sorted(p.name for p in images.glob("*.svg") if p.name not in made)
+    if names is None:
+        found += sorted(p.name for p in images.glob("*.svg") if p.name not in made)
     return found
 
 

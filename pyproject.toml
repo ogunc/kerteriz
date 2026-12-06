@@ -60,6 +60,10 @@ packages = ["src/kerteriz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# slow tests repeat a property many times, or under every processor kernel; each has a fast
+# version in the default run. `pytest -m slow` runs only them (CI's test (slow) job).
+addopts = ["-m", "not slow"]
+markers = ["slow: takes several seconds; left out of the default run, run with -m slow"]
 
 [tool.ruff]
 line-length = 100

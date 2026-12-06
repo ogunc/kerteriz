@@ -32,11 +32,20 @@ def _script():
 FITTED = {"forecast.svg", "forecast_holdout.svg", "importance.svg", "model_comparison.svg"}
 
 
+# fitting the forecast and prediction models for their charts takes several seconds, so the
+# default run checks the other charts and the slow run checks every one
+@pytest.mark.slow
 def test_gallery_is_up_to_date():
     stale = _script().stale()
     if not matches_lock():
         stale = [name for name in stale if name not in FITTED]
     assert stale == [], "run: uv run python scripts/make_gallery.py"
+
+
+def test_gallery_without_fitted_models_is_up_to_date():
+    names = [p.stem for p in (ROOT / "docs" / "images").glob("*.svg") if p.name not in FITTED]
+    assert len(names) > 15
+    assert _script().stale(names=names) == [], "run: uv run python scripts/make_gallery.py"
 
 
 def test_gallery_images_are_in_the_docs():

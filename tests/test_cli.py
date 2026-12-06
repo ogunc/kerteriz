@@ -483,13 +483,20 @@ def test_describe(capsys):
     assert by(doc["categorical"], "column")["shift"]["distinct"] == 3
 
 
-def test_forecast(capsys):
+# the automatic choice fits every ETS form and ARIMA order, several seconds; a named method is
+# quick and goes through the same command
+@pytest.mark.parametrize(
+    "method", ["naive", pytest.param("auto", marks=pytest.mark.slow)], ids=lambda m: m
+)
+def test_forecast(capsys, method):
     pytest.importorskip("statsmodels")
     from kerteriz import forecast
 
     args = ("--value", "demand", "--time", "month", "--horizon", 3, "--seed", 7)
+    if method != "auto":  # auto is the default
+        args += ("--method", method)
     doc = run_json(capsys, "forecast", DEMAND, *args)
-    expected = forecast(DEMAND, "demand", time="month", horizon=3, seed=7)
+    expected = forecast(DEMAND, "demand", time="month", horizon=3, seed=7, method=method)
     assert doc["chosen"] == expected.chosen
     assert [r["mean"] for r in doc["table"]] == pytest.approx(list(expected.table["mean"]))
     assert doc["table"][0]["time"].startswith("2025-01-01")

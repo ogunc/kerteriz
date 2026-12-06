@@ -273,21 +273,27 @@ def test_interval_ordering_and_growth(demand, walk):
     assert ((narrow.table["upper"] - narrow.table["lower"]) < width).all()
 
 
-def test_interval_coverage_on_simulated_random_walks():
+# (replicates, lowest and highest coverage allowed)
+COVERAGE_CASES = [(50, 0.85, 1.0), pytest.param(200, 0.90, 0.99, marks=pytest.mark.slow)]
+
+
+@pytest.mark.parametrize(("replicates", "low", "high"), COVERAGE_CASES, ids=lambda x: str(x))
+def test_interval_coverage_on_simulated_random_walks(replicates, low, high):
     # 200 random walks of 66 steps; the naive forecast from the first 60 should cover the
     # next values 95 % of the time. With 200 independent series the observed share has a
     # binomial standard deviation of sqrt(0.95 * 0.05 / 200) = 0.015; the band 0.90 to 0.99
     # is about three standard deviations on each side (the estimated sigma adds a little).
+    # The quick version uses 50 series: a standard deviation of 0.031, so a band of 0.85 to 1.
     rng = np.random.default_rng(12345)
     hits = np.zeros(2)
-    for _ in range(200):
+    for _ in range(replicates):
         y = np.cumsum(rng.normal(size=66))
         f = forecast(pd.DataFrame({"y": y[:60]}), "y", horizon=6, method="naive", seed=1)
         t = f.table
         for i, step in enumerate((0, 5)):
             hits[i] += t["lower"].iloc[step] <= y[60 + step] <= t["upper"].iloc[step]
-    coverage = hits / 200
-    assert ((coverage >= 0.90) & (coverage <= 0.99)).all(), coverage
+    coverage = hits / replicates
+    assert ((coverage >= low) & (coverage <= high)).all(), coverage
 
 
 # -- paths and distributions --------------------------------------------------------------

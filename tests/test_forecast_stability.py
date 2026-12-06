@@ -85,6 +85,13 @@ def demand():
 
 
 @pytest.fixture(scope="module")
+def walk():
+    """A short series without a season, quick to fit: three ETS forms and six ARIMA orders."""
+    rng = np.random.default_rng(5)
+    return pd.DataFrame({"v": 50 + np.cumsum(rng.normal(size=40))})
+
+
+@pytest.fixture(scope="module")
 def reference(demand):
     return forecast(demand, "demand", "month", horizon=6, seed=7)
 
@@ -102,6 +109,8 @@ def _run_under(kernel: str | None) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+# one subprocess per kernel, each fitting the example: about 30 seconds and no cheap version
+@pytest.mark.slow
 @needs_native
 def test_same_choice_under_every_kernel():
     runs: dict[str, dict] = {}
@@ -115,8 +124,11 @@ def test_same_choice_under_every_kernel():
     assert first["chosen"] == "ets" and first["model"] == "ETS(A,A,A)"
 
 
-def test_tiny_perturbations_do_not_change_the_choice(demand, reference):
-    for seed in range(20):
+@pytest.mark.parametrize(
+    "count", [3, pytest.param(20, marks=pytest.mark.slow)], ids=lambda n: f"{n} perturbations"
+)
+def test_tiny_perturbations_do_not_change_the_choice(demand, reference, count):
+    for seed in range(count):
         rng = np.random.default_rng(seed)
         noisy = demand.copy()
         noisy["demand"] = demand["demand"] * (1 + 1e-12 * rng.standard_normal(len(demand)))
@@ -170,6 +182,7 @@ def _never_converges(fit_function, calls):
     return fit
 
 
+@pytest.mark.slow
 def test_ets_that_never_converges_is_retried_then_skipped(demand, monkeypatch):
     from statsmodels.tsa.exponential_smoothing.ets import ETSModel
 
@@ -184,6 +197,7 @@ def test_ets_that_never_converges_is_retried_then_skipped(demand, monkeypatch):
     assert "Skipped ets: fit failed" in f.text()
 
 
+@pytest.mark.slow
 def test_arima_that_never_converges_is_retried_then_skipped(demand, monkeypatch):
     from statsmodels.tsa.arima.model import ARIMA
 
@@ -196,7 +210,33 @@ def test_arima_that_never_converges_is_retried_then_skipped(demand, monkeypatch)
     assert calls[0] is None and calls[2] is not None
 
 
-def test_retry_that_converges_is_used(demand, monkeypatch):
+def test_ets_that_never_converges_is_retried_then_skipped_quick(walk, monkeypatch):
+    from statsmodels.tsa.exponential_smoothing.ets import ETSModel
+
+    calls: list = []
+    monkeypatch.setattr(ETSModel, "fit", _never_converges(ETSModel.fit, calls))
+    f = forecast(walk, "v", horizon=4, seed=7)
+    row = f.accuracy.loc["ets"]
+    assert row["skipped"].startswith("fit failed: ETS(A,N,N) did not converge from any of 3")
+    assert f.chosen != "ets"
+    # three forms without a season, from every start, at the tight and then the default tolerance
+    assert len(calls) == 3 * len(fc.ETS_STARTS) * 2
+    assert "Skipped ets: fit failed" in f.text()
+
+
+def test_arima_that_never_converges_is_retried_then_skipped_quick(walk, monkeypatch):
+    from statsmodels.tsa.arima.model import ARIMA
+
+    calls: list = []
+    monkeypatch.setattr(ARIMA, "fit", _never_converges(ARIMA.fit, calls))
+    f = forecast(walk, "v", horizon=4, seed=7)
+    assert "did not converge from 2 starting points" in f.accuracy.loc["arima", "skipped"]
+    # 6 orders without a season, each from 2 starts at 2 tolerances
+    assert len(calls) == len(fc.ARIMA_PQ) * 4
+    assert calls[0] is None and calls[2] is not None
+
+
+def _first_attempt_fails(monkeypatch):
     from statsmodels.tsa.arima.model import ARIMA
 
     original = ARIMA.fit
@@ -210,6 +250,19 @@ def test_retry_that_converges_is_used(demand, monkeypatch):
         return result
 
     monkeypatch.setattr(ARIMA, "fit", first_attempt_fails)
+
+
+def test_retry_that_converges_is_used_quick(walk, monkeypatch):
+    expected = forecast(walk, "v", horizon=4, seed=7).accuracy.loc["arima", "model"]
+    _first_attempt_fails(monkeypatch)
+    f = forecast(walk, "v", horizon=4, seed=7)
+    assert f.accuracy.loc["arima", "skipped"] == ""
+    assert f.accuracy.loc["arima", "model"] == expected
+
+
+@pytest.mark.slow
+def test_retry_that_converges_is_used(demand, monkeypatch):
+    _first_attempt_fails(monkeypatch)
     f = forecast(demand, "demand", "month", horizon=6, seed=7)
     assert f.accuracy.loc["arima", "skipped"] == ""
     assert f.accuracy.loc["arima", "model"] == "ARIMA(1,0,0)(0,1,1)[12] with drift"

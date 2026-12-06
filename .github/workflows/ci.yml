@@ -39,6 +39,24 @@ jobs:
       - name: Tests
         run: uv run pytest
 
+  # the tests marked slow, which the other jobs leave out (see pyproject.toml)
+  test-slow:
+    name: test (slow)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Slow tests
+        run: uv run pytest -m slow
+
   # the lowest versions of the direct dependencies that pyproject.toml allows, with every extra
   test-lowest:
     name: test (lowest)

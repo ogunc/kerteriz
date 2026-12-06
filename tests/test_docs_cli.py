@@ -93,14 +93,21 @@ def run(command: str, capsys) -> list[str]:
     return lines
 
 
+# fitting the forecast and prediction models takes several seconds, so the default run leaves
+# those commands out and the slow run checks every command
+@pytest.mark.parametrize(
+    "fitted", [False, pytest.param(True, marks=pytest.mark.slow)], ids=["quick", "all"]
+)
 @pytest.mark.parametrize("name", FILES)
-def test_documented_output_matches(name, tmp_path, monkeypatch, capsys):
+def test_documented_output_matches(name, fitted, tmp_path, monkeypatch, capsys):
     (tmp_path / "examples").symlink_to(ROOT / "examples", target_is_directory=True)
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "data").symlink_to(ROOT / "tests" / "data", target_is_directory=True)
     monkeypatch.chdir(tmp_path)
     commands = [(c, e) for c, e in documented(ROOT / name) if "--help" not in c]
     assert commands, f"no commands found in {name}"
+    if not fitted:
+        commands = [(c, e) for c, e in commands if not c.startswith(FITTED)]
     mismatches = []
     for command, expected in commands:
         got = run(command, capsys)
