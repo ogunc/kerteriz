@@ -15,10 +15,16 @@
 // - switching the chart to the cumulative curve changes the chart;
 // - Download returns exactly the text in the editor;
 // - Stop during a long run reloads the engine and leaves the page usable: a new run works.
+// - the Form view: from an empty model, add a PERT and a normal input and an output that sums
+//   them; a run with seed 1 gives the mean of that output that the Python library gives; the
+//   text the form wrote loads in Python as the same model; a parameter edited in the text shows
+//   in the form; a broken formula shows its error at that output's row; the comment warning
+//   comes once, and cancelling it leaves the text unchanged; a form edit of project_cost keeps
+//   its data and correlations sections, as parsed.
 //
 // Every request the page makes must go to the page's own origin.
 //
-// Writes e2e/output/screen.png and e2e/output/timings.json.
+// Writes e2e/output/screen.png, e2e/output/form.png and e2e/output/timings.json.
 
 import { execFileSync } from "node:child_process";
 import {
@@ -47,6 +53,17 @@ const LONG_RUN = 3_000_000;
 const LOAD_TIMEOUT = 240_000;
 const RUN_TIMEOUT = 120_000;
 const CHECK_TIMEOUT = 30_000;
+
+// the model the form test builds, and how it is run
+const FORM_MODEL = {
+  name: "sum_model",
+  inputs: {
+    a: { type: "pert", low: 10, mode: 20, high: 40 },
+    b: { type: "normal", mean: 5, std: 2 },
+  },
+  outputs: { total: "a + b" },
+};
+const FORM_SAMPLES = 5000;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -89,6 +106,61 @@ print(json.dumps({
     stdio: ["ignore", "pipe", "inherit"],
   });
   return JSON.parse(out.trim().split("\n").pop());
+}
+
+// runs Python code from the repository with `input` on stdin, and returns its JSON output
+function python(code, input = "") {
+  const out = execFileSync("uv", ["run", "--no-sync", "python", "-c", code], {
+    cwd: ROOT,
+    encoding: "utf8",
+    input,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  return JSON.parse(out.trim().split("\n").pop());
+}
+
+// the mean of total of the form model, from the repository's Python
+function formExpected() {
+  return python(
+    `
+import json, sys
+from kerteriz import Model, commands
+text = Model.from_dict(json.loads(sys.stdin.read())).to_yaml()
+document = commands.execute("simulate", content=text, n=${FORM_SAMPLES}, seed=${SEED})
+row = next(r for r in commands.to_jsonable(document["summary"]) if r["variable"] == "total")
+print(json.dumps({"mean": row["mean"], "meanShown": commands.number(row["mean"])}))
+`,
+    JSON.stringify(FORM_MODEL),
+  );
+}
+
+// whether the YAML text loads in Python as the given model
+function sameModel(text, model) {
+  return python(
+    `
+import json, sys, yaml
+from kerteriz import Model
+given = json.loads(sys.stdin.read())
+loaded = Model.from_dict(yaml.safe_load(given["text"])).to_dict()
+print(json.dumps(loaded == Model.from_dict(given["model"]).to_dict()))
+`,
+    JSON.stringify({ text, model }),
+  );
+}
+
+// the sections of two YAML texts, parsed, and whether the second is a valid model
+function parsedSections(before, after, keys) {
+  return python(
+    `
+import json, sys, yaml
+from kerteriz import Model
+given = json.loads(sys.stdin.read())
+a, b = yaml.safe_load(given["before"]), yaml.safe_load(given["after"])
+Model.from_dict(b, base_dir="examples/project_cost")
+print(json.dumps({k: [a.get(k), b.get(k)] for k in given["keys"]}))
+`,
+    JSON.stringify({ before, after, keys }),
+  );
 }
 
 function serve() {
@@ -154,10 +226,13 @@ async function main() {
       if (message.type() === "error") problems.push(message.text());
     });
     page.on("pageerror", (error) => problems.push(error.message));
-    // no dialog is expected: nothing here replaces unsaved text
+    // a dialog is expected only where `dialogs.answers` holds the answer to give
+    const dialogs = { answers: [], seen: [] };
     page.on("dialog", (dialog) => {
-      problems.push(`unexpected dialog: ${dialog.message()}`);
-      void dialog.dismiss();
+      dialogs.seen.push(dialog.message());
+      const answer = dialogs.answers.shift();
+      if (answer === undefined) problems.push(`unexpected dialog: ${dialog.message()}`);
+      void (answer === true ? dialog.accept() : dialog.dismiss());
     });
 
     const editor = page.getByLabel("Model YAML", { exact: true });
@@ -365,6 +440,155 @@ async function main() {
     console.log(
       `Stop reloaded the engine; usable again after ${timings.stopToUsableSeconds.toFixed(1)} s`,
     );
+
+    // 8. the Form view
+    const formWant = formExpected();
+    const formView = page.getByTestId("form-view");
+    const inputRow = (n) => page.getByTestId("input-row").nth(n);
+    const outputRow = (n) => page.getByTestId("output-row").nth(n);
+    const viewSwitch = (name) => page.getByRole("radio", { name, exact: true });
+    async function showText() {
+      await viewSwitch("Text").check();
+      await editor.waitFor({ timeout: CHECK_TIMEOUT });
+      return editor.inputValue();
+    }
+    async function showForm() {
+      await viewSwitch("Form").check();
+      await formView.waitFor({ timeout: CHECK_TIMEOUT });
+    }
+    async function setName(row, name) {
+      const field = row.getByRole("textbox", { name: "Name", exact: true });
+      await field.fill(name);
+      await field.press("Enter");
+      await page.locator(`[data-name="${name}"]`).first().waitFor({ timeout: CHECK_TIMEOUT });
+    }
+
+    await modelTab.click();
+    await editor.fill("");
+    await showForm();
+    if (await page.getByTestId("input-row").count()) fail("the empty model shows inputs");
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill(FORM_MODEL.name);
+    await page.getByRole("button", { name: "Add an input" }).click();
+    await setName(inputRow(0), "a");
+    await inputRow(0).getByRole("combobox", { name: "Kind", exact: true }).selectOption("pert");
+    for (const [key, value] of Object.entries(FORM_MODEL.inputs.a)) {
+      if (key !== "type")
+        await inputRow(0).getByRole("textbox", { name: key, exact: true }).fill(String(value));
+    }
+    await page.getByRole("button", { name: "Add an input" }).click();
+    await setName(inputRow(1), "b");
+    await inputRow(1).getByRole("combobox", { name: "Kind", exact: true }).selectOption("normal");
+    for (const [key, value] of Object.entries(FORM_MODEL.inputs.b)) {
+      if (key !== "type")
+        await inputRow(1).getByRole("textbox", { name: key, exact: true }).fill(String(value));
+    }
+    await page.getByRole("button", { name: "Add an output" }).click();
+    await setName(outputRow(0), "total");
+    const formula = outputRow(0).getByRole("textbox", { name: "Formula", exact: true });
+    const edited = Date.now();
+    await formula.fill(FORM_MODEL.outputs.total);
+    const formValid = await answer("Valid model sum_model");
+    timings.formEditToStatusMs = Date.now() - edited;
+    if (formValid !== "Valid model sum_model: 2 inputs, 1 output, 0 decisions.") {
+      fail(`unexpected status after the form edits: ${formValid}`);
+    }
+    console.log(`form edit to validation status: ${timings.formEditToStatusMs} ms`);
+    await page.screenshot({ path: join(OUTPUT, "form.png"), fullPage: true });
+
+    await page.getByLabel("Samples", { exact: true }).fill(String(FORM_SAMPLES));
+    await page.getByLabel("Seed", { exact: true }).fill(String(SEED));
+    await page.getByRole("button", { name: "Remove question 1" }).click();
+    await runButton.click();
+    await page
+      .getByTestId("run-line")
+      .filter({ hasText: `${FORM_SAMPLES} samples` })
+      .waitFor({ timeout: RUN_TIMEOUT })
+      .catch(async (error) => {
+        fail(`no result of the form model: ${await whyNot(error)}`);
+      });
+    const formMean = Number(await cell.getAttribute("title"));
+    if (Math.abs(formMean - formWant.mean) > 1e-9 * Math.abs(formWant.mean)) {
+      fail(`the form model has mean ${formMean}, Python gives ${formWant.mean}`);
+    }
+    console.log(`form model: mean of total ${formMean}, equal to Python`);
+    await modelTab.click();
+
+    const written = await showText();
+    if (!sameModel(written, FORM_MODEL))
+      fail(`the text the form wrote is another model:\n${written}`);
+    console.log("the form's text loads in Python as the same model");
+
+    await editor.fill(written.replace("std: 2", "std: 3"));
+    await answer("Valid model sum_model");
+    await showForm();
+    const std = await inputRow(1).getByRole("textbox", { name: "std", exact: true }).inputValue();
+    if (std !== "3") fail(`the form shows std ${std} after the text set 3`);
+    console.log("a parameter edited in the text shows in the form");
+
+    await formula.fill("a + b + nope");
+    const rowError = outputRow(0).getByTestId("row-error");
+    await rowError.waitFor({ timeout: CHECK_TIMEOUT });
+    if (!(await rowError.textContent()).includes("'nope'")) {
+      fail(`unexpected row error: ${await rowError.textContent()}`);
+    }
+    const described = (await formula.getAttribute("aria-describedby")) ?? "";
+    if (
+      (await formula.getAttribute("aria-invalid")) !== "true" ||
+      !described.split(" ").includes(await rowError.getAttribute("id"))
+    ) {
+      fail("the broken formula is not marked invalid and described by its error");
+    }
+    if (await runButton.isEnabled()) fail("Run is enabled for a broken formula");
+    await formula.fill("a + b");
+    await answer("Valid model sum_model");
+    if (await rowError.count()) fail("the row error stays after the fix");
+    console.log("a broken formula shows its error at its row");
+
+    const commented = `# a note\n${await showText()}`;
+    await editor.fill(commented);
+    await answer("Valid model sum_model");
+    await showForm();
+    const description = page.getByRole("textbox", { name: "Description", exact: true });
+    dialogs.seen.length = 0;
+    dialogs.answers.push(false);
+    await description.fill("cancelled");
+    if (dialogs.seen.length !== 1) fail(`${dialogs.seen.length} dialogs, not 1`);
+    if ((await showText()) !== commented) fail("cancelling the warning changed the text");
+    await showForm();
+    dialogs.answers.push(true);
+    await description.fill("kept");
+    await answer("Valid model sum_model");
+    await description.fill("kept again");
+    await answer("Valid model sum_model");
+    if (dialogs.seen.length !== 2)
+      fail(`the warning came ${dialogs.seen.length - 1} times after OK`);
+    const rewritten = await showText();
+    if (rewritten.includes("#") || !rewritten.includes("description: kept again")) {
+      fail(`unexpected text after the form edits:\n${rewritten}`);
+    }
+    console.log("the comment warning came once; cancelling it left the text unchanged");
+
+    const project = readFileSync(join(ROOT, "examples", "project_cost", "model.yaml"), "utf8");
+    await editor.fill(project);
+    await answer("Valid model project_cost");
+    await showForm();
+    const others = await page.getByTestId("other-section").allTextContents();
+    if (!others.some((t) => t.startsWith("correlations"))) {
+      fail(`the form does not list correlations: ${others.join(", ")}`);
+    }
+    dialogs.answers.push(true);
+    await page
+      .locator('[data-testid="input-row"][data-name="rate"]')
+      .getByRole("textbox", { name: "Value", exact: true })
+      .fill("13");
+    await answer("Valid model project_cost");
+    const afterEdit = await showText();
+    const sections = parsedSections(project, afterEdit, ["data", "correlations"]);
+    for (const [key, [before, after]] of Object.entries(sections)) {
+      if (JSON.stringify(before) !== JSON.stringify(after)) fail(`the form changed ${key}`);
+    }
+    if (!afterEdit.includes("rate: 13")) fail("the form edit of rate is not in the text");
+    console.log("a form edit keeps the data and correlations sections");
 
     const foreign = requests.filter((url) => {
       if (url.startsWith("data:") || url.startsWith("blob:")) return false;
