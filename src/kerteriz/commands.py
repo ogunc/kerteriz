@@ -1107,7 +1107,17 @@ def fit(
         + f", ranked by {criterion}",
         "",
     )
-    columns = ["rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "skipped"]
+    if result.subsample is not None:
+        out.print(
+            f"ranked on a random subsample of {result.subsample['size']} values (seed "
+            f"{result.subsample['seed']}); the best {len(result.subsample['refitted'])} fitted "
+            "again to all values",
+            "",
+        )
+    columns = [
+        "rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "skipped",
+        "subsample",
+    ]  # fmt: skip
     out.table(result.table[[c for c in columns if c in result.table.columns]])
     out.print("", f"best: {result.best_name}; as a model input:", paste.rstrip("\n"))
     return {
@@ -1119,6 +1129,7 @@ def fit(
         "table": result.table,
         "best_name": result.best_name,
         "best": best,
+        "subsample": result.subsample,
     }
 
 

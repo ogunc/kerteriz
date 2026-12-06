@@ -56,6 +56,7 @@ __all__ = [
     "CONTINUOUS_FAMILIES",
     "CRITERIA",
     "DISCRETE_FAMILIES",
+    "FIT_RANK_ROWS",
     "FitResult",
     "OPTIONAL_FAMILIES",
     "PERCENTILE_TYPES",
@@ -80,6 +81,11 @@ OPTIONAL_FAMILIES = ("metalog",)
 FAMILIES = CONTINUOUS_FAMILIES + DISCRETE_FAMILIES + OPTIONAL_FAMILIES
 CRITERIA = ("aic", "bic", "ks")
 MIN_VALUES = 5
+# Above this many values the candidates are ranked on a random subsample of this size and
+# only the best few are fitted again to every value.
+FIT_RANK_ROWS = 200_000
+FIT_RANK_SEED = 0
+FIT_REFIT = 3
 
 TABLE_COLUMNS = [
     "rank",
@@ -446,12 +452,20 @@ class FitResult:
         ``"aic"``, ``"bic"`` or ``"ks"``.
     values:
         The fitted values.
+    subsample:
+        ``None`` when every family was fitted to all values. For more values than the rank
+        limit (:data:`FIT_RANK_ROWS` by default): ``{"size": ..., "seed": ..., "refitted":
+        [...]}``, the random subsample the families were ranked on and the families fitted
+        again to all values. The table then has a ``subsample`` column: ``True`` for the
+        families whose numbers come from the subsample, which are listed after the refitted
+        ones.
     """
 
     table: pd.DataFrame
     criterion: str
     values: np.ndarray
     _fits: dict[str, tuple[Distribution, Any]] = field(repr=False)
+    subsample: dict[str, Any] | None = None
 
     @property
     def best(self) -> Distribution:
@@ -497,36 +511,16 @@ class FitResult:
         )
 
 
-def fit(
-    values: Any, candidates: Sequence[str] | str | None = None, criterion: str = "aic"
-) -> FitResult:
-    """Fit candidate families to ``values`` and rank them by ``criterion``.
-
-    Parameters
-    ----------
-    values:
-        At least 5 finite numbers with some spread.
-    candidates:
-        Family names. Default: every continuous family (``normal``, ``lognormal``, ``uniform``,
-        ``triangular``, ``beta``, ``gamma``, ``exponential``, ``weibull``); when every value is
-        an integer, ``poisson`` and ``negative_binomial`` (and ``bernoulli`` for 0/1 data)
-        instead.
-    criterion:
-        ``"aic"`` (default), ``"bic"`` or ``"ks"``; lower is better for all three.
-
-    Families the data cannot follow, and families whose fit fails, are listed as skipped with
-    the reason; they never raise. If no family can be fitted, ``ValueError`` lists why.
-    """
-    if criterion not in CRITERIA:
-        raise ValueError(f"criterion must be one of {CRITERIA}, got {criterion!r}")
-    x = check_values(values)
-    names = _candidates(x, candidates)
-
+def _fit_families(
+    x: np.ndarray, names: Sequence[str], checked: Mapping[str, str | None] | None = None
+) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[Distribution, Any]]]:
+    """Fit and score each family in ``names`` to ``x``; ``checked`` holds reasons already
+    found (on all values) for families the data cannot follow."""
     rows: dict[str, dict[str, Any]] = {}
     fits: dict[str, tuple[Distribution, Any]] = {}
     for name in names:
         family = _FAMILIES[name]
-        reason = family.check(x)
+        reason = checked[name] if checked is not None else family.check(x)
         if reason is None:
             try:
                 with warnings.catch_warnings():
@@ -541,20 +535,104 @@ def fit(
                 fits[name] = (dist, frozen)
                 continue
         rows[name] = {"k": family.k, "skipped": reason}
+    return rows, fits
 
-    if not fits:
-        why = "; ".join(f"{n}: {r['skipped']}" for n, r in rows.items())
-        raise ValueError(f"no candidate family could be fitted ({why})")
 
+def _ranked(rows: dict[str, dict[str, Any]], criterion: str) -> tuple[pd.DataFrame, int]:
+    """The table of ``rows``, fitted families sorted by ``criterion``, skipped ones last."""
     table = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=TABLE_COLUMNS)
     table["skipped"] = table["skipped"].astype(object).where(table["skipped"].notna(), None)
     fitted = table[table["skipped"].isna()].sort_values(criterion, kind="stable")
     skipped = table[table["skipped"].notna()]
-    table = pd.concat([fitted, skipped])
-    table["rank"] = [*range(1, len(fitted) + 1), *([None] * len(skipped))]
+    return pd.concat([fitted, skipped]), len(fitted)
+
+
+def fit(
+    values: Any,
+    candidates: Sequence[str] | str | None = None,
+    criterion: str = "aic",
+    rank_rows: int | None = FIT_RANK_ROWS,
+) -> FitResult:
+    """Fit candidate families to ``values`` and rank them by ``criterion``.
+
+    Parameters
+    ----------
+    values:
+        At least 5 finite numbers with some spread.
+    candidates:
+        Family names. Default: every continuous family (``normal``, ``lognormal``, ``uniform``,
+        ``triangular``, ``beta``, ``gamma``, ``exponential``, ``weibull``); when every value is
+        an integer, ``poisson`` and ``negative_binomial`` (and ``bernoulli`` for 0/1 data)
+        instead.
+    criterion:
+        ``"aic"`` (default), ``"bic"`` or ``"ks"``; lower is better for all three.
+    rank_rows:
+        With more values than this (default :data:`FIT_RANK_ROWS`, 200000), every family is
+        fitted to a random subsample of this many values (seed :data:`FIT_RANK_SEED`), the
+        best three by ``criterion`` are fitted again to all values and ranked on them, and
+        the others keep their subsample numbers, marked in the table's ``subsample`` column
+        and recorded in :attr:`FitResult.subsample`. ``None`` fits every family to all
+        values.
+
+    Families the data cannot follow, and families whose fit fails, are listed as skipped with
+    the reason; they never raise. If no family can be fitted, ``ValueError`` lists why.
+    """
+    if criterion not in CRITERIA:
+        raise ValueError(f"criterion must be one of {CRITERIA}, got {criterion!r}")
+    if rank_rows is not None and (
+        isinstance(rank_rows, bool) or not isinstance(rank_rows, int | np.integer) or rank_rows < 1
+    ):
+        raise ValueError(f"rank_rows must be a positive integer or None, got {rank_rows!r}")
+    x = check_values(values)
+    names = _candidates(x, candidates)
+
+    if rank_rows is None or x.size <= rank_rows:
+        rows, fits = _fit_families(x, names)
+        if not fits:
+            why = "; ".join(f"{n}: {r['skipped']}" for n, r in rows.items())
+            raise ValueError(f"no candidate family could be fitted ({why})")
+        table, n_fitted = _ranked(rows, criterion)
+        table["rank"] = [*range(1, n_fitted + 1), *([None] * (len(table) - n_fitted))]
+        table["rank"] = table["rank"].astype("Int64")
+        table.index.name = "family"
+        return FitResult(table, criterion, x, fits)
+
+    # Rank on a subsample; whether the data can follow a family is checked on all values.
+    rank_rows = int(rank_rows)
+    checked = {name: _FAMILIES[name].check(x) for name in names}
+    rng = np.random.default_rng(FIT_RANK_SEED)
+    sample = x[np.sort(rng.choice(x.size, size=rank_rows, replace=False))]
+    sample_rows, sample_fits = _fit_families(sample, names, checked)
+    sample_table, n_sample = _ranked(sample_rows, criterion)
+    best = [str(n) for n in sample_table.index[: min(FIT_REFIT, n_sample)]]
+    full_rows, fits = _fit_families(x, best, checked)
+    rows = {}
+    for name in names:
+        if name in best:
+            rows[name] = {**full_rows[name], "subsample": False}
+        else:
+            rows[name] = {**sample_rows[name], "subsample": "skipped" not in sample_rows[name]}
+            if name in sample_fits:
+                fits[name] = sample_fits[name]
+    refitted = [n for n in best if n in full_rows and "skipped" not in full_rows[n]]
+    if not fits:
+        why = "; ".join(f"{n}: {r['skipped']}" for n, r in rows.items())
+        raise ValueError(f"no candidate family could be fitted ({why})")
+    columns = [*TABLE_COLUMNS, "subsample"]
+    table = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=columns)
+    table["skipped"] = table["skipped"].astype(object).where(table["skipped"].notna(), None)
+    table["subsample"] = table["subsample"].astype(bool)
+    on_all = table.loc[refitted].sort_values(criterion, kind="stable")
+    rest = [n for n in sample_table.index if n not in refitted and rows[n].get("skipped") is None]
+    on_sample = table.loc[rest]
+    skipped = table[table["skipped"].notna()]
+    table = pd.concat([on_all, on_sample, skipped])
+    n_fitted = len(on_all) + len(on_sample)
+    table["rank"] = [*range(1, n_fitted + 1), *([None] * len(skipped))]
     table["rank"] = table["rank"].astype("Int64")
     table.index.name = "family"
-    return FitResult(table, criterion, x, fits)
+    record = {"size": rank_rows, "seed": FIT_RANK_SEED, "refitted": refitted}
+    return FitResult(table, criterion, x, fits, record)
 
 
 # ---------------------------------------------------------------------------
