@@ -40,6 +40,7 @@ __all__ = [
     "criticality_chart",
     "cumulative_chart",
     "diagram_chart",
+    "distribution_chart",
     "finish_chart",
     "fit_chart",
     "fit_result_chart",
@@ -1148,6 +1149,101 @@ def sobol_chart(
             svg.text(max(b, xs(value)) + 4, mid + 4, format_number(value, 2), "sm ha")
     data = rows[["input", "first", "first_conf", "total", "total_conf"]].copy()
     return _chart(frame, data, "sobol", f"Sobol indices of {output}")
+
+
+# ---------------------------------------------------------------------------
+# Distributions
+# ---------------------------------------------------------------------------
+
+COMPACT_WIDTH = 240
+COMPACT_HEIGHT = 110
+
+
+def _infinite_text(value: float) -> str:
+    if math.isinf(value):
+        return "infinite" if value > 0 else "minus infinite"
+    return format_number(value)
+
+
+def distribution_chart(
+    x: Any,
+    y: Any,
+    *,
+    discrete: bool,
+    percentiles: Mapping[float, float],
+    mean: float,
+    std: float,
+    name: str = "distribution",
+    compact: bool = False,
+    title: str | None = None,
+) -> Chart:
+    """The shape of one distribution: a density curve through ``x`` and ``y`` (density), or
+    for a ``discrete`` distribution a bar at each value of ``x`` with its probability ``y``,
+    with a dashed marker at each of ``percentiles`` (percent to value). ``compact`` draws a
+    small figure without title, legend or axis titles, to sit next to a form's fields."""
+    xv = np.asarray(x, dtype=float)
+    yv = np.clip(np.nan_to_num(np.asarray(y, dtype=float), nan=0.0, posinf=0.0), 0, None)
+    if xv.size == 0 or xv.size != yv.size:
+        raise ValueError("x and y must be of the same non-zero length")
+    gap = float(np.min(np.diff(xv))) if discrete and xv.size > 1 else 0.0
+    half = 0.4 * gap if gap > 0 else 0.5
+    lo, hi = float(xv[0]), float(xv[-1])
+    if discrete:
+        lo, hi = lo - half, hi + half
+    marks = {float(q): float(v) for q, v in percentiles.items()}
+    label = "Probability" if discrete else "Density"
+    kind_text = "probability of each value" if discrete else "density"
+    title = title or f"{name} distribution"
+    numbers = ", ".join(f"P{q:g} {format_number(v)}" for q, v in marks.items())
+    description = (
+        f"{kind_text} of a {name} distribution: mean {_infinite_text(mean)}, "
+        f"std {_infinite_text(std)}, {numbers}"
+    )
+    top_value = float(yv.max()) or 1.0
+    if compact:
+        width, height = COMPACT_WIDTH, COMPACT_HEIGHT
+        xs = _Linear([lo, hi], "", nice=False, count=4)
+        xs.r0, xs.r1 = 8.0, width - 8.0
+        top, bottom = 30.0, height - 20.0
+        ys = _Linear([0, top_value], "", nice=False, zero=True)
+        ys.lo, ys.hi = 0.0, top_value * 1.05
+        ys.r0, ys.r1 = bottom, top + 4
+        svg = _Svg(width, height)
+        for t, text in zip(xs.ticks, xs.labels(), strict=True):
+            svg.line(xs(t), bottom, xs(t), bottom + 3, "ax")
+            svg.text(xs(t), height - 6, text, "mu sm", "middle")
+        svg.line(xs.r0, bottom, xs.r1, bottom, "ax")
+        texts = [f"P{q:g}" for q in marks]
+    else:
+        xs = _Linear([lo, hi], "Value", nice=False)
+        ys = _Linear([0, top_value], label, zero=True)
+        subtitle = f"mean {_infinite_text(mean)}, std {_infinite_text(std)}"
+        frame = _Frame(title, xs, ys, subtitle=subtitle)
+        svg = frame.svg
+        top = frame.top
+        texts = [f"P{q:g} {format_number(v)}" for q, v in marks.items()]
+    y0 = ys(0)
+    if discrete:
+        bar = max(1.0, xs(lo + 2 * half * 0.9) - xs(lo)) if gap > 0 else 10.0
+        for a, b in zip(xv, yv, strict=True):
+            if b > 0:
+                svg.rect(xs(a) - bar / 2, ys(b), bar, y0 - ys(b), "f0")
+    else:
+        points = [(xs(a), ys(b)) for a, b in zip(xv, yv, strict=True)]
+        svg.polygon([(points[0][0], y0), *points, (points[-1][0], y0)], "f0 op")
+        svg.polyline(points, "ln s0")
+    positions = [xs(v) for v in marks.values()]
+    rows = _label_rows(positions, [_width(t, 11) for t in texts], rows=2)
+    first = 12.0 if compact else top + 10
+    for px, text, r in zip(positions, texts, rows, strict=True):
+        svg.line(px, first + 3 + 13 * r, px, y0, "rf", "4 3")
+        svg.text(px, first + 13 * r, text, "sm ha", "middle")
+    column = "probability" if discrete else "density"
+    data = pd.DataFrame({"x": xv, column: yv})
+    data.attrs.update(percentiles=marks, mean=mean, std=std)
+    if compact:
+        return Chart(svg.finish(title, description), data, "distribution", title)
+    return _chart(frame, data, "distribution", description)
 
 
 # ---------------------------------------------------------------------------

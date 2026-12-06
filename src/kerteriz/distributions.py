@@ -144,6 +144,53 @@ class Distribution:
     def std(self) -> float:
         return float(self._dist.std())
 
+    def support(self) -> tuple[float, float]:
+        """The lowest and highest possible values, ``-inf`` or ``inf`` when unbounded."""
+        lo, hi = np.asarray(self.ppf(np.array([0.0, 1.0])), dtype=float)
+        return float(lo), float(hi)
+
+    def _shown_range(self) -> tuple[float, float]:
+        """The range a chart shows: the support where it is finite, else the 0.1 and 99.9
+        percentiles."""
+        lo, hi = self.support()
+        if not math.isfinite(lo):
+            lo = float(self.ppf(0.001))
+        if not math.isfinite(hi):
+            hi = float(self.ppf(0.999))
+        return lo, hi
+
+    def _chart_points(self) -> tuple[np.ndarray, np.ndarray]:
+        """What a chart draws: a grid and the density on it, from differences of the cdf so
+        that it works for every type, truncated ones included."""
+        lo, hi = self._shown_range()
+        if not hi > lo:
+            hi = lo + 1.0
+        edges = np.linspace(lo, hi, 202)
+        f = np.asarray(self.cdf(edges), dtype=float)
+        return (edges[:-1] + edges[1:]) / 2, np.diff(f) / np.diff(edges)
+
+    def chart(self, *, compact: bool = False, title: str | None = None) -> Any:
+        """The shape of the distribution as a :class:`kerteriz.charts.Chart`: the density
+        curve of a continuous type, a bar per value with its probability for a discrete one,
+        with markers at the 5th, 50th and 95th percentiles. ``compact`` gives a small figure
+        without title and axis titles, for a form."""
+        from kerteriz.charts import distribution_chart
+
+        x, y = self._chart_points()
+        qs = (5.0, 50.0, 95.0)
+        values = np.asarray(self.ppf(np.array(qs) / 100), dtype=float)
+        return distribution_chart(
+            x,
+            y,
+            discrete=self.discrete,
+            percentiles=dict(zip(qs, values.tolist(), strict=True)),
+            mean=self.mean(),
+            std=self.std(),
+            name=type(self).__name__,
+            compact=compact,
+            title=title,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Plain dict form: ``{"type": ..., **params}``. JSON and YAML friendly."""
         return {"type": self.type_name, **self.params}
@@ -192,6 +239,14 @@ class ContinuousDistribution(Distribution):
     def truncated(self) -> bool:
         return self.lower is not None or self.upper is not None
 
+    def support(self) -> tuple[float, float]:
+        lo, hi = (float(v) for v in self._dist.support())
+        if self.lower is not None:
+            lo = max(lo, self.lower)
+        if self.upper is not None:
+            hi = min(hi, self.upper)
+        return lo, hi
+
     def ppf(self, u: Any) -> Any:
         if not self.truncated:
             return self._dist.ppf(u)
@@ -231,6 +286,13 @@ class DiscreteDistribution(Distribution):
     def ppf(self, u: Any) -> Any:
         # scipy returns support_min - 1 at u = 0; clamp to the support.
         return np.maximum(self._dist.ppf(u), self._dist.support()[0])
+
+    def _chart_points(self) -> tuple[np.ndarray, np.ndarray]:
+        lo, hi = self.support()
+        if not math.isfinite(hi):
+            hi = float(self.ppf(0.9995))
+        k = np.arange(math.ceil(lo), math.floor(hi) + 1, dtype=float)
+        return k, np.asarray(self._dist.pmf(k), dtype=float)
 
 
 # ---------------------------------------------------------------------------
@@ -706,6 +768,11 @@ class Metalog(Distribution):
     def pdf(self, x: Any) -> Any:
         return np.exp(self.logpdf(x))
 
+    def support(self) -> tuple[float, float]:
+        lo = -math.inf if self.lower is None else float(self.lower)
+        hi = math.inf if self.upper is None else float(self.upper)
+        return lo, hi
+
     def _moment_exists(self, power: int) -> bool:
         """Whether ``E[|X|**power]`` is finite. Only an exponential tail (log metalog upper
         tail, upper-only metalog lower tail) can be too heavy: ``exp(s*L)`` with tail slope
@@ -814,6 +881,23 @@ class Discrete(DiscreteDistribution):
         var = np.dot(self._dist.pk, (self._values - m) ** 2)
         return math.sqrt(max(float(var), 0.0))
 
+    def _chart_points(self) -> tuple[np.ndarray, np.ndarray]:
+        return _masses(self._values, np.asarray(self._dist.pk, dtype=float))
+
+
+CHART_VALUES = 200  # distinct values a chart shows as bars before it groups them in bins
+
+
+def _masses(values: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each distinct value with its total probability; beyond :data:`CHART_VALUES` distinct
+    values, the probability of each of 40 equal bins at the bin's centre."""
+    distinct, at = np.unique(values, return_inverse=True)
+    mass = np.bincount(at.ravel(), weights=p, minlength=distinct.size)
+    if distinct.size <= CHART_VALUES:
+        return distinct, mass
+    share, edges = np.histogram(values, bins=40, weights=p)
+    return (edges[:-1] + edges[1:]) / 2, share
+
 
 class Empirical(Distribution):
     """Distribution of observed data: each value carries probability ``1 / len(values)``.
@@ -864,6 +948,9 @@ class Empirical(Distribution):
 
     def std(self) -> float:
         return float(np.std(self._data))
+
+    def _chart_points(self) -> tuple[np.ndarray, np.ndarray]:
+        return _masses(self._data, np.full(self._data.size, 1 / self._data.size))
 
     def __repr__(self) -> str:
         return f"Empirical(n={self._data.size}, mean={self.mean():.6g}, std={self.std():.6g})"

@@ -692,6 +692,50 @@ def distribution_catalog(*, report: Report | None = None) -> dict[str, Any]:
     return {"types": types}
 
 
+def preview_distribution(
+    distribution: Mapping[str, Any], *, report: Report | None = None
+) -> dict[str, Any]:
+    """What one input's distribution looks like, for a form: ``mean``, ``std``, ``p5``,
+    ``p50`` and ``p95``, the ``support`` (``lower`` and ``upper``, ``null`` where unbounded)
+    and ``svg``, the compact chart of :meth:`kerteriz.Distribution.chart`. A mean or std that
+    is infinite is ``null`` and named in ``infinite`` with its sign (``inf`` or ``-inf``).
+    Parameters that make no distribution are an error."""
+    import numpy as np
+
+    from kerteriz.distributions import from_dict
+
+    if not isinstance(distribution, Mapping):
+        raise invalid(f"distribution must be a mapping, got {type(distribution).__name__}")
+    with reading():
+        dist = from_dict(dict(distribution))
+        moments = {"mean": dist.mean(), "std": dist.std()}
+        p5, p50, p95 = (float(v) for v in np.asarray(dist.ppf([0.05, 0.5, 0.95]), dtype=float))
+        lower, upper = dist.support()
+        svg = dist.chart(compact=True).svg
+    infinite = {k: "inf" if v > 0 else "-inf" for k, v in moments.items() if math.isinf(v)}
+    out = report or Report()
+    out.print(
+        f"{dist.type_name}: "
+        + ", ".join(f"{k} {'infinite' if k in infinite else number(v)}" for k, v in moments.items())
+        + f", P5 {number(p5)}, P50 {number(p50)}, P95 {number(p95)}"
+    )
+
+    def finite(value: float) -> float | None:
+        return value if math.isfinite(value) else None
+
+    return {
+        "type": dist.type_name,
+        "mean": finite(moments["mean"]),
+        "std": finite(moments["std"]),
+        "p5": p5,
+        "p50": p50,
+        "p95": p95,
+        "support": {"lower": finite(lower), "upper": finite(upper)},
+        "infinite": infinite,
+        "svg": svg,
+    }
+
+
 # ---------------------------------------------------------------------------
 # simulate, show
 # ---------------------------------------------------------------------------
@@ -1582,6 +1626,7 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     "model_to_document": model_to_document,
     "model_from_document": model_from_document,
     "distribution_catalog": distribution_catalog,
+    "preview_distribution": preview_distribution,
 }
 
 
