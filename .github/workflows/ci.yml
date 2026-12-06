@@ -116,3 +116,69 @@ jobs:
 
       - name: Tests
         run: node scripts/run_pyodide_tests.mjs dist/kerteriz-*.whl
+
+  # the web app in web/: checks, unit tests, the production build with the browser engine, and
+  # an end to end test of that build in headless Chromium
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      # the end to end test computes the expected result with the repository's Python
+      - name: Install Python dependencies
+        run: uv sync --locked
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      # Pyodide and its packages, downloaded once per pinned version
+      - name: Cache the engine download
+        uses: actions/cache@v4
+        with:
+          path: web/.engine-cache
+          key: engine-${{ env.PYODIDE_VERSION }}-${{ hashFiles('web/scripts/fetch-engine.mjs') }}
+
+      - name: Engine files
+        run: npm run engine
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: End to end test
+        run: npm run e2e
+
+      - name: Upload the screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e
+          path: web/e2e/output/
+          if-no-files-found: ignore
