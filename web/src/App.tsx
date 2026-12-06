@@ -9,16 +9,36 @@ import {
   type EngineInfo,
   type Progress,
 } from "./engine/engine";
+import { browserDraftStore, type DraftStore } from "./draft";
 import { megabytes, number } from "./format";
+import { fileName } from "./modelText";
+import { ModelTab } from "./screen/ModelTab";
 
 type Load =
   | { state: "loading"; progress: Progress | undefined }
   | { state: "failed"; error: EngineError }
   | { state: "ready"; info: EngineInfo; engine: Engine };
 
-export function App({ start = startBrowserEngine }: { start?: () => Engine }) {
+const STARTING_EXAMPLE = "project_cost";
+
+const REPLACE_QUESTION =
+  "Replace the text in the editor? The changes you have not downloaded will be lost.";
+
+export function App({
+  start = startBrowserEngine,
+  drafts = defaultDrafts,
+  confirm = (question: string) => window.confirm(question),
+}: {
+  start?: () => Engine;
+  drafts?: DraftStore;
+  confirm?: (question: string) => boolean;
+}) {
   const [load, setLoad] = useState<Load>({ state: "loading", progress: undefined });
   const [attempt, setAttempt] = useState(0);
+  // the model text; undefined until the starting example is read, when there is no draft
+  const [text, setText] = useState<string | undefined>(() => drafts.load());
+  // the text as last started, opened or downloaded: what Download or the file already holds
+  const [saved, setSaved] = useState<string>();
 
   useEffect(() => {
     const engine = start();
@@ -38,6 +58,49 @@ export function App({ start = startBrowserEngine }: { start?: () => Engine }) {
       engine.dispose();
     };
   }, [start, attempt]);
+
+  const engine = load.state === "ready" ? load.engine : undefined;
+  const examples = load.state === "ready" ? load.info.examples : undefined;
+  useEffect(() => {
+    if (text !== undefined || !engine || !examples) return;
+    const first =
+      examples.find((e) => e.kind === "model" && e.name === STARTING_EXAMPLE) ??
+      examples.find((e) => e.kind === "model");
+    let current = true;
+    void (first ? engine.readFile(first.path, "utf8") : Promise.resolve("")).then(
+      (start) => {
+        if (!current) return;
+        setText(start);
+        setSaved(start);
+      },
+      () => {
+        if (current) setText("");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [engine, examples, text]);
+
+  const edit = useCallback(
+    (next: string) => {
+      setText(next);
+      drafts.save(next);
+    },
+    [drafts],
+  );
+
+  /** Replaces the text, asking first when that would lose text not downloaded. */
+  const replace = useCallback(
+    (next: string) => {
+      const unsaved = text !== undefined && text.trim() !== "" && text !== saved;
+      if (unsaved && text !== next && !confirm(REPLACE_QUESTION)) return;
+      setText(next);
+      setSaved(next);
+      drafts.save(next);
+    },
+    [confirm, drafts, saved, text],
+  );
 
   return (
     <>
@@ -60,11 +123,30 @@ export function App({ start = startBrowserEngine }: { start?: () => Engine }) {
             }}
           />
         )}
+        {load.state === "ready" && text !== undefined && (
+          <ModelTab
+            text={text}
+            onText={edit}
+            examples={load.info.examples}
+            onExample={(example) => {
+              void load.engine.readFile(example.path, "utf8").then(replace, () => undefined);
+            }}
+            onOpen={(file) => {
+              void file.text().then(replace, () => undefined);
+            }}
+            downloadName={fileName(text)}
+            onDownload={() => {
+              setSaved(text);
+            }}
+          />
+        )}
         {load.state === "ready" && <Simulation engine={load.engine} info={load.info} />}
       </main>
     </>
   );
 }
+
+const defaultDrafts = browserDraftStore();
 
 function asEngineError(error: unknown): EngineError {
   if (error instanceof EngineError) return error;
