@@ -5,11 +5,61 @@ There is no server: the page, Python ([Pyodide](https://pyodide.org)), the packa
 needs and the kerteriz wheel are plain files served from one place, and the page requests
 nothing from any other origin. Models and results never leave the browser.
 
-This first version has one screen: pick one of the repository's example models, set the
-number of samples and a seed, and run. The page shows the run line (samples, method, seed),
-the summary table of the inputs and outputs, and the histogram of the first output, drawn by
-the engine as SVG. Later slices add the model editor, sensitivity, reports, data files,
-decision trees and schedules (see [ROADMAP.md](../ROADMAP.md)).
+The screen has a model editor and a simulation with its results: write or open a model, see
+at once whether it is valid, run it and read the results. Later slices add a form based
+editor, sensitivity, reports, data files, decision trees and schedules (see
+[ROADMAP.md](../ROADMAP.md)).
+
+## Using the app
+
+The page has two tabs, **Model** and **Results**. Arrow keys move between them when a tab has
+the focus.
+
+**Model** holds the model text, in the YAML format of [model.md](model.md).
+
+- The editor starts with your last draft, or with the `project_cost` example on a first
+  visit. Tab inserts two spaces; press Escape, then Tab, to move the focus on from the
+  editor.
+- **Example** and **Start from example** replace the text with one of the repository's
+  example models. **Open file…** replaces it with a `.yaml` file from your device.
+  **Download** saves the text as a file named after the model. Before replacing text that
+  has changed since it was last started, opened or downloaded, the page asks.
+- When typing pauses (400 ms), the engine checks the text. The line under the editor says
+  either that the model is valid, with its numbers of inputs, outputs and decisions, or gives
+  the engine's error message; when the message names a line, that line is marked in the
+  editor. Screen readers announce the line.
+- Relative data paths resolve against the folder `/home/pyodide/models` in the engine, which
+  holds the data files of the example models, so `data/history.csv` of `project_cost` works.
+  Other data files cannot be added yet (a later slice); a model that names one shows the
+  engine's message.
+- **Run** sets the number of samples, the sampling method (Latin hypercube or Monte Carlo)
+  and the seed. An empty seed means a new seed each run; the seed used is shown with the
+  results, and **Use seed … again** puts it back in the Seed field to repeat the run.
+  **Add a question** adds a probability question such as `total > 200`; the results give the
+  share of samples where it holds. Run is disabled while the model is not valid, while it is
+  being checked and while a run is in progress.
+
+**Results** opens when a run starts. While it runs it shows the time so far and a **Stop**
+button. Then it shows the run line (model, samples, method, seed, time), the answer to each
+probability question, the summary table of the inputs and outputs, and a chart of one
+variable, as a histogram or a cumulative curve, drawn by the engine.
+
+**Stop** cannot interrupt the engine in the middle of a computation, so it ends the engine and
+loads a new one: the page shows the loading progress again, and nothing of the stopped run is
+kept. The editor stays usable meanwhile. The second load is faster when the browser has kept
+the engine files.
+
+### What is stored in the browser
+
+Only the draft text of the editor, in the browser's local storage under the key
+`kerteriz.draft`, saved as you type. Nothing is uploaded anywhere: models, results and
+downloads stay on your device. Run settings and results are not kept between visits.
+
+To clear the draft, remove the site's data in the browser (in Chrome and Edge: the icon left
+of the address, **Site settings**, **Delete data**; in Firefox: the padlock icon, **Clear
+cookies and site data**). An empty editor is not stored as a draft: the next visit starts with
+the example. When the browser blocks storage (for example in some private modes), the page
+works the same but keeps no draft.
 
 ## Build and run locally
 
@@ -54,9 +104,13 @@ npm run format      # rewrite the files in Prettier's style
 ```
 
 The end to end test ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
-from a server it starts and stops itself, waits for the engine, simulates `project_cost`
-with seed 1 and checks that the mean of `total` in the table equals the one the repository's
-Python gives for the same run. It fails if the page requests anything from another origin. It
+from a server it starts and stops itself and checks the screen in headless Chromium: the draft
+survives a reload; a broken model shows the engine's error, marks its line and disables Run,
+and fixing it enables Run; a run of `project_cost` with seed 1 and the question
+`total > 250` shows the same probability and mean of `total` as the repository's Python for
+the same run; the cumulative curve replaces the histogram; Download gives exactly the editor
+text; and Stop during a long run reloads the engine and leaves the page usable. It fails if
+the page requests anything from another origin. It
 needs Chromium for Playwright (`npx playwright install chromium`) and `uv sync` in the
 repository root. The CI job `web` runs all of these.
 
@@ -66,10 +120,11 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 
 | What | Measured |
 |---|---|
-| The page itself (HTML, JavaScript, CSS) | 0.24 MB, 0.08 MB compressed |
+| The page itself (HTML, JavaScript, CSS) | 0.26 MB, 0.08 MB compressed |
 | The engine files | 48.0 MB, 40.2 MB compressed |
 | From opening the page to ready (download, start, install, imports) | about 12 to 21 s |
 | First simulation of `project_cost`, 10 000 samples, with its chart | about 1 s |
+| From a pause in typing to the validation answer (400 ms of it the pause) | about 0.5 to 0.8 s |
 
 The browser caches the engine files, so a second visit skips the download.
 
@@ -99,7 +154,10 @@ interface Engine {
   JSON error document `{"error": {"type", "message"}}`, as `kerteriz.commands.classify`
   gives them (for example `InvalidInput`, `FileNotFoundError`).
 - `writeFile` and `readFile` reach the engine's in-memory file system. The repository's
-  examples are in `/home/pyodide/examples`; the working folder is `/home/pyodide`.
+  examples are in `/home/pyodide/examples`; the working folder is `/home/pyodide`. The
+  screens validate and run the editor's text with `content` and `base_dir:
+  "/home/pyodide/models"` (`MODEL_FOLDER` in [protocol.ts](../web/src/engine/protocol.ts)),
+  a folder the worker fills with the data files of the example models.
 - `onProgress` reports the load: a stage name (Loading Python, Loading packages, Installing
   kerteriz, Copying examples, Starting kerteriz), the fraction done, and the bytes downloaded
   of the total. If loading fails, `ready` rejects with an `EngineError`.
