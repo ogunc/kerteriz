@@ -32,9 +32,33 @@ DEMAND = ROOT / "examples" / "monthly_demand" / "data.csv"
 # measured at most 1.1e-5 over five kernels, so the check allows ten times that.
 FORECAST_RTOL = 1e-4
 
-# OpenBLAS kernels to try; OpenBLAS falls back to the nearest one the processor can run, and
-# the run reports the kernel it actually used, so duplicates are dropped
-KERNELS = ("Prescott", "Nehalem", "Sandybridge", "Haswell", "SkylakeX")
+# OpenBLAS kernels to try, with the processor flags (as /proc/cpuinfo names them) each needs:
+# a kernel forced with OPENBLAS_CORETYPE is used even when the processor lacks its
+# instructions, which kills the process, so only the ones the processor supports are tried.
+# A run reports the kernel it actually used, and duplicates are dropped.
+KERNELS = {
+    "Prescott": ("pni",),
+    "Nehalem": ("sse4_2",),
+    "Sandybridge": ("avx",),
+    "Haswell": ("avx2", "fma"),
+    "SkylakeX": ("avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"),
+}
+
+
+def _supported_kernels() -> tuple[str | None, ...]:
+    """The kernels in KERNELS this processor can run, or ``(None,)`` (OpenBLAS's own choice)
+    off Linux on x86-64."""
+    cpuinfo = Path("/proc/cpuinfo")
+    if sys.platform != "linux" or platform.machine() != "x86_64" or not cpuinfo.is_file():
+        return (None,)
+    flags: set[str] = set()
+    for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("flags"):
+            flags = set(line.split(":", 1)[1].split())
+            break
+    found = tuple(k for k, needs in KERNELS.items() if flags.issuperset(needs))
+    return found or (None,)
+
 
 RUN = """
 import json, warnings
@@ -80,11 +104,8 @@ def _run_under(kernel: str | None) -> dict:
 
 @needs_native
 def test_same_choice_under_every_kernel():
-    kernels: tuple[str | None, ...] = (None,)
-    if sys.platform == "linux" and platform.machine() == "x86_64":
-        kernels = KERNELS
     runs: dict[str, dict] = {}
-    for kernel in kernels:
+    for kernel in _supported_kernels():
         run = _run_under(kernel)
         runs.setdefault(run["kernel"], run)
     first = next(iter(runs.values()))
