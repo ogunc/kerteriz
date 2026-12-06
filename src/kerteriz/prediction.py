@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import secrets
+import sys
 import time
 import warnings
 from collections.abc import Mapping, Sequence
@@ -42,7 +44,18 @@ from kerteriz.distributions import Bernoulli, Distribution, Empirical
 if TYPE_CHECKING:
     from kerteriz.charts import Chart
 
-__all__ = ["ENCODED_LEVELS", "MAX_LEVELS", "METHODS", "TRAIN_ROWS", "Predictor", "train"]
+__all__ = [
+    "CALIBRATION_ROWS",
+    "COMPARE_ROWS",
+    "ENCODED_LEVELS",
+    "IMPORTANCE_ROWS",
+    "MAX_LEVELS",
+    "METHODS",
+    "NEURAL_MAX_ITER",
+    "TRAIN_ROWS",
+    "Predictor",
+    "train",
+]
 
 INSTALL_HINT = "pip install kerteriz[predict]"
 KINDS = ("regression", "classification")
@@ -57,6 +70,25 @@ MAX_LEVELS = 50
 ENCODED_LEVELS = 20
 # Above this many rows with a target, a random sample of this size is used.
 TRAIN_ROWS = 200_000
+# The bounds below apply when more training rows than COMPARE_ROWS are available; measured on
+# one machine (4 cores) with a 125000 row table of 10 feature columns.
+# The methods are compared on a random sample of this many training rows: cross validation on
+# 100000 rows took 276 s for the forest and 202 s for the neural network, on 8000 rows per
+# fold 3.9 s and 4.3 s.
+COMPARE_ROWS = 10_000
+# Most iterations of the neural network's solver on large samples: at 8000 rows it took 994
+# iterations (4.3 s); 200 took 0.9 s with no worse test error.
+NEURAL_MAX_ITER = 200
+# Most training rows held out for the conformal intervals: their residuals only set a
+# quantile, and 10000 resolve it to 0.01 %.
+CALIBRATION_ROWS = 10_000
+# Most test rows the permutation importance shuffles: with the forest it predicts the test set
+# 91 times, about 45 s on 25000 rows.
+IMPORTANCE_ROWS = 5_000
+# Fits of the forest use every core unless the runtime has no threads (Pyodide). On large
+# samples the linear algebra library runs on one thread: its threads made the neural network
+# 4.7 times slower (20.3 s against 4.3 s on 8000 rows).
+BROWSER = sys.platform == "emscripten"
 MODEL_FILE = "predictor.joblib"
 INFO_FILE = "info.json"
 METRIC_NAMES = {"rmse": "root mean squared error", "log_loss": "log loss"}
@@ -78,7 +110,12 @@ def _sklearn() -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _estimator(method: str, kind: str, seed: int) -> Any:
+def _threads() -> int:
+    """Cores the forest may use: all of them, or one where threads are unavailable."""
+    return 1 if BROWSER else max(1, os.cpu_count() or 1)
+
+
+def _estimator(method: str, kind: str, seed: int, max_iter: int = 2000) -> Any:
     """The scikit-learn estimator of ``method`` with its fixed settings."""
     from sklearn.compose import TransformedTargetRegressor
     from sklearn.dummy import DummyClassifier, DummyRegressor
@@ -115,7 +152,7 @@ def _estimator(method: str, kind: str, seed: int) -> Any:
         "hidden_layer_sizes": (32,),
         "alpha": 1.0,
         "solver": "lbfgs",
-        "max_iter": 2000,
+        "max_iter": max_iter,
         "random_state": seed,
     }
     if regression:
@@ -125,7 +162,14 @@ def _estimator(method: str, kind: str, seed: int) -> Any:
     return MLPClassifier(**settings)
 
 
-def _pipeline(method: str, kind: str, numeric: list[str], categorical: list[str], seed: int):
+def _pipeline(
+    method: str,
+    kind: str,
+    numeric: list[str],
+    categorical: list[str],
+    seed: int,
+    max_iter: int = 2000,
+):
     """Preparation and estimator in one pipeline, so every fit prepares from its own rows."""
     from sklearn.compose import ColumnTransformer
     from sklearn.impute import SimpleImputer
@@ -164,7 +208,7 @@ def _pipeline(method: str, kind: str, numeric: list[str], categorical: list[str]
             )
         )
     prepare = ColumnTransformer(parts, remainder="drop")
-    return Pipeline([("prepare", prepare), ("model", _estimator(method, kind, seed))])
+    return Pipeline([("prepare", prepare), ("model", _estimator(method, kind, seed, max_iter))])
 
 
 def _features_frame(
@@ -213,10 +257,23 @@ def _score(model: Any, kind: str, x: pd.DataFrame, y: np.ndarray, classes: Any) 
 
 
 def _fit(model: Any, x: pd.DataFrame, y: np.ndarray, notes: set[str]) -> Any:
-    """Fit ``model``, collecting the first line of any warning into ``notes``."""
+    """Fit ``model``, collecting the first line of any warning into ``notes``.
+
+    A forest builds its trees on every core (:func:`_threads`) and predicts on one, which
+    gives the same trees and the same sums as one core throughout."""
+    from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+
+    estimator = model.named_steps["model"]
+    forest = isinstance(estimator, RandomForestClassifier | RandomForestRegressor)
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
-        model.fit(x, y)
+        if forest:
+            estimator.set_params(n_jobs=_threads())
+        try:
+            model.fit(x, y)
+        finally:
+            if forest:
+                estimator.set_params(n_jobs=1)
     for w in record:
         notes.add(str(w.message).splitlines()[0])
     return model
@@ -262,6 +319,13 @@ class Predictor:
         intervals) and ``"missing_target"`` (set aside, never used).
     seed:
         The seed of the split, the folds and the estimators; drawn and recorded if not given.
+    row_counts:
+        The rows each step used: ``comparison`` (training rows of the cross validation),
+        ``final`` (training rows of the final fit), ``calibration`` (regression: rows whose
+        residuals set the intervals), ``test`` and ``importance`` (test rows the permutation
+        importance shuffles). Above :data:`COMPARE_ROWS` training rows the comparison,
+        calibration and importance use bounded random samples and the neural network at most
+        :data:`NEURAL_MAX_ITER` iterations.
     subsample:
         ``None`` when every row with a target was used; otherwise ``{"rows": ..., "of": ...,
         "seed": ...}``, the size of the random sample (stratified by class for a
@@ -290,6 +354,7 @@ class Predictor:
     _test_y: np.ndarray = field(repr=False, compare=False)
     _cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     subsample: dict[str, Any] | None = None
+    row_counts: dict[str, int] | None = None
 
     @property
     def positive(self) -> Any:
@@ -420,12 +485,18 @@ class Predictor:
             def scorer(model: Any, x: pd.DataFrame, y: np.ndarray) -> float:
                 return -_score(model, self.kind, x, y, classes)
 
+            x, y = self._test_x, self._test_y
+            rows = (self.row_counts or {}).get("importance", len(x))
+            if rows < len(x):
+                pick = np.random.default_rng(self.seed).choice(len(x), size=rows, replace=False)
+                pick = np.sort(pick)
+                x, y = x.iloc[pick], y[pick]
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 result = permutation_importance(
                     self._model,
-                    self._test_x,
-                    self._test_y,
+                    x,
+                    y,
                     scoring=scorer,
                     n_repeats=repeats,
                     random_state=self.seed,
@@ -460,6 +531,17 @@ class Predictor:
             lines.append(
                 f"Sample: {self.subsample['rows']} of the {self.subsample['of']} rows with a "
                 f"target, drawn at random (seed {self.subsample['seed']}), were used."
+            )
+        counts = self.row_counts
+        if counts is not None and (
+            counts["comparison"] < n_train
+            or counts["importance"] < counts["test"]
+            or (n_cal and n_cal < math.ceil(n_train * CALIBRATION_SHARE))
+        ):
+            calibration = f", calibration {counts['calibration']}" if n_cal else ""
+            lines.append(
+                f"Rows used: comparison {counts['comparison']}, final fit {counts['final']}"
+                f"{calibration}, test {counts['test']}, importance {counts['importance']}."
             )
         if self.dropped:
             listed = ", ".join(f"{c} ({r})" for c, r in self.dropped.items())
@@ -528,6 +610,8 @@ class Predictor:
         }
         if self.subsample is not None:
             info["subsample"] = dict(self.subsample)
+        if self.row_counts is not None:
+            info["row_counts"] = dict(self.row_counts)
         (path / INFO_FILE).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         return path
 
@@ -644,6 +728,7 @@ def train(
     folds: int = 5,
     seed: int | None = None,
     max_rows: int | None = TRAIN_ROWS,
+    bounded: bool = True,
 ) -> Predictor:
     """Learn to predict column ``target`` from the ``features`` of ``table``.
 
@@ -668,9 +753,17 @@ def train(
     200000), a random sample of ``max_rows`` of them (stratified by class for a
     classification, drawn with ``seed``) is used for everything above, and recorded in
     ``predictor.subsample``. ``max_rows=None`` uses every row.
+
+    With more than :data:`COMPARE_ROWS` (10000) training rows, the methods are compared on
+    a random sample of that many of them, the neural network stops after at most
+    :data:`NEURAL_MAX_ITER` (200) iterations, at most :data:`CALIBRATION_ROWS` (10000) rows
+    are held out for the intervals and the importance shuffles at most
+    :data:`IMPORTANCE_ROWS` (5000) test rows; the chosen method is still fitted to every
+    training row. ``predictor.row_counts`` and the text say how many rows each step used.
+    ``bounded=False`` lifts these bounds.
     """
     _sklearn()
-    from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
+    from sklearn.model_selection import train_test_split
 
     if method not in ("auto", *METHODS):
         raise StatisticsError(f"unknown method {method!r}; expected 'auto' or one of {METHODS}")
@@ -742,8 +835,62 @@ def train(
         stratify=y_all if kind == "classification" else None,
     )
     train_pos, test_pos = np.sort(train_pos), np.sort(test_pos)
-    x_train, y_train = x_all.iloc[train_pos], y_all[train_pos]
 
+    large = bool(bounded) and len(train_pos) > COMPARE_ROWS
+    arguments = {
+        "kind": kind, "method": method, "folds": int(folds), "test_share": float(test_share),
+        "seed": seed, "target": target, "kept": kept, "numeric": numeric,
+        "categorical": categorical, "dropped": dropped, "classes": classes, "x_all": x_all,
+        "y_all": y_all, "train_pos": train_pos, "test_pos": test_pos,
+        "rows": {"training": df.index[train_pos], "test": df.index[test_pos],
+                 "missing_target": missing_target, "index": df.index},
+        "subsample": subsample, "large": large,
+    }  # fmt: skip
+    if not large:
+        return _train_rows(**arguments)
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(limits=1, user_api="blas"):
+        return _train_rows(**arguments)
+
+
+def _train_rows(
+    *,
+    kind: str,
+    method: str,
+    folds: int,
+    test_share: float,
+    seed: int,
+    target: str,
+    kept: list[str],
+    numeric: list[str],
+    categorical: list[str],
+    dropped: dict[str, str],
+    classes: tuple[Any, ...],
+    x_all: pd.DataFrame,
+    y_all: np.ndarray,
+    train_pos: np.ndarray,
+    test_pos: np.ndarray,
+    rows: dict[str, pd.Index],
+    subsample: dict[str, Any] | None,
+    large: bool,
+) -> Predictor:
+    """The comparison, the final fit, the calibration and the test report of :func:`train`;
+    ``large`` applies the bounds for large samples."""
+    from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
+
+    max_iter = NEURAL_MAX_ITER if large else 2000
+    x_train, y_train = x_all.iloc[train_pos], y_all[train_pos]
+    x_compare, y_compare = x_train, y_train
+    if large:
+        pick, _ = train_test_split(
+            np.arange(len(train_pos)),
+            train_size=COMPARE_ROWS,
+            random_state=seed,
+            stratify=_stratify(y_train) if kind == "classification" else None,
+        )
+        pick = np.sort(pick)
+        x_compare, y_compare = x_train.iloc[pick], y_train[pick]
     if kind == "regression":
         splitter = KFold(n_splits=folds, shuffle=True, random_state=seed)
     else:
@@ -752,17 +899,17 @@ def train(
     records = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # e.g. a class with fewer members than folds
-        splits = list(splitter.split(x_train, y_train))
+        splits = list(splitter.split(x_compare, y_compare))
     for name in METHODS:
         notes: set[str] = set()
         scores, seconds = [], []
         for fit_idx, score_idx in splits:
-            model = _pipeline(name, kind, numeric, categorical, seed)
+            model = _pipeline(name, kind, numeric, categorical, seed, max_iter)
             start = time.perf_counter()
-            _fit(model, x_train.iloc[fit_idx], y_train[fit_idx], notes)
+            _fit(model, x_compare.iloc[fit_idx], y_compare[fit_idx], notes)
             seconds.append(time.perf_counter() - start)
             scores.append(
-                _score(model, kind, x_train.iloc[score_idx], y_train[score_idx], class_array)
+                _score(model, kind, x_compare.iloc[score_idx], y_compare[score_idx], class_array)
             )
         records.append(
             {
@@ -779,7 +926,9 @@ def train(
     comparison.insert(3, "chosen", comparison.index == chosen)
 
     x_test, y_test = x_all.iloc[test_pos], y_all[test_pos]
-    final = _fit(_pipeline(chosen, kind, numeric, categorical, seed), x_train, y_train, set())
+    final = _fit(
+        _pipeline(chosen, kind, numeric, categorical, seed, max_iter), x_train, y_train, set()
+    )
     baseline = _fit(
         _pipeline("baseline", kind, numeric, categorical, seed), x_train, y_train, set()
     )
@@ -787,23 +936,25 @@ def train(
     residuals = np.empty(0)
     calibration_pos = np.empty(0, dtype=int)
     if kind == "regression":
-        fit_pos, calibration_pos = train_test_split(
-            train_pos, test_size=CALIBRATION_SHARE, random_state=seed
-        )
+        held: float | int = CALIBRATION_SHARE
+        if large and math.ceil(len(train_pos) * CALIBRATION_SHARE) > CALIBRATION_ROWS:
+            held = CALIBRATION_ROWS
+        fit_pos, calibration_pos = train_test_split(train_pos, test_size=held, random_state=seed)
         calibration_pos = np.sort(calibration_pos)
         part = _fit(
-            _pipeline(chosen, kind, numeric, categorical, seed),
+            _pipeline(chosen, kind, numeric, categorical, seed, max_iter),
             x_all.iloc[np.sort(fit_pos)],
             y_all[np.sort(fit_pos)],
             set(),
         )
         residuals = y_all[calibration_pos] - part.predict(x_all.iloc[calibration_pos])
 
+    index = rows["index"]
     rows = {
-        "training": df.index[train_pos],
-        "test": df.index[test_pos],
-        "calibration": df.index[calibration_pos],
-        "missing_target": missing_target,
+        "training": rows["training"],
+        "test": rows["test"],
+        "calibration": index[calibration_pos],
+        "missing_target": rows["missing_target"],
     }
     return Predictor(
         target=target,
@@ -826,7 +977,20 @@ def train(
         _test_x=x_test,
         _test_y=y_test,
         subsample=subsample,
+        row_counts={
+            "comparison": len(y_compare),
+            "final": len(train_pos),
+            "calibration": len(calibration_pos),
+            "test": len(test_pos),
+            "importance": min(len(test_pos), IMPORTANCE_ROWS) if large else len(test_pos),
+        },
     )
+
+
+def _stratify(y: np.ndarray) -> np.ndarray | None:
+    """``y`` for a stratified split, or ``None`` when a class has a single row."""
+    _, counts = np.unique(y, return_counts=True)
+    return y if counts.min() >= 2 else None
 
 
 def _test_report(
