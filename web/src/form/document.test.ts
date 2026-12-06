@@ -102,7 +102,7 @@ describe("documents", () => {
       "optimize",
     ]);
     expect(withKey(doc, "name", undefined)).toEqual({ correlations: { pairs: [] }, optimize: {} });
-    expect(otherSections(doc)).toEqual(["correlations", "optimize"]);
+    expect(otherSections(doc)).toEqual(["optimize"]);
   });
 
   it("writes rows back in their order and removes an empty section", () => {

@@ -63,7 +63,7 @@ const ORDER = [
 ];
 
 /** Sections of a model file the form covers; every other key is edited in the Text view. */
-export const FORM_SECTIONS = new Set(["name", "description", "inputs", "outputs"]);
+export const FORM_SECTIONS = new Set(["name", "description", "inputs", "correlations", "outputs"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

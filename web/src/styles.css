@@ -814,3 +814,54 @@ input.question {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.correlation-grid table {
+  border-collapse: collapse;
+  width: auto;
+}
+
+.correlation-grid th,
+.correlation-grid td {
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.4rem;
+  text-align: center;
+  min-width: 4.5rem;
+}
+
+.correlation-grid td.diagonal,
+.correlation-grid td.mirror {
+  color: var(--muted);
+  background: var(--bg);
+}
+
+.correlation-grid .cell input {
+  width: 4.5rem;
+  text-align: right;
+}
+
+.correlation-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  align-items: flex-start;
+}
+
+.correlation-settings .field {
+  max-width: 22rem;
+}
+
+.correlation-settings .adjust input {
+  width: auto;
+}
+
+.pair-row {
+  border-top: 1px solid var(--line);
+  padding-top: 0.5rem;
+}
+
+.correlation-settings .adjust label {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}

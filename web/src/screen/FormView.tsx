@@ -40,6 +40,14 @@ import { latest } from "../latest";
 import type { Validation, ValidationAnswer } from "../validation";
 import { ids, NameField, ValueField } from "./FormFields";
 import { DistributionPreview, usePreview } from "./Preview";
+import { CorrelationsForm } from "./CorrelationsForm";
+import {
+  dropQuestion,
+  isCorrelationMessage,
+  readCorrelations,
+  removePairs,
+  renameInPairs,
+} from "../form/correlations";
 
 export const COMMENT_QUESTION =
   "Editing in the form rewrites the model text: its comments are removed and its layout " +
@@ -52,7 +60,7 @@ type Loaded =
 
 const SECTION_NOTES: Record<string, string> = {
   data: "data sources",
-  correlations: "correlations between inputs",
+  correlations: "correlations between inputs, in a form the Form view does not edit",
   decisions: "decision variables",
   optimize: "the optimization",
 };
@@ -217,7 +225,13 @@ export function FormView({
 
   const inputs = inputRows(doc);
   const outputs = outputRows(doc);
-  const others = otherSections(doc);
+  const correlations = readCorrelations(doc);
+  // a correlations section the form cannot read stays in the Text view
+  const others = Object.keys(doc).filter(
+    (key) =>
+      otherSections(doc).includes(key) || (key === "correlations" && correlations === undefined),
+  );
+  const correlationMessage = isCorrelationMessage(message) ? message : undefined;
 
   function rename(rows: { name: string }[], index: number, to: string, base: ModelDocument) {
     const from = rows[index]?.name ?? "";
@@ -386,7 +400,11 @@ export function FormView({
                           invalid={flagged("name")}
                           describedBy={flagged("name") ? errorId : undefined}
                           onCommit={(to) => {
-                            const base = rename(inputs, index, to, doc);
+                            const base = renameInPairs(
+                              rename(inputs, index, to, doc),
+                              row.name,
+                              to,
+                            );
                             setInputs(
                               inputs.map((r, i) => (i === index ? { ...r, name: to } : r)),
                               base,
@@ -400,10 +418,21 @@ export function FormView({
                           catalog={catalog}
                           errorId={flagged("kind") ? errorId : undefined}
                           onKind={(to) => {
+                            let base = doc;
+                            if (to === "constant") {
+                              const question = dropQuestion(
+                                doc,
+                                row.name,
+                                `Make ${row.name} a fixed number`,
+                              );
+                              if (question !== undefined && !confirm(question)) return;
+                              base = removePairs(doc, row.name);
+                            }
                             setInputs(
                               inputs.map((r, i) =>
                                 i === index ? { ...r, value: changeKind(r.value, to, catalog) } : r,
                               ),
+                              base,
                             );
                           }}
                         />
@@ -470,11 +499,16 @@ export function FormView({
                           }
                     }
                     onRemove={() => {
+                      const question = dropQuestion(doc, row.name, `Remove input ${row.name}`);
+                      if (question !== undefined && !confirm(question)) return;
                       focusAfter.current =
                         inputs.length > 1
                           ? `${id}-in${Math.min(index, inputs.length - 2)}-remove`
                           : `${id}-add-input`;
-                      setInputs(inputs.filter((_, i) => i !== index));
+                      setInputs(
+                        inputs.filter((_, i) => i !== index),
+                        removePairs(doc, row.name),
+                      );
                     }}
                   />
                 </li>
@@ -496,6 +530,16 @@ export function FormView({
           Add an input
         </button>
       </fieldset>
+
+      {correlations && (
+        <CorrelationsForm
+          id={`${id}-corr`}
+          doc={doc}
+          correlations={correlations}
+          message={correlationMessage}
+          onChange={change}
+        />
+      )}
 
       <fieldset className="form-section">
         <legend>Outputs</legend>
