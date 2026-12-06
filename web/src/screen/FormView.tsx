@@ -33,13 +33,12 @@ import {
   type ModelDocument,
   type OutputRow,
 } from "../form/document";
+import { canRedo, canUndo, record, redo, startHistory, undo, type History } from "../form/history";
+import { targetsOf, type Section, type Target } from "../form/messages";
+import { changeQueue, type Queue } from "../form/queue";
 import { latest } from "../latest";
-import { NameField, ValueField } from "./FormFields";
-
-/** What the engine says of the text a form change wrote: validate's answer for it. */
-export type FormValidation =
-  | { valid: true; kind: string; name: string; counts: Record<string, number> }
-  | { valid: false; error: { type: string; message: string } };
+import type { Validation, ValidationAnswer } from "../validation";
+import { ids, NameField, ValueField } from "./FormFields";
 
 export const COMMENT_QUESTION =
   "Editing in the form rewrites the model text: its comments are removed and its layout " +
@@ -48,7 +47,7 @@ export const COMMENT_QUESTION =
 type Loaded =
   | { state: "loading" }
   | { state: "failed"; error: { type: string; message: string } }
-  | { state: "ready"; doc: ModelDocument; comments: boolean };
+  | { state: "ready"; history: History<ModelDocument>; comments: boolean };
 
 const SECTION_NOTES: Record<string, string> = {
   data: "data sources",
@@ -66,6 +65,7 @@ export function FormView({
   engine,
   text,
   catalog,
+  validation,
   onText,
   onShowText,
   confirm,
@@ -73,8 +73,10 @@ export function FormView({
   engine: Engine | undefined;
   text: string;
   catalog: CatalogType[] | undefined;
+  /** the validation of the text now, whose messages are shown at their rows too */
+  validation: Validation;
   /** the text a form change wrote, with its validation */
-  onText: (text: string, validation: FormValidation) => void;
+  onText: (text: string, validation: ValidationAnswer) => void;
   /** switches to the Text view */
   onShowText: () => void;
   confirm: (question: string) => boolean;
@@ -84,19 +86,46 @@ export function FormView({
   // the text the form wrote last: a change to any other text is read again
   const written = useRef<string | undefined>(undefined);
   const reads = useRef(latest());
-  const writes = useRef(latest());
   const focusAfter = useRef<string | undefined>(undefined);
+  const textOut = useRef(onText);
+  useEffect(() => {
+    textOut.current = onText;
+  }, [onText]);
+
+  // form changes go to the engine in order; only the answer to the newest one is used. One
+  // queue per engine, made at the first change.
+  const writes = useRef<{ engine: Engine; queue: Queue<ModelDocument> }>(undefined);
+
+  function queueFor(current: Engine): Queue<ModelDocument> {
+    if (writes.current?.engine !== current) {
+      writes.current?.queue.cancel();
+      const queue = changeQueue(
+        (document: ModelDocument) =>
+          current.execute("model_from_document", { document, base_dir: MODEL_FOLDER }),
+        (answer) => {
+          if (typeof answer.content !== "string") return;
+          written.current = answer.content;
+          textOut.current(answer.content, answer.validation as ValidationAnswer);
+        },
+        (error) => {
+          setLoaded({ state: "failed", error: asError(error) });
+        },
+      );
+      writes.current = { engine: current, queue };
+    }
+    return writes.current.queue;
+  }
 
   useEffect(() => {
     if (!engine || text === written.current) return;
     const isLatest = reads.current.start();
-    writes.current.cancel();
+    writes.current?.queue.cancel();
     engine.execute("model_to_document", { content: text, base_dir: MODEL_FOLDER }).then(
       (answer) => {
         if (!isLatest()) return;
         setLoaded({
           state: "ready",
-          doc: (answer.document ?? {}) as ModelDocument,
+          history: startHistory((answer.document ?? {}) as ModelDocument),
           comments: answer.has_comments === true,
         });
       },
@@ -150,25 +179,39 @@ export function FormView({
     );
   }
 
-  const doc = loaded.doc;
-  const ready = engine;
+  const history = loaded.history;
+  const doc = history.present;
+  const current = engine;
 
-  /** Applies a change: asks first when it would remove the text's comments. */
-  function change(next: ModelDocument) {
+  /** Applies a change: asks first when it would remove the text's comments. Changes with the
+   * same `key` (one field's keystrokes) make one undo step. */
+  function change(next: ModelDocument, key?: string) {
     if (loaded.state !== "ready") return;
     if (loaded.comments && !confirm(COMMENT_QUESTION)) return;
-    setLoaded({ state: "ready", doc: next, comments: false });
-    const isLatest = writes.current.start();
-    ready.execute("model_from_document", { document: next, base_dir: MODEL_FOLDER }).then(
-      (answer) => {
-        if (!isLatest() || typeof answer.content !== "string") return;
-        written.current = answer.content;
-        onText(answer.content, answer.validation as FormValidation);
-      },
-      (error: unknown) => {
-        if (isLatest()) setLoaded({ state: "failed", error: asError(error) });
-      },
+    setLoaded({ state: "ready", history: record(history, next, key), comments: false });
+    queueFor(current).submit(next);
+  }
+
+  function travel(to: History<ModelDocument>) {
+    if (to === history) return;
+    setLoaded({ state: "ready", history: to, comments: false });
+    queueFor(current).submit(to.present);
+  }
+
+  // the rows and fields the validation message is about
+  const targets: Target[] =
+    validation.state === "invalid"
+      ? targetsOf(
+          validation.message,
+          Object.fromEntries(inputRows(doc).map((r) => [r.name, r.value])),
+        )
+      : [];
+  const message = validation.state === "invalid" ? validation.message : "";
+  function rowError(section: Section, name: string) {
+    const fields = new Set(
+      targets.filter((t) => t.section === section && t.name === name).map((t) => t.field),
     );
+    return fields.size ? fields : undefined;
   }
 
   const inputs = inputRows(doc);
@@ -207,12 +250,12 @@ export function FormView({
     return next;
   }
 
-  function setInputs(rows: InputRow[], base: ModelDocument = doc) {
-    change(withInputs(base, rows));
+  function setInputs(rows: InputRow[], base: ModelDocument = doc, key?: string) {
+    change(withInputs(base, rows), key);
   }
 
-  function setOutputs(rows: OutputRow[], base: ModelDocument = doc) {
-    change(withOutputs(base, rows));
+  function setOutputs(rows: OutputRow[], base: ModelDocument = doc, key?: string) {
+    change(withOutputs(base, rows), key);
   }
 
   function rowKeys(event: KeyboardEvent<HTMLElement>, move: (by: number) => void) {
@@ -224,7 +267,45 @@ export function FormView({
   const allNames = [...inputs.map((r) => r.name), ...outputs.map((r) => r.name)];
 
   return (
-    <div className="form-view" data-testid="form-view">
+    <div
+      className="form-view"
+      data-testid="form-view"
+      onKeyDown={(event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        const key = event.key.toLowerCase();
+        if (key === "z" && !event.shiftKey) {
+          event.preventDefault();
+          travel(undo(history));
+        } else if ((key === "z" && event.shiftKey) || key === "y") {
+          event.preventDefault();
+          travel(redo(history));
+        }
+      }}
+    >
+      <div className="form-tools" role="group" aria-label="Form history">
+        <button
+          type="button"
+          className="secondary"
+          disabled={!canUndo(history)}
+          aria-keyshortcuts="Control+Z"
+          onClick={() => {
+            travel(undo(history));
+          }}
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          disabled={!canRedo(history)}
+          aria-keyshortcuts="Control+Y Control+Shift+Z"
+          onClick={() => {
+            travel(redo(history));
+          }}
+        >
+          Redo
+        </button>
+      </div>
       <fieldset className="form-section">
         <legend>Model</legend>
         <div className="form-grid">
@@ -235,8 +316,10 @@ export function FormView({
             inputMode="text"
             value={typeof doc.name === "string" ? doc.name : (doc.name ?? undefined)}
             parse={(t) => (t.trim() === "" ? undefined : t)}
+            invalid={rowError("model", "") !== undefined}
+            describedBy={rowError("model", "") && `${id}-model-error`}
             onValue={(v) => {
-              change(withKey(doc, "name", v));
+              change(withKey(doc, "name", v), `${id}-name`);
             }}
           />
           <ValueField
@@ -247,10 +330,15 @@ export function FormView({
             value={doc.description ?? undefined}
             parse={(t) => (t.trim() === "" ? undefined : t)}
             onValue={(v) => {
-              change(withKey(doc, "description", v));
+              change(withKey(doc, "description", v), `${id}-description`);
             }}
           />
         </div>
+        {rowError("model", "") && (
+          <p id={`${id}-model-error`} className="row-error" data-testid="row-error">
+            {message}
+          </p>
+        )}
       </fieldset>
 
       <fieldset className="form-section">
@@ -264,6 +352,9 @@ export function FormView({
             {inputs.map((row, index) => {
               const rowId = `${id}-in${index}`;
               const kind = kindOf(row.value, catalog);
+              const errors = rowError("input", row.name);
+              const errorId = errors && `${rowId}-error`;
+              const flagged = (field: string) => errors?.has(field) === true;
               const move = (by: number) => {
                 const next = moved(inputs, index, by);
                 if (!next) return;
@@ -276,6 +367,7 @@ export function FormView({
                   className="form-row"
                   data-testid="input-row"
                   data-name={row.name}
+                  data-invalid={errors ? "true" : undefined}
                   onKeyDown={(event) => {
                     rowKeys(event, move);
                   }}
@@ -290,6 +382,8 @@ export function FormView({
                           label="Name"
                           value={row.name}
                           check={nameProblem(inputs, index)}
+                          invalid={flagged("name")}
+                          describedBy={flagged("name") ? errorId : undefined}
                           onCommit={(to) => {
                             const base = rename(inputs, index, to, doc);
                             setInputs(
@@ -303,6 +397,7 @@ export function FormView({
                           value={row.value}
                           kind={kind}
                           catalog={catalog}
+                          errorId={flagged("kind") ? errorId : undefined}
                           onKind={(to) => {
                             setInputs(
                               inputs.map((r, i) =>
@@ -318,9 +413,13 @@ export function FormView({
                             required
                             value={row.value}
                             parse={(t) => parseNumber(t) ?? ""}
+                            invalid={flagged("value")}
+                            describedBy={flagged("value") ? errorId : undefined}
                             onValue={(v) => {
                               setInputs(
                                 inputs.map((r, i) => (i === index ? { ...r, value: v } : r)),
+                                doc,
+                                `${rowId}-value`,
                               );
                             }}
                           />
@@ -329,14 +428,23 @@ export function FormView({
                             id={rowId}
                             type={kind.type}
                             value={row.value as Record<string, unknown>}
-                            onValue={(v) => {
+                            errors={errors}
+                            errorId={errorId}
+                            onValue={(v, field) => {
                               setInputs(
                                 inputs.map((r, i) => (i === index ? { ...r, value: v } : r)),
+                                doc,
+                                `${rowId}-${field}`,
                               );
                             }}
                           />
                         )}
                       </>
+                    )}
+                    {errors && (
+                      <p id={errorId} className="row-error" data-testid="row-error">
+                        {message}
+                      </p>
                     )}
                   </div>
                   <RowActions
@@ -403,12 +511,15 @@ export function FormView({
                 setOutputs(next);
               };
               const names = usableNames(doc, row.name);
+              const errors = rowError("output", row.name);
+              const errorId = errors && `${rowId}-error`;
               return (
                 <li
                   key={index}
                   className="form-row"
                   data-testid="output-row"
                   data-name={row.name}
+                  data-invalid={errors ? "true" : undefined}
                   onKeyDown={(event) => {
                     rowKeys(event, move);
                   }}
@@ -419,6 +530,8 @@ export function FormView({
                       label="Name"
                       value={row.name}
                       check={nameProblem(outputs, index)}
+                      invalid={errors?.has("name") === true}
+                      describedBy={errors?.has("name") ? errorId : undefined}
                       onCommit={(to) => {
                         const base = rename(outputs, index, to, doc);
                         const rows = outputRows(base).map((r, i) =>
@@ -443,11 +556,16 @@ export function FormView({
                         autoComplete="off"
                         required
                         aria-required
-                        aria-describedby={`${rowId}-names`}
+                        aria-invalid={errors?.has("formula") || undefined}
+                        aria-describedby={ids(errors?.has("formula") && errorId, `${rowId}-names`)}
                         value={row.formula}
                         onChange={(event) => {
                           const formula = event.target.value;
-                          setOutputs(outputs.map((r, i) => (i === index ? { ...r, formula } : r)));
+                          setOutputs(
+                            outputs.map((r, i) => (i === index ? { ...r, formula } : r)),
+                            doc,
+                            `${rowId}-formula`,
+                          );
                         }}
                       />
                       <span id={`${rowId}-names`} className="hint">
@@ -455,6 +573,11 @@ export function FormView({
                         {FUNCTIONS.join(", ")}. Operators: + - * / ** %, comparisons, and, or, not.
                       </span>
                     </div>
+                    {errors && (
+                      <p id={errorId} className="row-error" data-testid="row-error">
+                        {message}
+                      </p>
+                    )}
                   </div>
                   <RowActions
                     id={rowId}
@@ -522,12 +645,14 @@ function KindField({
   value,
   kind,
   catalog,
+  errorId,
   onKind,
 }: {
   id: string;
   value: unknown;
   kind: ReturnType<typeof kindOf>;
   catalog: CatalogType[];
+  errorId?: string | undefined;
   onKind: (to: string) => void;
 }) {
   const current =
@@ -544,7 +669,8 @@ function KindField({
       <select
         id={id}
         value={current}
-        aria-describedby={`${id}-about`}
+        aria-invalid={errorId !== undefined || undefined}
+        aria-describedby={ids(errorId, `${id}-about`)}
         onChange={(event) => {
           onKind(event.target.value);
         }}
@@ -567,12 +693,17 @@ function Parameters({
   id,
   type,
   value,
+  errors,
+  errorId,
   onValue,
 }: {
   id: string;
   type: CatalogType;
   value: Record<string, unknown>;
-  onValue: (value: Record<string, unknown>) => void;
+  /** the fields the row's error message names */
+  errors?: Set<string> | undefined;
+  errorId?: string | undefined;
+  onValue: (value: Record<string, unknown>, field: string) => void;
 }) {
   function set(name: string, v: unknown) {
     const next: Record<string, unknown> = {};
@@ -581,7 +712,7 @@ function Parameters({
       const current = key === name ? v : value[key];
       if (current !== undefined) next[key] = current;
     }
-    onValue(next);
+    onValue(next, name);
   }
 
   function field(p: CatalogParameter, truncation = false) {
@@ -599,7 +730,8 @@ function Parameters({
           placeholder={placeholder}
           inputMode={p.kind === "list" ? "text" : "decimal"}
           parse={p.kind === "list" ? parseList : parseNumber}
-          describedBy={`${fieldId}-about`}
+          invalid={errors?.has(p.name) === true}
+          describedBy={ids(errors?.has(p.name) && errorId, `${fieldId}-about`)}
           onValue={(v) => {
             set(p.name, v);
           }}

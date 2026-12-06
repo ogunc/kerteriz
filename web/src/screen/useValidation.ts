@@ -16,7 +16,18 @@ export interface Checked {
   pending: boolean;
 }
 
-export function useValidation(engine: Engine | undefined, text: string | undefined): Checked {
+/** A validation the page already has for a text, such as the one a form change brought. */
+export interface Known {
+  text: string;
+  validation: Validation;
+}
+
+/** `known` saves the engine a second check of a text whose validation came with it. */
+export function useValidation(
+  engine: Engine | undefined,
+  text: string | undefined,
+  known?: Known,
+): Checked {
   const [checked, setChecked] = useState<Checked>({
     validation: { state: "checking" },
     pending: true,
@@ -26,6 +37,8 @@ export function useValidation(engine: Engine | undefined, text: string | undefin
   useEffect(() => {
     if (!engine || text === undefined) return;
     const isLatest = requests.current.start();
+    // the answer is known: shown at once, below, without asking the engine again
+    if (known?.text === text) return;
     const timer = setTimeout(() => {
       engine.execute("validate", { content: text, base_dir: MODEL_FOLDER }).then(
         (document) => {
@@ -41,7 +54,9 @@ export function useValidation(engine: Engine | undefined, text: string | undefin
       // the text changed (or the engine): the answer shown is not for the text now
       setChecked((c) => (c.pending ? c : { ...c, pending: true }));
     };
-  }, [engine, text]);
+  }, [engine, text, known]);
 
-  return checked;
+  return known !== undefined && known.text === text
+    ? { validation: known.validation, pending: false }
+    : checked;
 }

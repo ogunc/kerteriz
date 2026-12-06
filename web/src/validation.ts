@@ -37,6 +37,20 @@ export function fromDocument(document: CommandDocument): Validation {
   };
 }
 
+/** What the engine's model_from_document says of the text it wrote: validate's answer. */
+export type ValidationAnswer =
+  | { valid: true; kind: string; name: string; counts: Partial<Counts> }
+  | { valid: false; error: { type: string; message: string } };
+
+/** The validation of such an answer, as the status line shows it. */
+export function fromAnswer(answer: ValidationAnswer): Validation {
+  if (answer.valid) {
+    return fromDocument({ command: "validate", warnings: [], ...answer });
+  }
+  const { type, message } = answer.error;
+  return { state: "invalid", type, message, line: lineOf(message) };
+}
+
 /** The validation of an error the engine reported. */
 export function fromError(error: unknown): Validation {
   const type = error instanceof EngineError ? error.type : "Error";

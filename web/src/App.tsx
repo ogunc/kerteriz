@@ -7,6 +7,7 @@ import { MODEL_FOLDER } from "./engine/protocol";
 import { browserDraftStore, type DraftStore } from "./draft";
 import { megabytes } from "./format";
 import { fileName } from "./modelText";
+import { fromAnswer } from "./validation";
 import { blockedBecause, DEFAULT_SETTINGS, IDLE, parseSettings, runReducer } from "./run";
 import type { CatalogType } from "./form/document";
 import { FormView } from "./screen/FormView";
@@ -14,7 +15,7 @@ import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
 import { Tabs } from "./screen/Tabs";
-import { useValidation } from "./screen/useValidation";
+import { useValidation, type Known } from "./screen/useValidation";
 import { ValidationStatus } from "./screen/ValidationStatus";
 import { browserViewStore, type View, type ViewStore } from "./view";
 
@@ -115,7 +116,9 @@ export function App({
     };
   }, [engine, catalog]);
 
-  const checked = useValidation(engine, text);
+  // the validation that came with the text of the last form change
+  const [known, setKnown] = useState<Known>();
+  const checked = useValidation(engine, text, known);
   const statusId = useId();
   const parsed = parseSettings(settings);
   const blocked = blockedBecause(engine !== undefined, checked, run, parsed);
@@ -232,7 +235,9 @@ export function App({
                         engine={engine}
                         text={text}
                         catalog={catalog}
-                        onText={(next) => {
+                        validation={checked.validation}
+                        onText={(next, answer) => {
+                          setKnown({ text: next, validation: fromAnswer(answer) });
                           edit(next);
                         }}
                         onShowText={() => {
