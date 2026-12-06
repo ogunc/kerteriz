@@ -412,6 +412,9 @@ def regress(
                 model = sm.Logit(yv, design).fit(disp=0)
             except np.linalg.LinAlgError as exc:
                 raise StatisticsError(f"logistic regression failed: {exc}") from None
+            # NumPy in Pyodide returns NaN from a singular solve where native NumPy raises
+            if not np.isfinite(np.asarray(model.params, dtype=float)).all():
+                raise StatisticsError("logistic regression failed: Singular matrix")
     for w in record:
         caught.append(str(w.message).splitlines()[0])
 

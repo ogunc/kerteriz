@@ -270,3 +270,17 @@ def test_infeasible_metalog_fit_is_skipped_not_raised():
     reason = result.table.loc["metalog", "skipped"]
     assert reason.startswith("fit failed: infeasible metalog coefficients")
     assert result.best_name == "normal"
+
+
+def test_metalog_least_squares_rejects_non_finite_coefficients(monkeypatch):
+    # NumPy in Pyodide can return NaN where native NumPy raises LinAlgError; the Metalog
+    # coefficient check turns that into the usual infeasible fit error
+    from kerteriz.fitting import _metalog_least_squares
+
+    def nan_lstsq(a, b, rcond=None):
+        return np.full(np.shape(a)[1], np.nan), None, 0, None
+
+    monkeypatch.setattr(np.linalg, "lstsq", nan_lstsq)
+    p = np.array([0.1, 0.5, 0.9])
+    with pytest.raises(ValueError):
+        _metalog_least_squares(p, np.array([1.0, 2.0, 4.0]), 3, None, None)

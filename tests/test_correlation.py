@@ -119,6 +119,27 @@ def test_factor_of_semidefinite_matrix():
     np.testing.assert_allclose(f @ f.T, m, atol=1e-12)
 
 
+def _nan_cholesky(m):
+    # what NumPy in Pyodide returns for a singular matrix instead of raising
+    return np.full(np.shape(m), np.nan)
+
+
+def test_factor_falls_back_when_cholesky_returns_nan(monkeypatch):
+    monkeypatch.setattr(np.linalg, "cholesky", _nan_cholesky)
+    for m in (np.array([[1.0, 1.0], [1.0, 1.0]]), np.array([[1.0, 0.5], [0.5, 1.0]])):
+        f = factor(m)
+        assert np.isfinite(f).all()
+        np.testing.assert_allclose(f @ f.T, m, atol=1e-12)
+
+
+def test_correlated_sample_is_finite_when_cholesky_returns_nan(monkeypatch):
+    monkeypatch.setattr(np.linalg, "cholesky", _nan_cholesky)
+    corr = Correlation.from_pairs(["a", "b"], [("a", "b", 0.6)])
+    s = sample({"a": Normal(0, 1), "b": Normal(0, 1)}, 2000, seed=3, correlation=corr)
+    assert np.isfinite(s["a"]).all() and np.isfinite(s["b"]).all()
+    assert stats.spearmanr(s["a"], s["b"])[0] == pytest.approx(0.6, abs=0.05)
+
+
 # -- Correlation object ------------------------------------------------------------------
 
 

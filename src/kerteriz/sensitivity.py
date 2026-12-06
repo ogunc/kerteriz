@@ -67,6 +67,8 @@ def _standardized_regression(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, 
     zx = (x - x.mean(axis=0)) / x.std(axis=0)
     zy = (y - y.mean()) / y.std()
     coef, *_ = np.linalg.lstsq(zx, zy, rcond=None)
+    if not np.isfinite(coef).all():  # NumPy in Pyodide returns NaN where native NumPy raises
+        raise np.linalg.LinAlgError("SVD did not converge in Linear Least Squares")
     residual = zy - zx @ coef
     r2 = 1.0 - float(residual @ residual) / float(zy @ zy)
     return coef, r2

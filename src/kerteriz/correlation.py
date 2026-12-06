@@ -178,13 +178,19 @@ def pearson_to_spearman(r: Any) -> np.ndarray:
 
 def factor(matrix: Any) -> np.ndarray:
     """``L`` with ``L @ L.T == matrix``: Cholesky, or a symmetric eigen factor when the matrix
-    is only semidefinite (for example a correlation of exactly 1)."""
+    is only semidefinite (for example a correlation of exactly 1).
+
+    Some runtimes (NumPy in Pyodide) return NaN from Cholesky instead of raising on a singular
+    matrix, so a non finite factor takes the same eigenvalue fallback as a raised error."""
     m = _square(matrix)
     try:
-        return np.linalg.cholesky(m)
+        lower = np.linalg.cholesky(m)
     except np.linalg.LinAlgError:
+        lower = None
+    if lower is None or not np.isfinite(lower).all():
         w, v = np.linalg.eigh(m)
         return v * np.sqrt(np.maximum(w, 0))
+    return lower
 
 
 def _check_method(method: Any, df: Any) -> float | None:

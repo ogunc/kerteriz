@@ -436,3 +436,17 @@ def test_example_model_runs_through_all_four_analyses():
     s = sobol(independent, "total", n=1024, seed=5)
     assert s.table["input"].iloc[0] == "delay"
     assert s.table["total"].sum() == pytest.approx(1, abs=0.1)  # an additive model
+
+
+def test_regression_with_non_finite_least_squares_raises(monkeypatch):
+    # NumPy in Pyodide can return NaN where native NumPy raises LinAlgError
+    from kerteriz.sensitivity import _standardized_regression
+
+    def nan_lstsq(a, b, rcond=None):
+        return np.full(np.shape(a)[1], np.nan), None, 0, None
+
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(50, 2))
+    monkeypatch.setattr(np.linalg, "lstsq", nan_lstsq)
+    with pytest.raises(np.linalg.LinAlgError):
+        _standardized_regression(x, x.sum(axis=1))

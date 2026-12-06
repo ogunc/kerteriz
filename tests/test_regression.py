@@ -372,3 +372,17 @@ def test_package_imports_without_statsmodels():
     assert "(4, 13)" in out
     assert "one way analysis of variance" in out
     assert "pip install kerteriz[stats]" in out
+
+
+def test_logistic_with_non_finite_coefficients_fails_cleanly(site, monkeypatch):
+    # NumPy in Pyodide returns NaN from a singular solve instead of raising LinAlgError
+    def nan_solve(a, b):
+        return np.full(np.shape(b), np.nan)
+
+    def nan_inv(a):
+        return np.full(np.shape(a), np.nan)
+
+    monkeypatch.setattr(np.linalg, "solve", nan_solve)
+    monkeypatch.setattr(np.linalg, "inv", nan_inv)
+    with pytest.raises(StatisticsError, match="logistic regression failed"):
+        regress(site, "on_target", X, kind="logistic")
