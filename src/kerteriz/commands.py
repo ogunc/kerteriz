@@ -1076,6 +1076,7 @@ def fit(
     column: str,
     candidates: Sequence[str] | None = None,
     criterion: str = "aic",
+    refit: str | None = None,
     report: Report | None = None,
 ) -> dict[str, Any]:
     """Fit distributions to a column of a data file; the ranking and the best fit."""
@@ -1087,6 +1088,7 @@ def fit(
 
     out = report or Report()
     check_choice(criterion, FIT_CRITERIA, "criterion")
+    check_choice(refit, ("best", "all"), "refit")
     table = load_data(data, [column], select=True)
     series = table[column]
     if not is_numeric(series):
@@ -1098,7 +1100,7 @@ def fit(
             f"unknown candidate(s) {', '.join(unknown)}; known families: {', '.join(FAMILIES)}"
         )
     values = series.dropna()
-    result = fit_values(values.to_numpy(dtype=float), candidates, criterion)
+    result = fit_values(values.to_numpy(dtype=float), candidates, criterion, refit=refit)
     best = result.best.to_dict()
     paste = yaml.safe_dump({column: best}, default_flow_style=None, sort_keys=False, width=math.inf)
     out.print(
@@ -1108,15 +1110,21 @@ def fit(
         "",
     )
     if result.subsample is not None:
+        sub = result.subsample
+        again = (
+            f"{sub['refitted'][0]} fitted again to all values"
+            if sub["refitted"]
+            else "parameters from the subsample"
+        )
         out.print(
-            f"ranked on a random subsample of {result.subsample['size']} values (seed "
-            f"{result.subsample['seed']}); the best {len(result.subsample['refitted'])} fitted "
-            "again to all values",
+            f"fitted and ranked on a random subsample of {sub['size']} values (seed "
+            f"{sub['seed']}); {again}; {result.best_name} on all values: statistic "
+            f"{number(sub['statistic_all'])}, p value {number(sub['p_value_all'])}",
             "",
         )
     columns = [
-        "rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "skipped",
-        "subsample",
+        "rank", "k", "log_likelihood", "aic", "bic", "ks", "test", "p_value", "p_value_all",
+        "skipped", "subsample",
     ]  # fmt: skip
     out.table(result.table[[c for c in columns if c in result.table.columns]])
     out.print("", f"best: {result.best_name}; as a model input:", paste.rstrip("\n"))

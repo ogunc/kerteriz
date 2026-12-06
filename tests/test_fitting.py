@@ -316,28 +316,6 @@ def ranked_on_sample():
     return x, fit(x, rank_rows=1500)
 
 
-def test_subsample_ranking_refits_the_best_three(ranked_on_sample):
-    x, result = ranked_on_sample
-    table = result.table
-    assert result.subsample["size"] == 1500 and result.subsample["seed"] == 0
-    refitted = result.subsample["refitted"]
-    assert len(refitted) == 3 and list(table.index[:3]) == refitted
-    assert not table.loc[refitted, "subsample"].any()
-    assert table["aic"].iloc[:3].is_monotonic_increasing
-    fitted = table[table["skipped"].isna()]
-    assert fitted.iloc[3:]["subsample"].all()
-    assert list(table["rank"].dropna()) == list(range(1, len(fitted) + 1))
-    assert result.best_name == "lognormal"
-    # the refitted families carry the numbers of a fit to every value
-    full = fit(x, candidates=refitted, rank_rows=None)
-    pd.testing.assert_frame_equal(
-        table.loc[refitted, full.table.columns].drop(columns="rank"),
-        full.table.loc[refitted].drop(columns="rank"),
-        check_dtype=False,
-    )
-    assert result.values.size == x.size
-
-
 def test_subsample_ranking_is_reproducible(ranked_on_sample):
     x, result = ranked_on_sample
     again = fit(x, rank_rows=1500)
@@ -360,7 +338,7 @@ def test_rank_rows_must_be_a_positive_integer(bad):
 @pytest.mark.slow
 def test_large_column_ranked_on_a_subsample_finds_the_full_fit_best():
     x = np.random.default_rng(12).lognormal(2.0, 0.5, 500_000)
-    sampled = fit(x)
+    sampled = fit(x, refit="best")
     assert sampled.subsample["size"] == 200_000
     full = fit(x, rank_rows=None)
     assert sampled.best_name == full.best_name == "lognormal"

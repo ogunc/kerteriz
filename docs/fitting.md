@@ -106,16 +106,19 @@ Use them to spot clearly bad fits, and compare families by the criterion and the
 
 Fitting every family to millions of values takes minutes, mostly in the families without a
 closed form fit (beta, triangular). Above `FIT_RANK_ROWS` values (200000) `fit` therefore
-ranks every candidate on a random subsample of that many values (seed `FIT_RANK_SEED`, 0),
-fits the three best again to all values and orders those three by the criterion on all
-values. The other families keep the numbers of the subsample fit and are marked `True` in the
-table's `subsample` column; their criterion values are on a different number of values, so
-they rank after the three and are not comparable with them. `result.subsample` records the
-size, the seed and the refitted families. The gain depends on the data: when beta or
-triangular is among the best three, its fit to all values still dominates the time (about
-210 s for 6.2 million values on one machine, against 214 s for every family on every value).
-`fit(values, rank_rows=None)` fits every family to every value; at or below the limit nothing
-changes.
+fits every candidate to a random subsample of that many values (seed `FIT_RANK_SEED`, 0) and
+ranks them on it: the parameters, the likelihood, the criteria and the test come from the
+subsample, and the table's `subsample` column marks them `True`. The goodness of fit
+statistic of the best family is then evaluated on all values as well, with the subsample
+parameters, and shown next to its subsample value in the columns `statistic_all` and
+`p_value_all`. With millions of values that test detects the smallest departure, so its p
+value is usually tiny even for a good fit; compare the statistics instead. `result.subsample`
+records the size, the seed, the `refit` option and the statistic on all values.
+
+`fit(values, refit="best")` fits the best family again to all values, so its parameters and
+scores come from every value; `refit="all"` fits every family to all values, the same result
+as `rank_rows=None` and as before the limit existed, and takes minutes on millions of values.
+At or below the limit nothing changes.
 
 ## Fitting from percentile estimates
 

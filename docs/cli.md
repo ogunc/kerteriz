@@ -489,11 +489,14 @@ exit 0
 
 ## fit
 
-`kerteriz fit DATA --column C [--candidates a,b] [--criterion aic|bic|ks]` fits candidate
-distributions to a column ([fitting.md](fitting.md)), prints the ranking and the best fit as a
-line to paste into the `inputs` of a model file. Missing values are dropped and counted. JSON
-fields: `data`, `column`, `n`, `dropped`, `criterion`, `table`, `best_name`, `best` (the
-distribution as a mapping) and, for a column ranked on a subsample, `subsample`.
+`kerteriz fit DATA --column C [--candidates a,b] [--criterion aic|bic|ks] [--refit best|all]`
+fits candidate distributions to a column ([fitting.md](fitting.md)), prints the ranking and
+the best fit as a line to paste into the `inputs` of a model file. Missing values are dropped
+and counted. Above 200000 values the families are fitted to a random subsample; `--refit best`
+fits the best one again to all values, `--refit all` every family. JSON fields: `data`,
+`column`, `n`, `dropped`, `criterion`, `table`, `best_name`, `best` (the distribution as a
+mapping) and, for a column fitted on a subsample, `subsample` (size, seed, refit, the
+families refitted, and the best family's test statistic and p value on all values).
 
 ```console
 $ kerteriz fit examples/project_cost/data/history.csv --column delay_days

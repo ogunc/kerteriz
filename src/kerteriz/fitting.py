@@ -57,6 +57,7 @@ __all__ = [
     "CRITERIA",
     "DISCRETE_FAMILIES",
     "FIT_RANK_ROWS",
+    "REFITS",
     "FitResult",
     "OPTIONAL_FAMILIES",
     "PERCENTILE_TYPES",
@@ -81,11 +82,14 @@ OPTIONAL_FAMILIES = ("metalog",)
 FAMILIES = CONTINUOUS_FAMILIES + DISCRETE_FAMILIES + OPTIONAL_FAMILIES
 CRITERIA = ("aic", "bic", "ks")
 MIN_VALUES = 5
-# Above this many values the candidates are ranked on a random subsample of this size and
-# only the best few are fitted again to every value.
+# Above this many values every candidate is fitted to a random subsample of this size: the
+# slow families (beta, triangular) took 3.4 to 5.6 s and 0.9 to 2.5 s on 200000 values, and
+# 24 to 152 s and 9 to 71 s on 1.25 and 6.2 million.
 FIT_RANK_ROWS = 200_000
 FIT_RANK_SEED = 0
-FIT_REFIT = 3
+# What is fitted again to every value above the limit: nothing (default), the best family,
+# or every family (the full fit).
+REFITS = (None, "best", "all")
 
 TABLE_COLUMNS = [
     "rank",
@@ -375,6 +379,14 @@ def _score(family: _Family, x: np.ndarray, frozen: Any) -> dict[str, Any]:
         "aic": 2 * family.k - 2 * ll,
         "bic": family.k * math.log(n) - 2 * ll,
     }
+    row.update(_goodness(family, x, frozen))
+    return row
+
+
+def _goodness(family: _Family, x: np.ndarray, frozen: Any) -> dict[str, Any]:
+    """The goodness of fit test of ``frozen`` on ``x``: Kolmogorov-Smirnov for a continuous
+    family, chi square for a discrete one."""
+    row: dict[str, Any] = {}
     if family.discrete:
         row["ks"] = _ks_discrete(x, frozen)
         row["statistic"], row["p_value"] = _chi_square(x, frozen, family.k)
@@ -454,11 +466,13 @@ class FitResult:
         The fitted values.
     subsample:
         ``None`` when every family was fitted to all values. For more values than the rank
-        limit (:data:`FIT_RANK_ROWS` by default): ``{"size": ..., "seed": ..., "refitted":
-        [...]}``, the random subsample the families were ranked on and the families fitted
-        again to all values. The table then has a ``subsample`` column: ``True`` for the
-        families whose numbers come from the subsample, which are listed after the refitted
-        ones.
+        limit (:data:`FIT_RANK_ROWS` by default): ``{"size", "seed", "refit", "refitted",
+        "statistic_all", "p_value_all"}``, the random subsample the families were fitted to
+        and ranked on, the ``refit`` option, the families fitted again to all values, and
+        the goodness of fit statistic of the best family and its p value on all values. The
+        table then has a ``subsample`` column (``True`` for the families whose numbers come
+        from the subsample) and, next to ``statistic`` and ``p_value``, the columns
+        ``statistic_all`` and ``p_value_all``, filled for the best family.
     """
 
     table: pd.DataFrame
@@ -552,6 +566,7 @@ def fit(
     candidates: Sequence[str] | str | None = None,
     criterion: str = "aic",
     rank_rows: int | None = FIT_RANK_ROWS,
+    refit: str | None = None,
 ) -> FitResult:
     """Fit candidate families to ``values`` and rank them by ``criterion``.
 
@@ -568,11 +583,17 @@ def fit(
         ``"aic"`` (default), ``"bic"`` or ``"ks"``; lower is better for all three.
     rank_rows:
         With more values than this (default :data:`FIT_RANK_ROWS`, 200000), every family is
-        fitted to a random subsample of this many values (seed :data:`FIT_RANK_SEED`), the
-        best three by ``criterion`` are fitted again to all values and ranked on them, and
-        the others keep their subsample numbers, marked in the table's ``subsample`` column
-        and recorded in :attr:`FitResult.subsample`. ``None`` fits every family to all
+        fitted to a random subsample of this many values (seed :data:`FIT_RANK_SEED`) and
+        ranked on it; the parameters come from the subsample, and the goodness of fit
+        statistic of the best family is evaluated on all values as well. The table's
+        ``subsample`` column marks the numbers that come from the subsample, and
+        :attr:`FitResult.subsample` records the route. ``None`` fits every family to all
         values.
+    refit:
+        Above ``rank_rows``: ``None`` (default) fits nothing again to all values; ``"best"``
+        fits the best family on the subsample again to all values, so its parameters and
+        scores come from every value; ``"all"`` fits every family to all values, the same
+        result as ``rank_rows=None``.
 
     Families the data cannot follow, and families whose fit fails, are listed as skipped with
     the reason; they never raise. If no family can be fitted, ``ValueError`` lists why.
@@ -583,10 +604,12 @@ def fit(
         isinstance(rank_rows, bool) or not isinstance(rank_rows, int | np.integer) or rank_rows < 1
     ):
         raise ValueError(f"rank_rows must be a positive integer or None, got {rank_rows!r}")
+    if refit is not None and (not isinstance(refit, str) or refit not in REFITS):
+        raise ValueError(f"refit must be None, 'best' or 'all', got {refit!r}")
     x = check_values(values)
     names = _candidates(x, candidates)
 
-    if rank_rows is None or x.size <= rank_rows:
+    if rank_rows is None or x.size <= rank_rows or refit == "all":
         rows, fits = _fit_families(x, names)
         if not fits:
             why = "; ".join(f"{n}: {r['skipped']}" for n, r in rows.items())
@@ -597,41 +620,53 @@ def fit(
         table.index.name = "family"
         return FitResult(table, criterion, x, fits)
 
-    # Rank on a subsample; whether the data can follow a family is checked on all values.
+    # Fit and rank on a subsample; whether the data can follow a family is checked on all
+    # values.
     rank_rows = int(rank_rows)
     checked = {name: _FAMILIES[name].check(x) for name in names}
     rng = np.random.default_rng(FIT_RANK_SEED)
     sample = x[np.sort(rng.choice(x.size, size=rank_rows, replace=False))]
-    sample_rows, sample_fits = _fit_families(sample, names, checked)
-    sample_table, n_sample = _ranked(sample_rows, criterion)
-    best = [str(n) for n in sample_table.index[: min(FIT_REFIT, n_sample)]]
-    full_rows, fits = _fit_families(x, best, checked)
-    rows = {}
-    for name in names:
-        if name in best:
-            rows[name] = {**full_rows[name], "subsample": False}
-        else:
-            rows[name] = {**sample_rows[name], "subsample": "skipped" not in sample_rows[name]}
-            if name in sample_fits:
-                fits[name] = sample_fits[name]
-    refitted = [n for n in best if n in full_rows and "skipped" not in full_rows[n]]
+    sample_rows, fits = _fit_families(sample, names, checked)
     if not fits:
-        why = "; ".join(f"{n}: {r['skipped']}" for n, r in rows.items())
+        why = "; ".join(f"{n}: {r['skipped']}" for n, r in sample_rows.items())
         raise ValueError(f"no candidate family could be fitted ({why})")
-    columns = [*TABLE_COLUMNS, "subsample"]
-    table = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=columns)
+    ranked, n_fitted = _ranked(sample_rows, criterion)
+    best = str(ranked.index[0])
+    rows = {n: {**r, "subsample": "skipped" not in r} for n, r in sample_rows.items()}
+    refitted: list[str] = []
+    if refit == "best":
+        full_rows, full_fits = _fit_families(x, [best], checked)
+        if best in full_fits:
+            rows[best] = {**full_rows[best], "subsample": False}
+            fits[best] = full_fits[best]
+            refitted = [best]
+    if refitted:
+        on_all = {"statistic": rows[best]["statistic"], "p_value": rows[best]["p_value"]}
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            on_all = _goodness(_FAMILIES[best], x, fits[best][1])
+    rows[best]["statistic_all"] = on_all["statistic"]
+    rows[best]["p_value_all"] = on_all["p_value"]
+
+    at = TABLE_COLUMNS.index("p_value") + 1
+    columns = [*TABLE_COLUMNS[:at], "statistic_all", "p_value_all", *TABLE_COLUMNS[at:]]
+    table = pd.DataFrame.from_dict(rows, orient="index").reindex(
+        index=ranked.index, columns=[*columns, "subsample"]
+    )
     table["skipped"] = table["skipped"].astype(object).where(table["skipped"].notna(), None)
     table["subsample"] = table["subsample"].astype(bool)
-    on_all = table.loc[refitted].sort_values(criterion, kind="stable")
-    rest = [n for n in sample_table.index if n not in refitted and rows[n].get("skipped") is None]
-    on_sample = table.loc[rest]
-    skipped = table[table["skipped"].notna()]
-    table = pd.concat([on_all, on_sample, skipped])
-    n_fitted = len(on_all) + len(on_sample)
-    table["rank"] = [*range(1, n_fitted + 1), *([None] * len(skipped))]
+    table["rank"] = [*range(1, n_fitted + 1), *([None] * (len(table) - n_fitted))]
     table["rank"] = table["rank"].astype("Int64")
     table.index.name = "family"
-    record = {"size": rank_rows, "seed": FIT_RANK_SEED, "refitted": refitted}
+    record = {
+        "size": rank_rows,
+        "seed": FIT_RANK_SEED,
+        "refit": refit,
+        "refitted": refitted,
+        "statistic_all": float(on_all["statistic"]),
+        "p_value_all": float(on_all["p_value"]),
+    }
     return FitResult(table, criterion, x, fits, record)
 
 

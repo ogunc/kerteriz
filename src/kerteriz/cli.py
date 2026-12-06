@@ -285,6 +285,7 @@ def _fit(args: argparse.Namespace) -> dict[str, Any]:
         "column": args.column,
         "candidates": name_list(args.candidates),
         "criterion": args.criterion,
+        "refit": args.refit,
     }
 
 
@@ -444,6 +445,12 @@ def _register_fit(sub: Any, common: argparse.ArgumentParser) -> None:
     p.add_argument("--candidates", metavar="LIST", help="families to try, such as normal,gamma")
     p.add_argument(
         "--criterion", choices=("aic", "bic", "ks"), default="aic", help="ranking (default aic)"
+    )
+    p.add_argument(
+        "--refit",
+        choices=("best", "all"),
+        help="above 200000 values: fit the best family (best) or every family (all) again "
+        "to all values; by default parameters come from a 200000 value subsample",
     )
 
 
