@@ -13,6 +13,8 @@ import { browserDraftStore, type DraftStore } from "./draft";
 import { megabytes, number } from "./format";
 import { fileName } from "./modelText";
 import { ModelTab } from "./screen/ModelTab";
+import { useValidation } from "./screen/useValidation";
+import { ValidationStatus } from "./screen/ValidationStatus";
 
 type Load =
   | { state: "loading"; progress: Progress | undefined }
@@ -82,6 +84,9 @@ export function App({
     };
   }, [engine, examples, text]);
 
+  const checked = useValidation(engine, text);
+  const statusId = useId();
+
   const edit = useCallback(
     (next: string) => {
       setText(next);
@@ -138,7 +143,14 @@ export function App({
             onDownload={() => {
               setSaved(text);
             }}
-          />
+            editorProps={{
+              markedLine:
+                checked.validation.state === "invalid" ? checked.validation.line : undefined,
+              describedBy: statusId,
+            }}
+          >
+            <ValidationStatus id={statusId} checked={checked} />
+          </ModelTab>
         )}
         {load.state === "ready" && <Simulation engine={load.engine} info={load.info} />}
       </main>

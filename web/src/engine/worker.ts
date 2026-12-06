@@ -8,7 +8,15 @@
 // kerteriz, posting progress events as it goes. Then it answers execute, writeFile and readFile
 // requests, one at a time, in the order they came.
 
-import type { EngineInfo, ErrorInfo, ExampleFile, FromWorker, Request, ToWorker } from "./protocol";
+import {
+  MODEL_FOLDER,
+  type EngineInfo,
+  type ErrorInfo,
+  type ExampleFile,
+  type FromWorker,
+  type Request,
+  type ToWorker,
+} from "./protocol";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -72,7 +80,8 @@ def _kerteriz_execute(name, args):
 `;
 
 // copies the examples the wheel carries (the repository's examples folder) to ~/examples and
-// lists their YAML files with their kind
+// lists their YAML files with their kind; the data files next to example models also go to
+// the model folder, where the text in the editor is validated and run
 const EXAMPLES = `
 import json, shutil
 from importlib.resources import files
@@ -91,6 +100,14 @@ for path in sorted(target.rglob("*.yaml")):
     except Exception:
         continue
     found.append({"name": name, "path": path.as_posix(), "kind": kind})
+    if kind == "model":
+        shutil.copytree(
+            path.parent,
+            Path("${MODEL_FOLDER}"),
+            ignore=shutil.ignore_patterns("*.yaml", "*.yml", "*.md"),
+            dirs_exist_ok=True,
+        )
+Path("${MODEL_FOLDER}").mkdir(parents=True, exist_ok=True)
 json.dumps(found)
 `;
 

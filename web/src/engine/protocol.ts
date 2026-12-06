@@ -17,6 +17,13 @@ export interface Progress {
   total: number;
 }
 
+/**
+ * The folder model text is validated and run in: its relative data paths resolve here. The
+ * engine copies the example models' data files into it, so `data/history.csv` of the
+ * project_cost example works for its text in the editor.
+ */
+export const MODEL_FOLDER = "/home/pyodide/models";
+
 /** A YAML file from the repository's examples, as the engine sees it. */
 export interface ExampleFile {
   /** a short name: the folder, and the file name when it is not model.yaml */
