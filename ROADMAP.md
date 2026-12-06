@@ -32,7 +32,12 @@ one slice and marks it done here when it finishes.
 - [x] S15b-prep Version support and browser compatibility
 - [x] S15b-scale Data scale fixes
 - [x] S15b-scale2 Fit and train speed on large tables
-- [ ] S15b Interactive web app
+- [ ] S15b-1 Web app shell with the browser engine
+- [ ] S15b-2 Model editor and simulation screen
+- [ ] S15b-3 Results: sensitivity, charts, report download
+- [ ] S15b-4 Data files and fitting
+- [ ] S15b-5 Decision trees and schedules
+- [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import
 - [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)
 
