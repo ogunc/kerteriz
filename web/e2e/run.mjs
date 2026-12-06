@@ -21,7 +21,12 @@
 //   text the form wrote loads in Python as the same model; a parameter edited in the text shows
 //   in the form; a broken formula shows its error at that output's row; the comment warning
 //   comes once, and cancelling it leaves the text unchanged; a form edit of project_cost keeps
-//   its data and correlations sections, as parsed.
+//   its data and correlations sections, as parsed, and shows its pair in the correlation grid.
+// - previews and correlations: a PERT input shows the preview numbers the Python library gives,
+//   changing a parameter changes them, an invalid parameter shows the reason; one correlation
+//   set in the grid, run with seed 1, gives in Python on the downloaded model an achieved rank
+//   correlation within 0.02 of the target; an impossible three input matrix shows the engine's
+//   message and adjust makes it run; renaming a correlated input keeps its pairs.
 //
 // Every request the page makes must go to the page's own origin.
 //
@@ -65,6 +70,27 @@ const FORM_MODEL = {
   outputs: { total: "a + b" },
 };
 const FORM_SAMPLES = 5000;
+
+// the model of the preview and correlation steps
+const CORR_TEXT = `name: corr_model
+inputs:
+  a:
+    type: pert
+    low: 10
+    mode: 20
+    high: 40
+  b:
+    type: normal
+    mean: 5
+    std: 2
+  c:
+    type: uniform
+    low: 0
+    high: 1
+outputs:
+  total: a + b + c
+`;
+const TARGET = 0.6;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -161,6 +187,36 @@ Model.from_dict(b, base_dir="examples/project_cost")
 print(json.dumps({k: [a.get(k), b.get(k)] for k in given["keys"]}))
 `,
     JSON.stringify({ before, after, keys }),
+  );
+}
+
+// the preview numbers of a distribution, from the repository's Python
+function previewExpected(distribution) {
+  return python(
+    `
+import json, sys
+from kerteriz import commands
+d = commands.execute("preview_distribution", distribution=json.loads(sys.stdin.read()))
+keys = ("mean", "std", "p5", "p50", "p95")
+print(json.dumps({**{k: d[k] for k in keys}, **{k + "Shown": commands.number(d[k]) for k in keys}}))
+`,
+    JSON.stringify(distribution),
+  );
+}
+
+// the rank correlation of a and b that Python achieves running the model text with the seed
+function achievedCorrelation(text, n, seed) {
+  return python(
+    `
+import json, sys
+import yaml
+from kerteriz import Model, simulate
+given = json.loads(sys.stdin.read())
+model = Model.from_dict(yaml.safe_load(given["text"]))
+result = simulate(model, n=given["n"], seed=given["seed"])
+print(json.dumps(float(result.correlation(names=["a", "b"]).loc["a", "b"])))
+`,
+    JSON.stringify({ text, n, seed }),
   );
 }
 
@@ -586,9 +642,15 @@ async function main() {
     await answer("Valid model project_cost");
     await showForm();
     const others = await page.getByTestId("other-section").allTextContents();
-    if (!others.some((t) => t.startsWith("correlations"))) {
-      fail(`the form does not list correlations: ${others.join(", ")}`);
+    if (
+      others.some((t) => t.startsWith("correlations")) ||
+      !others.some((t) => t.startsWith("data"))
+    ) {
+      fail(`unexpected sections left to the Text view: ${others.join(", ")}`);
     }
+    const pairCell = page.getByRole("textbox", { name: "labour and material", exact: true });
+    if ((await pairCell.inputValue()) !== "0.5")
+      fail("the correlation grid does not show the pair");
     dialogs.answers.push(true);
     await page
       .locator('[data-testid="input-row"][data-name="rate"]')
@@ -610,6 +672,150 @@ async function main() {
     }
     if (!afterEdit.includes("rate: 13")) fail("the form edit of rate is not in the text");
     console.log("a form edit keeps the data and correlations sections");
+
+    // 9. previews and the correlation form
+    await editor.fill(CORR_TEXT);
+    await answer("Valid model corr_model");
+    await showForm();
+    // a form change is written to the text, and the draft, once the engine answers
+    async function drafted(part) {
+      await page.waitForFunction(
+        (text) => localStorage.getItem("kerteriz.draft")?.includes(text),
+        part,
+        { timeout: CHECK_TIMEOUT },
+      );
+    }
+    const rowOf = (name) => page.locator(`[data-testid="input-row"][data-name="${name}"]`);
+    const numbersOf = (name) => rowOf(name).getByTestId("preview-numbers");
+    async function previewMatches(name, distribution) {
+      const pwant = previewExpected(distribution);
+      const numbers = numbersOf(name);
+      await numbers.waitFor({ timeout: CHECK_TIMEOUT });
+      for (const key of ["mean", "std", "p5", "p50", "p95"]) {
+        const got = Number(await numbers.getAttribute(`data-${key}`));
+        if (Math.abs(got - pwant[key]) > 1e-12 * Math.max(1, Math.abs(pwant[key]))) {
+          fail(`preview ${key} of ${name}: page ${got}, Python ${pwant[key]}`);
+        }
+      }
+      const line = (await numbers.textContent()).replace(/\s+/g, " ").trim();
+      const wantLine =
+        `mean ${pwant.meanShown} · std ${pwant.stdShown} · P5 ${pwant.p5Shown} · ` +
+        `P50 ${pwant.p50Shown} · P95 ${pwant.p95Shown}`;
+      if (line !== wantLine) fail(`preview of ${name} reads "${line}", Python "${wantLine}"`);
+      const figure = rowOf(name).getByRole("img");
+      if (!(await figure.getAttribute("aria-label")).includes(`median ${pwant.p50Shown}`)) {
+        fail(`the preview of ${name} has no text alternative with its numbers`);
+      }
+    }
+    await previewMatches("a", { type: "pert", low: 10, mode: 20, high: 40 });
+    if ((await rowOf("a").locator('[data-testid="preview"]').count()) !== 1)
+      fail("no preview of a");
+    console.log("a PERT input shows the preview numbers Python gives");
+
+    const before = await numbersOf("a").getAttribute("data-p95");
+    const high = rowOf("a").getByRole("textbox", { name: "high", exact: true });
+    const changedAt = Date.now();
+    await high.fill("60");
+    await rowOf("a")
+      .locator(
+        `[data-testid="preview"][data-state="ready"] ` +
+          `[data-testid="preview-numbers"]:not([data-p95="${before}"])`,
+      )
+      .waitFor({ timeout: CHECK_TIMEOUT });
+    timings.previewMs = Date.now() - changedAt;
+    await previewMatches("a", { type: "pert", low: 10, mode: 20, high: 60 });
+    console.log(`changing high updates the preview after ${timings.previewMs} ms`);
+
+    const mode = rowOf("a").getByRole("textbox", { name: "mode", exact: true });
+    await mode.fill("70");
+    const reason = rowOf("a").getByTestId("preview-problem");
+    await reason.waitFor({ timeout: CHECK_TIMEOUT });
+    if (!(await reason.textContent()).includes("mode must be at most high")) {
+      fail(`unexpected preview reason: ${await reason.textContent()}`);
+    }
+    if (
+      !((await mode.getAttribute("aria-describedby")) ?? "").includes(
+        await reason.getAttribute("id"),
+      )
+    ) {
+      fail("the preview reason is not tied to the mode field");
+    }
+    const fixed = await rowOf("a").getByTestId("preview-numbers").count();
+    if (fixed) fail("the preview shows numbers for invalid parameters");
+    await mode.fill("20");
+    await numbersOf("a").waitFor({ timeout: CHECK_TIMEOUT });
+    console.log("an invalid parameter shows the reason in the preview");
+
+    // one correlation in the grid, a run with seed 1 and Python's achieved correlation
+    const corrCell = (a, b) => page.getByRole("textbox", { name: `${a} and ${b}`, exact: true });
+    await corrCell("a", "b").fill(String(TARGET));
+    await drafted(`value: ${TARGET}`);
+    await answer("Valid model corr_model");
+    const mirror = page.getByTestId("mirror-cell").first();
+    if ((await mirror.textContent()).trim() !== String(TARGET))
+      fail("the lower half does not mirror");
+    await page.getByLabel("Samples", { exact: true }).fill(String(FORM_SAMPLES));
+    await page.getByLabel("Seed", { exact: true }).fill(String(SEED));
+    await runButton.click();
+    await page
+      .getByTestId("run-line")
+      .filter({ hasText: "corr_model" })
+      .waitFor({ timeout: RUN_TIMEOUT })
+      .catch(async (error) => {
+        fail(`no result of the correlated model: ${await whyNot(error)}`);
+      });
+    await modelTab.click();
+    const [corrDownload] = await Promise.all([
+      page.waitForEvent("download", { timeout: CHECK_TIMEOUT }),
+      page.getByRole("button", { name: "Download", exact: true }).click(),
+    ]);
+    const corrText = readFileSync(await corrDownload.path(), "utf8");
+    const achieved = achievedCorrelation(corrText, FORM_SAMPLES, SEED);
+    if (Math.abs(achieved - TARGET) > 0.02) {
+      fail(`achieved rank correlation ${achieved}, target ${TARGET}`);
+    }
+    console.log(`one grid correlation: achieved ${achieved.toFixed(4)} for target ${TARGET}`);
+
+    // an impossible matrix: the engine's message at the section, then adjust
+    await corrCell("a", "b").fill("0.9");
+    await corrCell("a", "c").fill("0.9");
+    await corrCell("b", "c").fill("-0.9");
+    const corrError = page.getByTestId("correlation-error");
+    await corrError.waitFor({ timeout: CHECK_TIMEOUT });
+    const corrMessage = await corrError.textContent();
+    if (!corrMessage.includes("not positive semidefinite") || !corrMessage.includes("Adjust")) {
+      fail(`unexpected correlation error: ${corrMessage}`);
+    }
+    if (await runButton.isEnabled()) fail("Run is enabled for an impossible matrix");
+    await page.getByRole("checkbox", { name: "Adjust" }).check();
+    await drafted("adjust: true");
+    await answer("Valid model corr_model");
+    if (await corrError.count()) fail("the correlation error stays after adjust");
+    await runButton.click();
+    await page
+      .getByTestId("run-line")
+      .filter({ hasText: "corr_model" })
+      .waitFor({ timeout: RUN_TIMEOUT })
+      .catch(async (error) => {
+        fail(`no result with adjust: ${await whyNot(error)}`);
+      });
+    await modelTab.click();
+    console.log("an impossible matrix shows the engine's message; adjust makes it run");
+
+    // renaming a correlated input keeps its pairs
+    dialogs.answers.push(true); // also rename it in the formula
+    const nameField = rowOf("a").getByRole("textbox", { name: "Name", exact: true });
+    await nameField.fill("x");
+    await nameField.press("Enter");
+    await rowOf("x").waitFor({ timeout: CHECK_TIMEOUT });
+    await drafted("- x");
+    await answer("Valid model corr_model");
+    if ((await corrCell("x", "b").inputValue()) !== "0.9") fail("the renamed input lost its pair");
+    const renamed = await showText();
+    if (!renamed.includes("- x") || renamed.includes("- a\n")) {
+      fail(`the pairs do not use the new name:\n${renamed}`);
+    }
+    console.log("renaming a correlated input keeps its pairs");
 
     const foreign = requests.filter((url) => {
       if (url.startsWith("data:") || url.startsWith("blob:")) return false;
