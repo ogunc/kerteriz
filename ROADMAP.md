@@ -30,8 +30,10 @@ one slice and marks it done here when it finishes.
 - [x] S14 MCP server for AI agents
 - [x] S15a Charts and HTML reports
 - [x] S15b-prep Version support and browser compatibility
+- [ ] S15b-scale Data scale fixes
 - [ ] S15b Interactive web app
 - [ ] S16 Spreadsheet import
+- [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)
 
 ## Working rules
 
