@@ -27,6 +27,7 @@ one slice and marks it done here when it finishes.
 - [x] S13 CLI
 - [x] S14 MCP server for AI agents
 - [x] S15a Charts and HTML reports
+- [ ] S15b-prep Version support and browser compatibility
 - [ ] S15b Interactive web app
 - [ ] S16 Spreadsheet import
 
