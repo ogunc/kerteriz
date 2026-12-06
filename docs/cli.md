@@ -537,25 +537,26 @@ and the holdout accuracy of every method. Needs `kerteriz[stats]`. JSON fields: 
 ```console
 $ kerteriz forecast examples/monthly_demand/data.csv --value demand --time month --horizon 6 --seed 7
 Forecast of demand from 72 values: 6 monthly steps, 2025-01-01 to 2025-06-01.
-Method: arima, ARIMA(1,0,0)(0,1,1)[12] with drift (lowest scaled error on the holdout).
-Holdout of the last 6 values: scaled error 0.358, seasonal naive 1.32 (1 is the typical one step error of the seasonal naive method on the fitted part).
-Step 1 (2025-01-01): 791, 95% interval 751.3 to 830.8.
-Step 6 (2025-06-01): 850.1, 95% interval 809.8 to 890.3.
+Method: ets, ETS(A,A,A) (lowest scaled error on the holdout).
+Holdout of the last 6 values: scaled error 0.339, seasonal naive 1.32 (1 is the typical one step error of the seasonal naive method on the fitted part).
+Step 1 (2025-01-01): 790.9, 95% interval 756.8 to 824.9.
+Step 6 (2025-06-01): 850.1, 95% interval 816 to 884.1.
+The residuals keep some autocorrelation (Ljung-Box p = 0.033); the intervals may be too narrow.
 
 forecast:
  step       time    mean   lower   upper
-    1 2025-01-01 791.049 751.275 830.823
-    2 2025-02-01 826.042 785.782 866.302
-    3 2025-03-01 857.866 817.594 898.138
-    4 2025-04-01 858.962 818.689 899.235
-    5 2025-05-01 852.529 812.256 892.801
-    6 2025-06-01 850.063  809.79 890.335
+    1 2025-01-01 790.864 756.809 824.919
+    2 2025-02-01 826.011 791.957 860.066
+    3 2025-03-01 857.862 823.807 891.917
+    4 2025-04-01 858.964 824.909 893.019
+    5 2025-05-01  852.53 818.475 886.584
+    6 2025-06-01 850.062 816.008 884.117
 
 accuracy on the holdout:
                                                model     mae    rmse    mape     mase  chosen skipped note
 method                                                                                                    
-arima             ARIMA(1,0,0)(0,1,1)[12] with drift 17.2097 25.1009  2.3931 0.358273    True             
-ets                                       ETS(A,A,A) 20.2332 24.7307 2.78087 0.421216   False             
+ets                                       ETS(A,A,A) 16.2927 24.3216 2.27744 0.339182    True             
+arima             ARIMA(1,0,0)(0,1,1)[12] with drift   17.21 25.1009 2.39313 0.358279   False             
 naive                                     last value   44.85 56.8488 6.30323 0.933691   False             
 drift           last value plus average change 4.343 58.6031 70.6606 8.19107     1.22   False             
 seasonal_naive            value one season (12) back 63.6167 69.8358 8.38084  1.32438   False             
@@ -582,7 +583,7 @@ cross validation (rmse, lower is better):
           cv_mean   cv_std  chosen note
 method                                 
 linear    5.86021  1.04073    True     
-neural     6.4099   1.1002   False     
+neural    6.41358  1.08938   False     
 boosting  7.94557 0.719216   False     
 forest    8.35264  1.35566   False     
 baseline  18.1619  1.96204   False     

@@ -12,14 +12,18 @@ tests/test_gallery.py runs the check.
 from __future__ import annotations
 
 import re
+import runpy
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-import pandas as pd
+# pin the OpenBLAS kernel the tests pin, before NumPy loads, so fitted models match them
+runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests" / "conftest.py"))
 
-import kerteriz as kz
-from kerteriz.charts import Chart
+import pandas as pd  # noqa: E402
+
+import kerteriz as kz  # noqa: E402
+from kerteriz.charts import Chart  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
