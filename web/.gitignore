@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# the engine files: Pyodide, its packages and the kerteriz wheel, made by npm run engine
+public/engine/
+.engine-cache/
+e2e/output/
+*.tsbuildinfo
