@@ -9,8 +9,8 @@ forms used in the docs are emulated: ``; echo "exit $?"`` and ``| head -N``. Blo
 
 Lines are compared word by word, and numbers to a relative tolerance of 1e-4: iterative fits
 (such as ARIMA) can differ in the sixth digit between Python versions and platforms, which
-also shifts the alignment of table columns. The output of ``predict`` is compared to 1e-2
-(see :data:`PREDICT_REL_TOL`).
+also shifts the alignment of table columns. The output of ``predict`` is compared to 1e-2,
+and its ``cv_std`` column to 5e-2 (see :data:`PREDICT_REL_TOL` and :data:`CV_STD_REL_TOL`).
 
 The output of ``forecast`` and ``predict`` comes from fitted models whose numbers move between
 library releases, so it is compared only when the installed libraries are the versions in
@@ -50,10 +50,12 @@ REL_TOL = 1e-4
 # The neural network that ``predict`` compares trains to slightly different weights under each
 # OpenBLAS kernel (the processor decides which one runs), so its cross validated scores differ
 # between machines: on examples/site_productivity the mean by up to about 1e-3 relative and
-# the spread over the folds by up to about 1e-2 across the five x86-64 kernels. That is
-# inherent to the fit, not a defect, and the chosen method does not change. The documented
-# block was made under the kernel in the middle of that range, within 7e-3 of every other.
+# the spread over the folds (``cv_std``) by about 1.1e-2 between kernels. That is inherent to
+# the fit, not a defect, and the chosen method does not change. The rest of the block is
+# compared to 1e-2 and the ``cv_std`` column to 5e-2, which covers every kernel; the
+# documented block was made under the default kernel of the machine that last regenerated it.
 PREDICT_REL_TOL = 1e-2
+CV_STD_REL_TOL = 5e-2
 PREDICT = "kerteriz predict "
 
 
@@ -67,15 +69,37 @@ def _same_word(expected: str, got: str, rel_tol: float = REL_TOL) -> bool:
     return math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-9)
 
 
-def same_output(expected: list[str], got: list[str], rel_tol: float = REL_TOL) -> bool:
-    """Whether the lines match word by word, numbers to ``rel_tol``."""
+def predict_tolerances(lines: list[str]) -> list[list[float]]:
+    """Per word tolerances for ``predict`` output: :data:`CV_STD_REL_TOL` for the words in the
+    ``cv_std`` column of the cross validation table, :data:`PREDICT_REL_TOL` for the rest."""
+    tolerances: list[list[float]] = []
+    column = None
+    for line in lines:
+        words = line.split()
+        row = [PREDICT_REL_TOL] * len(words)
+        if "cv_std" in words:
+            column = words.index("cv_std") + 1  # data rows start with the method name
+        elif not words:
+            column = None
+        elif column is not None and len(words) > column:
+            row[column] = CV_STD_REL_TOL
+        tolerances.append(row)
+    return tolerances
+
+
+def same_output(
+    expected: list[str], got: list[str], rel_tol: float | list[list[float]] = REL_TOL
+) -> bool:
+    """Whether the lines match word by word, numbers to ``rel_tol``: one tolerance, or one per
+    word of each expected line."""
     if len(expected) != len(got):
         return False
-    for e, g in zip(expected, got, strict=True):
+    for i, (e, g) in enumerate(zip(expected, got, strict=True)):
         ew, gw = e.split(), g.split()
         if len(ew) != len(gw):
             return False
-        if not all(_same_word(a, b, rel_tol) for a, b in zip(ew, gw, strict=True)):
+        tols = rel_tol[i] if isinstance(rel_tol, list) else [rel_tol] * len(ew)
+        if not all(_same_word(a, b, t) for a, b, t in zip(ew, gw, tols, strict=True)):
             return False
     return True
 
@@ -124,7 +148,7 @@ def test_documented_output_matches(name, fitted, tmp_path, monkeypatch, capsys):
         got = run(command, capsys)
         if command.startswith(FITTED) and not matches_lock():
             continue  # other library versions than the locked ones: run, but do not compare
-        rel_tol = PREDICT_REL_TOL if command.startswith(PREDICT) else REL_TOL
+        rel_tol = predict_tolerances(expected) if command.startswith(PREDICT) else REL_TOL
         if not same_output(expected, got, rel_tol):
             mismatches.append(f"$ {command}\n--- documented\n" + "\n".join(expected))
             mismatches[-1] += "\n--- actual\n" + "\n".join(got)
