@@ -68,8 +68,10 @@ ets and arima use a season only up to 24 steps (longer seasons are too slow to f
 with more than two full seasons of data; otherwise they run without it and the accuracy table
 says so. A method the series cannot support is listed as skipped with its reason instead of
 raising: `seasonal_naive` without a season or with fewer than two full seasons, `ets` with
-fewer than 8 values, `arima` with fewer than 10, or any fit that fails. On a monthly series of
-120 values the whole call takes a few seconds.
+fewer than 8 values, `arima` with fewer than 10, or any fit that fails. A model form whose
+fit does not converge is left out of the AIC comparison (the note says so), and the method is
+skipped when no form converges. On a monthly series of 120 values the whole call takes a few
+seconds.
 
 ## How auto chooses, and why a holdout
 
@@ -85,7 +87,38 @@ A named method (`method="ets"`) skips the competition but is still scored on the
 holdout, next to the naive and seasonal naive benchmarks, so its accuracy can be judged.
 
 One holdout is a small sample: with 12 held out values the ranking of close methods can
-change with the next year of data. Treat a small difference in scaled error as a tie.
+change with the next year of data. Treat a small difference in scaled error as a tie; a
+difference below 0.1 % is treated as one (see
+[How stable is the choice](#how-stable-is-the-choice)).
+
+## How stable is the choice
+
+The same data and seed give the same choice on every machine. Machines do round the last
+digits of floating point arithmetic differently (OpenBLAS, for one, picks code for the
+processor), and a choice that rested on those digits would not be reproducible, so the
+selection guards against them at each step:
+
+- Each ETS form is fitted from three fixed starting points and the best fit that converged is
+  kept, because exponential smoothing likelihoods can have more than one local optimum. ETS
+  and ARIMA fits use tighter optimizer tolerances than the library defaults, and a fit that
+  does not converge is tried again (with the default tolerance, and for ARIMA from a second
+  starting point) before it is left out.
+- Model forms whose AIC differ by less than 0.01 are a tie, settled by preferring fewer
+  parameters. Fits of the same model on different machines differ by about 0.002 in AIC at
+  most, while a difference that says anything about fit starts around 2.
+- Methods whose holdout scaled error is within 0.1 % of the lowest are a near tie, settled by
+  preferring the simpler method in the order naive, seasonal naive, drift, ets, arima. The
+  other methods in the near tie get `near_tie` set in the accuracy table, and the summary
+  says so in its method line ("near tie with ... settled by preferring the simpler method").
+  The same model scores about 0.002 % differently on different machines, so 0.1 % is ample,
+  and still far smaller than the noise of a holdout of a few values.
+
+These rules make the method and the model form stable; the fitted parameters are not exact.
+The optimizer stops within its tolerance of the optimum, and on different machines it stops
+at slightly different points, so fitted parameters, forecasts and intervals can differ in late
+digits (on examples/monthly_demand up to about 1e-5 relative across five kernels, and less
+than that in most cases). Simulated paths and totals follow the fitted model, so their
+percentiles can differ by about as much.
 
 ## Reading the accuracy table
 
@@ -106,6 +139,7 @@ One row per method, the scored ones first from best to worst, then the skipped o
 | `mape` | Mean absolute percentage error, in percent; NaN with a note when a held out value is zero. |
 | `mase` | Mean absolute scaled error, the error that decides. |
 | `chosen` | True for the method used for the forecast (`f.chosen`). |
+| `near_tie` | True for a method whose scaled error was within 0.1 % of the lowest: the choice was close (see above). |
 | `skipped`, `note` | Why a method was not fitted; remarks such as a season left out. |
 
 The scaled error divides the holdout `mae` by the average one step error of the seasonal
