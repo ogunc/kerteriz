@@ -6,7 +6,8 @@
 // server that this script starts and stops itself, and checks the model editor and simulation
 // screen:
 //
-// - the page loads the engine and starts with the project_cost example, which is valid;
+// - the page loads the engine and starts with the project_cost example, which is valid, in
+//   the Form view; the Text view, once chosen, is remembered;
 // - the draft in the editor survives a reload;
 // - breaking the model shows the engine's error, marks its line and disables Run; fixing it
 //   enables Run again;
@@ -274,9 +275,21 @@ async function main() {
       return (Date.now() - started) / 1000;
     }
 
-    // 1. load: the project_cost example, valid
+    // 1. load: the project_cost example, valid, in the Form view on a first visit; the Text
+    // view, once chosen, is remembered for the steps below
     const started = Date.now();
     await page.goto(origin + PREFIX);
+    await page
+      .getByTestId("form-view")
+      .waitFor({ timeout: LOAD_TIMEOUT })
+      .catch(async (error) => {
+        fail(`first load: no Form view: ${await whyNot(error)}`);
+      });
+    if (!(await page.getByRole("radio", { name: "Form", exact: true }).isChecked())) {
+      fail("the Form view is not the one chosen on a first visit");
+    }
+    console.log("a first visit opens the Form view");
+    await page.getByRole("radio", { name: "Text", exact: true }).check();
     await ready("first load");
     timings.readySeconds = (Date.now() - started) / 1000;
     console.log(`engine ready after ${timings.readySeconds.toFixed(1)} s`);

@@ -11,12 +11,14 @@ function memory() {
 }
 
 describe("the remembered view", () => {
-  it("starts with Text and remembers Form", () => {
+  it("starts with Form and remembers Text", () => {
     const storage = memory();
     const store = viewStore(() => storage);
-    expect(store.load()).toBe("text");
+    expect(store.load()).toBe("form");
+    store.save("text");
+    expect(storage.getItem(VIEW_KEY)).toBe("text");
+    expect(viewStore(() => storage).load()).toBe("text");
     store.save("form");
-    expect(storage.getItem(VIEW_KEY)).toBe("form");
     expect(viewStore(() => storage).load()).toBe("form");
   });
 
@@ -24,7 +26,7 @@ describe("the remembered view", () => {
     const store = viewStore(() => {
       throw new Error("blocked");
     });
-    expect(store.load()).toBe("text");
-    store.save("form");
+    expect(store.load()).toBe("form");
+    store.save("text");
   });
 });

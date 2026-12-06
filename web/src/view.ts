@@ -7,7 +7,7 @@ export const VIEW_KEY = "kerteriz.view";
 export type View = "form" | "text";
 
 export interface ViewStore {
-  /** The remembered view; Text when none is stored or storage cannot be read. */
+  /** The remembered view; Form when none is stored or storage cannot be read. */
   load(): View;
   save(view: View): void;
 }
@@ -16,9 +16,9 @@ export function viewStore(storage: () => StorageLike | null | undefined): ViewSt
   return {
     load() {
       try {
-        return storage()?.getItem(VIEW_KEY) === "form" ? "form" : "text";
+        return storage()?.getItem(VIEW_KEY) === "text" ? "text" : "form";
       } catch {
-        return "text";
+        return "form";
       }
     },
     save(view) {
