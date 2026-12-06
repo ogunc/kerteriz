@@ -769,3 +769,48 @@ input.question {
   padding: 0;
   margin: 0;
 }
+
+.distribution {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 15.5rem;
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.preview {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.4rem 0.5rem;
+  min-height: 4rem;
+  font-size: 0.875rem;
+}
+
+.preview[data-state="updating"] .preview-chart {
+  opacity: 0.6;
+}
+
+.preview-chart {
+  margin: 0;
+}
+
+.preview-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.preview-numbers,
+.preview-problem {
+  margin: 0.25rem 0 0;
+}
+
+.preview-problem {
+  color: var(--muted);
+}
+
+@media (max-width: 48rem) {
+  .distribution {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

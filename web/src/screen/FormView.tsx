@@ -39,6 +39,7 @@ import { changeQueue, type Queue } from "../form/queue";
 import { latest } from "../latest";
 import type { Validation, ValidationAnswer } from "../validation";
 import { ids, NameField, ValueField } from "./FormFields";
+import { DistributionPreview, usePreview } from "./Preview";
 
 export const COMMENT_QUESTION =
   "Editing in the form rewrites the model text: its comments are removed and its layout " +
@@ -424,7 +425,8 @@ export function FormView({
                             }}
                           />
                         ) : (
-                          <Parameters
+                          <DistributionFields
+                            engine={current}
                             id={rowId}
                             type={kind.type}
                             value={row.value as Record<string, unknown>}
@@ -689,14 +691,7 @@ function KindField({
   );
 }
 
-function Parameters({
-  id,
-  type,
-  value,
-  errors,
-  errorId,
-  onValue,
-}: {
+type ParameterProps = {
   id: string;
   type: CatalogType;
   value: Record<string, unknown>;
@@ -704,6 +699,38 @@ function Parameters({
   errors?: Set<string> | undefined;
   errorId?: string | undefined;
   onValue: (value: Record<string, unknown>, field: string) => void;
+};
+
+/** A distribution's parameters with the live preview of its shape next to them. */
+function DistributionFields(props: ParameterProps & { engine: Engine }) {
+  const { engine, ...rest } = props;
+  const preview = usePreview(engine, rest.type, rest.value);
+  const previewId = `${rest.id}-preview`;
+  return (
+    <div className="distribution">
+      <Parameters
+        {...rest}
+        problemField={preview.problem?.field}
+        problemId={preview.problem ? `${previewId}-problem` : undefined}
+      />
+      <DistributionPreview id={previewId} type={rest.type} preview={preview} />
+    </div>
+  );
+}
+
+function Parameters({
+  id,
+  type,
+  value,
+  errors,
+  errorId,
+  onValue,
+  problemField,
+  problemId,
+}: ParameterProps & {
+  /** the field the preview's reason is about, described by `problemId` */
+  problemField?: string | undefined;
+  problemId?: string | undefined;
 }) {
   function set(name: string, v: unknown) {
     const next: Record<string, unknown> = {};
@@ -731,7 +758,11 @@ function Parameters({
           inputMode={p.kind === "list" ? "text" : "decimal"}
           parse={p.kind === "list" ? parseList : parseNumber}
           invalid={errors?.has(p.name) === true}
-          describedBy={ids(errors?.has(p.name) && errorId, `${fieldId}-about`)}
+          describedBy={ids(
+            errors?.has(p.name) && errorId,
+            problemField === p.name && problemId,
+            `${fieldId}-about`,
+          )}
           onValue={(v) => {
             set(p.name, v);
           }}
