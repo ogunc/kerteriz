@@ -1120,7 +1120,7 @@ def fit(
     ]  # fmt: skip
     out.table(result.table[[c for c in columns if c in result.table.columns]])
     out.print("", f"best: {result.best_name}; as a model input:", paste.rstrip("\n"))
-    return {
+    doc = {
         "data": data,
         "column": column,
         "n": len(values),
@@ -1129,8 +1129,10 @@ def fit(
         "table": result.table,
         "best_name": result.best_name,
         "best": best,
-        "subsample": result.subsample,
     }
+    if result.subsample is not None:
+        doc["subsample"] = result.subsample
+    return doc
 
 
 def describe(
