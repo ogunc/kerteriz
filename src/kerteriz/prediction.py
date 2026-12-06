@@ -42,7 +42,7 @@ from kerteriz.distributions import Bernoulli, Distribution, Empirical
 if TYPE_CHECKING:
     from kerteriz.charts import Chart
 
-__all__ = ["METHODS", "Predictor", "train"]
+__all__ = ["ENCODED_LEVELS", "MAX_LEVELS", "METHODS", "TRAIN_ROWS", "Predictor", "train"]
 
 INSTALL_HINT = "pip install kerteriz[predict]"
 KINDS = ("regression", "classification")
@@ -51,6 +51,12 @@ MIN_ROWS = 40
 DISTINCT_FOR_REGRESSION = 10
 CALIBRATION_SHARE = 0.25
 WEAK_MARGIN = 0.05
+# Default feature selection drops text columns with more distinct values than this.
+MAX_LEVELS = 50
+# One hot encoding keeps at most this many columns per feature; rarer levels share one.
+ENCODED_LEVELS = 20
+# Above this many rows with a target, a random sample of this size is used.
+TRAIN_ROWS = 200_000
 MODEL_FILE = "predictor.joblib"
 INFO_FILE = "info.json"
 METRIC_NAMES = {"rmse": "root mean squared error", "log_loss": "log loss"}
@@ -146,7 +152,11 @@ def _pipeline(method: str, kind: str, numeric: list[str], categorical: list[str]
                         ("impute", SimpleImputer(strategy="most_frequent")),
                         (
                             "encode",
-                            OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                            OneHotEncoder(
+                                handle_unknown="ignore",
+                                sparse_output=False,
+                                max_categories=ENCODED_LEVELS,
+                            ),
                         ),
                     ]
                 ),
@@ -229,7 +239,9 @@ class Predictor:
         The columns used, in the order given; ``numeric`` and ``categorical`` split them by
         how they are prepared.
     dropped:
-        Columns left out, column name to reason (``"constant"`` or ``"identifier"``).
+        Columns left out, column name to reason: ``"constant"``, ``"identifier"``, and with
+        the default feature selection ``"date stored as text"`` or ``"<n> levels, more than
+        50"`` (:data:`MAX_LEVELS`).
     classes:
         Classification: the classes in sort order; empty for regression.
     chosen:
@@ -250,6 +262,11 @@ class Predictor:
         intervals) and ``"missing_target"`` (set aside, never used).
     seed:
         The seed of the split, the folds and the estimators; drawn and recorded if not given.
+    subsample:
+        ``None`` when every row with a target was used; otherwise ``{"rows": ..., "of": ...,
+        "seed": ...}``, the size of the random sample (stratified by class for a
+        classification) that training, calibration and test were drawn from, out of how many
+        rows with a target.
     """
 
     target: str
@@ -272,6 +289,7 @@ class Predictor:
     _test_x: pd.DataFrame = field(repr=False, compare=False)
     _test_y: np.ndarray = field(repr=False, compare=False)
     _cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    subsample: dict[str, Any] | None = None
 
     @property
     def positive(self) -> Any:
@@ -438,6 +456,11 @@ class Predictor:
             f"Rows: {n_train} for training{held}, {len(self.rows['test'])} for the test, "
             f"{len(self.rows['missing_target'])} with a missing target set aside.",
         ]
+        if self.subsample is not None:
+            lines.append(
+                f"Sample: {self.subsample['rows']} of the {self.subsample['of']} rows with a "
+                f"target, drawn at random (seed {self.subsample['seed']}), were used."
+            )
         if self.dropped:
             listed = ", ".join(f"{c} ({r})" for c, r in self.dropped.items())
             lines.append(f"Columns dropped: {listed}.")
@@ -503,6 +526,8 @@ class Predictor:
             "cross_validation": {str(m): float(v) for m, v in self.comparison["cv_mean"].items()},
             "test": {k: float(v) for k, v in scores.items()},
         }
+        if self.subsample is not None:
+            info["subsample"] = dict(self.subsample)
         (path / INFO_FILE).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         return path
 
@@ -554,6 +579,23 @@ def _choose_kind(kind: str, target: pd.Series, name: str) -> str:
     return kind
 
 
+def _looks_like_dates(values: pd.Series) -> bool:
+    """True when every distinct value (up to the first 200) is text that parses as a date
+    or time and is not a plain number."""
+    sample = pd.Series(pd.unique(values.astype(str))[:200], dtype=object)
+    if not len(sample) or not sample.str.contains(r"\d").all():
+        return False
+    if sample.str.fullmatch(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*").any():
+        return False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return bool(parsed.notna().all())
+
+
 def _select_features(
     df: pd.DataFrame, target: str, features: Sequence[str] | str | None
 ) -> tuple[list[str], list[str], list[str], dict[str, str]]:
@@ -571,11 +613,17 @@ def _select_features(
     categorical: list[str] = []
     for column in candidates:
         values = df[column].dropna()
-        if values.nunique() <= 1:
+        levels = values.nunique()
+        text = not is_numeric(df[column])
+        if levels <= 1:
             dropped[str(column)] = "constant"
-        elif not is_numeric(df[column]) and values.nunique() == len(df):
+        elif text and levels == len(df):
             dropped[str(column)] = "identifier"
-        elif is_numeric(df[column]):
+        elif text and features is None and _looks_like_dates(values):
+            dropped[str(column)] = "date stored as text"
+        elif text and features is None and levels > MAX_LEVELS:
+            dropped[str(column)] = f"{levels} levels, more than {MAX_LEVELS}"
+        elif not text:
             numeric.append(column)
         else:
             categorical.append(column)
@@ -595,14 +643,18 @@ def train(
     test_share: float = 0.2,
     folds: int = 5,
     seed: int | None = None,
+    max_rows: int | None = TRAIN_ROWS,
 ) -> Predictor:
     """Learn to predict column ``target`` from the ``features`` of ``table``.
 
     ``table`` is a DataFrame or a path to a CSV or Parquet file. ``features`` defaults to
-    every other column; constant columns and identifiers (text whose values are all
-    distinct) are dropped and reported. ``kind="auto"`` gives a regression for a numeric
-    target with more than 10 distinct values and a classification otherwise. Rows with a
-    missing target are set aside and counted.
+    every other column; constant columns, identifiers (text whose values are all distinct),
+    dates stored as text and text columns with more than :data:`MAX_LEVELS` (50) distinct
+    values are dropped and reported. Named ``features`` are used even when they are dates or
+    have many levels. Text columns are one hot encoded into at most :data:`ENCODED_LEVELS`
+    (20) columns each, the rarest levels sharing the last one. ``kind="auto"`` gives a
+    regression for a numeric target with more than 10 distinct values and a classification
+    otherwise. Rows with a missing target are set aside and counted.
 
     A share ``test_share`` of the rows is held out as the test set (stratified by class for
     a classification). Every method in :data:`METHODS` is scored on the rest by ``folds``
@@ -611,6 +663,11 @@ def train(
     with the comparison still made. The chosen method is then fitted to all non test rows;
     the test set is used once, for the final report. Without ``seed`` one is drawn and
     recorded in ``predictor.seed``; the same seed gives the same predictor.
+
+    With more than ``max_rows`` rows that have a target (default :data:`TRAIN_ROWS`,
+    200000), a random sample of ``max_rows`` of them (stratified by class for a
+    classification, drawn with ``seed``) is used for everything above, and recorded in
+    ``predictor.subsample``. ``max_rows=None`` uses every row.
     """
     _sklearn()
     from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
@@ -626,6 +683,14 @@ def train(
     elif isinstance(seed, bool) or not isinstance(seed, int | np.integer) or seed < 0:
         raise StatisticsError(f"seed must be a non-negative integer or None, got {seed!r}")
     seed = int(seed)
+    if max_rows is not None and (
+        isinstance(max_rows, bool)
+        or not isinstance(max_rows, int | np.integer)
+        or max_rows < MIN_ROWS
+    ):
+        raise StatisticsError(
+            f"max_rows must be an integer of at least {MIN_ROWS} or None, got {max_rows!r}"
+        )
 
     if features is None:
         df = as_table(table)
@@ -641,6 +706,15 @@ def train(
             f"{len(df)} rows have a target value; prediction needs at least {MIN_ROWS}"
         )
     kind = _choose_kind(kind, df[target], target)
+    subsample = None
+    if max_rows is not None and len(df) > max_rows:
+        counts = df[target].value_counts()
+        stratify = df[target] if kind == "classification" and counts.min() >= 2 else None
+        sample_pos, _ = train_test_split(
+            np.arange(len(df)), train_size=int(max_rows), random_state=seed, stratify=stratify
+        )
+        subsample = {"rows": int(max_rows), "of": len(df), "seed": seed}
+        df = df.iloc[np.sort(sample_pos)]
     kept, numeric, categorical, dropped = _select_features(df, target, features)
 
     y_all = df[target].to_numpy()
@@ -751,6 +825,7 @@ def train(
         _residuals=np.asarray(residuals, dtype=float),
         _test_x=x_test,
         _test_y=y_test,
+        subsample=subsample,
     )
 
 
