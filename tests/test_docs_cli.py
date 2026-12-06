@@ -10,6 +10,10 @@ forms used in the docs are emulated: ``; echo "exit $?"`` and ``| head -N``. Blo
 Lines are compared word by word, and numbers to a relative tolerance of 1e-4: iterative fits
 (such as ARIMA) can differ in the sixth digit between Python versions and platforms, which
 also shifts the alignment of table columns.
+
+The output of ``forecast`` and ``predict`` comes from fitted models whose numbers move between
+library releases, so it is compared only when the installed libraries are the versions in
+uv.lock (see ``locked_versions.py``); otherwise those commands must still succeed.
 """
 
 import math
@@ -20,10 +24,13 @@ from pathlib import Path
 import pytest
 
 from kerteriz.cli import main
+from locked_versions import matches_lock
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ["docs/cli.md", "README.md"]
 ECHO_EXIT = '; echo "exit $?"'
+# commands whose output comes from fitted forecasting and prediction models
+FITTED = ("kerteriz forecast ", "kerteriz predict ")
 
 
 def documented(path: Path) -> list[tuple[str, list[str]]]:
@@ -97,6 +104,8 @@ def test_documented_output_matches(name, tmp_path, monkeypatch, capsys):
     mismatches = []
     for command, expected in commands:
         got = run(command, capsys)
+        if command.startswith(FITTED) and not matches_lock():
+            continue  # other library versions than the locked ones: run, but do not compare
         if not same_output(expected, got):
             mismatches.append(f"$ {command}\n--- documented\n" + "\n".join(expected))
             mismatches[-1] += "\n--- actual\n" + "\n".join(got)

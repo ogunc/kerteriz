@@ -1,9 +1,16 @@
-"""The chart gallery in docs/images is what scripts/make_gallery.py makes now."""
+"""The chart gallery in docs/images is what scripts/make_gallery.py makes now.
+
+Charts of fitted forecasting and prediction models move between library releases, so they
+are compared only when the installed libraries are the versions in uv.lock (see
+``locked_versions.py``); every other chart is always compared.
+"""
 
 import importlib.util
 from pathlib import Path
 
 import pytest
+
+from locked_versions import matches_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,8 +28,15 @@ def _script():
     return module
 
 
+# charts drawn from fitted forecasting and prediction models
+FITTED = {"forecast.svg", "forecast_holdout.svg", "importance.svg", "model_comparison.svg"}
+
+
 def test_gallery_is_up_to_date():
-    assert _script().stale() == [], "run: uv run python scripts/make_gallery.py"
+    stale = _script().stale()
+    if not matches_lock():
+        stale = [name for name in stale if name not in FITTED]
+    assert stale == [], "run: uv run python scripts/make_gallery.py"
 
 
 def test_gallery_images_are_in_the_docs():

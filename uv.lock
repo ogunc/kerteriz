@@ -701,14 +701,14 @@ dev = [
 requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3" },
     { name = "numpy", specifier = ">=2.4.6" },
-    { name = "pandas", specifier = ">=3.1.2" },
-    { name = "pyarrow", specifier = ">=26.0.1" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "pandas", specifier = ">=3.0.2" },
+    { name = "pyarrow", specifier = ">=22.0.0" },
+    { name = "pydantic", specifier = ">=2.12.5" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "salib", marker = "extra == 'sobol'", specifier = ">=1.6.0" },
     { name = "scikit-learn", marker = "extra == 'predict'", specifier = ">=1.7" },
     { name = "scipy", specifier = ">=1.17.1" },
-    { name = "statsmodels", marker = "extra == 'stats'", specifier = ">=0.14.4" },
+    { name = "statsmodels", marker = "extra == 'stats'", specifier = ">=0.14.6" },
 ]
 provides-extras = ["sobol", "stats", "predict", "mcp"]
 
@@ -719,7 +719,7 @@ dev = [
     { name = "ruff" },
     { name = "salib", specifier = ">=1.6.0" },
     { name = "scikit-learn", specifier = ">=1.7" },
-    { name = "statsmodels", specifier = ">=0.14.4" },
+    { name = "statsmodels", specifier = ">=0.14.6" },
 ]
 
 [[package]]

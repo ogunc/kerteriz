@@ -9,10 +9,10 @@ authors = [{ name = "Ozan Öğünç" }]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.4.6",
-    "pandas>=3.1.2",
-    "pyarrow>=26.0.1",
-    "pydantic>=2.14.4",
-    "pyyaml>=6.0.4",
+    "pandas>=3.0.2",
+    "pyarrow>=22.0.0",
+    "pydantic>=2.12.5",
+    "pyyaml>=6.0.3",
     "scipy>=1.17.1",
 ]
 classifiers = [
@@ -29,7 +29,7 @@ kerteriz = "kerteriz.cli:run"
 
 [project.optional-dependencies]
 sobol = ["salib>=1.6.0"]
-stats = ["statsmodels>=0.14.4"]
+stats = ["statsmodels>=0.14.6"]
 predict = ["scikit-learn>=1.7"]
 mcp = ["mcp>=2.3"]
 
@@ -43,7 +43,7 @@ dev = [
     "ruff",
     "salib>=1.6.0",
     "scikit-learn>=1.7",
-    "statsmodels>=0.14.4",
+    "statsmodels>=0.14.6",
 ]
 
 [build-system]

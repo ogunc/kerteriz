@@ -33,3 +33,27 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+  # the lowest versions of the direct dependencies that pyproject.toml allows, with every extra
+  test-lowest:
+    name: test (lowest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install the lowest allowed direct dependencies
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct -e ".[sobol,stats,predict,mcp]"
+          uv pip install pytest
+
+      - name: Installed versions
+        run: uv pip list
+
+      - name: Tests
+        run: .venv/bin/python -m pytest
