@@ -43,6 +43,8 @@ INSTALL_HINT = "pip install kerteriz[stats]"
 INTERCEPT = "intercept"
 KINDS = ("linear", "logistic")
 INTERVALS = ("prediction", "confidence", None)
+# Rows per block when the design is reduced to its triangular factor, so memory stays bounded.
+QR_BLOCK_ROWS = 100_000
 
 
 def _statsmodels() -> Any:
@@ -104,6 +106,78 @@ def _design(
             except (TypeError, ValueError):
                 raise StatisticsError(f"column {column!r} is not numeric") from None
     return pd.DataFrame(parts, index=rows.index)
+
+
+# ---------------------------------------------------------------------------
+# Least squares by blocks
+# ---------------------------------------------------------------------------
+
+
+def _triangular(x: np.ndarray) -> np.ndarray:
+    """The upper triangular ``R`` of ``x = QR`` (columns), computed block by block so only
+    ``QR_BLOCK_ROWS`` rows are factored at a time; ``Q`` is never formed."""
+    n, k = x.shape
+    r = np.zeros((0, k))
+    for start in range(0, n, QR_BLOCK_ROWS):
+        block = np.vstack([r, x[start : start + QR_BLOCK_ROWS]])
+        r = np.linalg.qr(block, mode="r")
+    if r.shape[0] < k:  # fewer rows than columns
+        r = np.vstack([r, np.zeros((k - r.shape[0], k))])
+    return np.triu(r[:k])
+
+
+def _full_rank(r: np.ndarray) -> np.ndarray | None:
+    """The singular values of ``r`` (those of the design), or ``None`` when the design is
+    rank deficient by the rule statsmodels applies to its singular values."""
+    singular = np.linalg.svd(r, compute_uv=False)
+    k = r.shape[1]
+    if (
+        not np.all(np.isfinite(singular))
+        or singular.min() <= singular.max() * k * np.finfo(float).eps
+    ):
+        return None
+    return singular
+
+
+def _solve_upper(r: np.ndarray, b: np.ndarray) -> np.ndarray:
+    from scipy.linalg import solve_triangular
+
+    return solve_triangular(r, b, lower=False)
+
+
+def _row_norms(x: np.ndarray, r_inverse: np.ndarray) -> np.ndarray:
+    """``diag(x (R'R)^-1 x')``, the leverage of each row, by blocks of rows."""
+    out = np.empty(x.shape[0])
+    for start in range(0, x.shape[0], QR_BLOCK_ROWS):
+        part = x[start : start + QR_BLOCK_ROWS] @ r_inverse
+        out[start : start + QR_BLOCK_ROWS] = np.einsum("ij,ij->i", part, part)
+    return out
+
+
+def _ols_qr(sm: Any, yv: pd.Series, design: pd.DataFrame) -> tuple[Any, np.ndarray] | None:
+    """Ordinary least squares through a block QR factorization: the statsmodels results and
+    the inverse of ``R``, or ``None`` when the design is rank deficient. The coefficients,
+    their covariance and everything derived from them are those of ``sm.OLS(...).fit()``;
+    no pseudo inverse of the design is taken."""
+    from statsmodels.regression.linear_model import OLSResults, RegressionResultsWrapper
+
+    model = sm.OLS(yv, design)
+    x = np.asarray(model.exog, dtype=float)
+    k = x.shape[1]
+    augmented = _triangular(np.column_stack([x, np.asarray(model.endog, dtype=float)]))
+    r = augmented[:k, :k]
+    singular = _full_rank(r)
+    if singular is None:
+        return None
+    r_inverse = _solve_upper(r, np.eye(k))
+    params = r_inverse @ augmented[:k, k]
+    cov = r_inverse @ r_inverse.T
+    model.rank = k
+    model.df_model = float(k - model.k_constant)
+    model.df_resid = model.nobs - k
+    model.normalized_cov_params = cov
+    model.wexog_singular_values = singular
+    return RegressionResultsWrapper(OLSResults(model, params, normalized_cov_params=cov)), r_inverse
 
 
 # ---------------------------------------------------------------------------
@@ -403,10 +477,15 @@ def regress(
         )
 
     caught: list[str] = []
+    r_inverse = None
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         if kind == "linear":
-            model = sm.OLS(yv, design).fit()
+            qr = _ols_qr(sm, yv, design)
+            if qr is not None:
+                model, r_inverse = qr
+            else:  # rank deficient: the pseudo inverse gives the minimum norm solution
+                model = sm.OLS(yv, design).fit()
         else:
             try:
                 model = sm.Logit(yv, design).fit(disp=0)
@@ -449,7 +528,10 @@ def regress(
         )
         fitted = pd.Series(np.asarray(model.fittedvalues), index=data.index, name="fitted")
         residuals = pd.Series(np.asarray(model.resid), index=data.index, name="residual")
-        influence = model.get_influence()
+        if r_inverse is not None:
+            influence = _linear_influence(model, r_inverse, residuals.to_numpy())
+        else:
+            influence = model.get_influence()
     else:
         prob = np.asarray(model.predict(design))
         fit = pd.Series(
@@ -465,13 +547,10 @@ def regress(
         )
         fitted = pd.Series(prob, index=data.index, name="probability")
         residuals = pd.Series(yv.to_numpy() - prob, index=data.index, name="residual")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            glm = sm.GLM(yv, design, family=sm.families.Binomial()).fit()
-        influence = glm.get_influence()
+        influence = _logistic_influence(design.to_numpy(dtype=float), yv.to_numpy(), prob)
 
     vif = _vif(design)
-    diagnostics = _diagnostics(kind, design, residuals, influence, n)
+    diagnostics = _diagnostics(kind, design, residuals, influence, n, r_inverse)
     encoding = pd.DataFrame(
         [
             {
@@ -506,13 +585,68 @@ def regress(
     )
 
 
+@dataclass(frozen=True)
+class _Influence:
+    """Cook's distance and leverage, in the shape statsmodels' influence objects give."""
+
+    cooks_distance: tuple[np.ndarray, None]
+    hat_matrix_diag: np.ndarray
+
+
+def _cooks(resid: np.ndarray, scale: float, leverage: np.ndarray, k: int) -> np.ndarray:
+    """Cook's distance from (Pearson) residuals, as statsmodels computes it."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        studentized = resid / np.sqrt(scale) / np.sqrt(1 - leverage)
+        return studentized**2 / k * (leverage / (1 - leverage))
+
+
+def _linear_influence(model: Any, r_inverse: np.ndarray, resid: np.ndarray) -> _Influence:
+    """Leverage and Cook's distance of a linear fit from ``R``, without the hat matrix."""
+    x = np.asarray(model.model.exog, dtype=float)
+    leverage = _row_norms(x, r_inverse)
+    cooks = _cooks(resid, float(model.scale), leverage, x.shape[1])
+    return _Influence((cooks, None), leverage)
+
+
+def _logistic_influence(x: np.ndarray, y: np.ndarray, prob: np.ndarray) -> _Influence:
+    """Leverage and Cook's distance of a logistic fit, as statsmodels' GLM influence gives
+    them (Pearson residuals, the hat matrix of the weighted design), without the hat matrix
+    or a pseudo inverse of the design."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        weight = prob * (1 - prob)
+        pearson = (y - prob) / np.sqrt(weight)
+        weighted = np.sqrt(weight)[:, None] * x
+        r = _triangular(weighted)
+        if _full_rank(r) is None:
+            leverage = (weighted * np.linalg.pinv(weighted).T).sum(1)
+        else:
+            leverage = _row_norms(weighted, _solve_upper(r, np.eye(x.shape[1])))
+    return _Influence((_cooks(pearson, 1.0, leverage, x.shape[1]), None), leverage)
+
+
 def _vif(design: pd.DataFrame) -> pd.Series:
     """Variance inflation factor of each non intercept term: ``1 / (1 - R2)`` of that term
-    regressed on all the others (intercept included)."""
+    regressed on all the others (intercept included).
+
+    That equals the term's centred sum of squares times the diagonal entry of
+    ``(X'X)^-1``, which the triangular factor of the design gives without refitting; a
+    rank deficient design falls back to statsmodels' refits."""
+    values = design.to_numpy(dtype=float)
+    terms = [c for c in design.columns if c != INTERCEPT]
+    r = _triangular(values)
+    if _full_rank(r) is not None and INTERCEPT in design.columns:
+        r_inverse = _solve_upper(r, np.eye(r.shape[0]))
+        diagonal = np.einsum("ij,ij->i", r_inverse, r_inverse)
+        vif = []
+        for t in terms:
+            j = design.columns.get_loc(t)
+            column = values[:, j]
+            centred = float(np.sum((column - column.mean()) ** 2))
+            vif.append(centred * float(diagonal[j]))
+        return pd.Series(vif, index=pd.Index(terms, name="term"), name="vif", dtype=float)
+
     from statsmodels.stats.outliers_influence import variance_inflation_factor
 
-    values = design.to_numpy()
-    terms = [c for c in design.columns if c != INTERCEPT]
     with warnings.catch_warnings(), np.errstate(divide="ignore", invalid="ignore"):
         warnings.simplefilter("ignore")
         vif = [float(variance_inflation_factor(values, design.columns.get_loc(t))) for t in terms]
@@ -520,7 +654,12 @@ def _vif(design: pd.DataFrame) -> pd.Series:
 
 
 def _diagnostics(
-    kind: str, design: pd.DataFrame, residuals: pd.Series, influence: Any, n: int
+    kind: str,
+    design: pd.DataFrame,
+    residuals: pd.Series,
+    influence: Any,
+    n: int,
+    r_inverse: np.ndarray | None = None,
 ) -> Diagnostics:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -543,18 +682,37 @@ def _diagnostics(
             resid_normality = normality(pd.DataFrame({"residuals": residuals}), "residuals")
         except StatisticsError:
             resid_normality = None
-        hetero = _breusch_pagan(design, residuals)
+        hetero = _breusch_pagan(design, residuals, r_inverse is not None)
     return Diagnostics(resid_normality, hetero, cooks, threshold, influential)
 
 
-def _breusch_pagan(design: pd.DataFrame, residuals: pd.Series) -> HypothesisTest | None:
+def _lagrange_multiplier(design: pd.DataFrame, residuals: pd.Series) -> float:
+    """Koenker's Breusch-Pagan statistic, ``n R2`` of the squared residuals regressed on the
+    design, with the residual sum of squares read off the triangular factor."""
+    x = design.to_numpy(dtype=float)
+    u = residuals.to_numpy(dtype=float) ** 2
+    k = x.shape[1]
+    r = _triangular(np.column_stack([x, u]))
+    rss = float(r[k, k] ** 2)
+    tss = float(np.sum((u - u.mean()) ** 2))
+    return len(u) * (1 - rss / tss)
+
+
+def _breusch_pagan(
+    design: pd.DataFrame, residuals: pd.Series, by_blocks: bool = True
+) -> HypothesisTest | None:
+    from scipy import stats
     from statsmodels.stats.diagnostic import het_breuschpagan
 
     if np.allclose(residuals.to_numpy(), 0):
         return None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        lm, p, _, _ = het_breuschpagan(residuals.to_numpy(), design.to_numpy())
+        if by_blocks:
+            lm = _lagrange_multiplier(design, residuals)
+            p = float(stats.chi2.sf(lm, design.shape[1] - 1))
+        else:
+            lm, p, _, _ = het_breuschpagan(residuals.to_numpy(), design.to_numpy())
     alpha = 0.05
     return HypothesisTest(
         name="Breusch-Pagan test of constant residual variance",
