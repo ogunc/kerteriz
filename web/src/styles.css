@@ -419,3 +419,192 @@ button.secondary {
 .validation[data-pending="true"] .validation-text {
   opacity: 0.75;
 }
+
+/* tabs */
+.tablist {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 2px solid var(--line);
+  margin-bottom: 1rem;
+}
+
+.tablist [role="tab"] {
+  margin: 0 0 -2px;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 6px 6px 0 0;
+  padding: 0.5rem 1.25rem;
+}
+
+.tablist [role="tab"][aria-selected="true"] {
+  color: var(--fg);
+  border-bottom-color: var(--amber);
+}
+
+.tablist [role="tab"]:hover {
+  color: var(--fg);
+}
+
+.tablist [role="tab"]:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.tabpanel {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.tabpanel[hidden] {
+  display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* run controls */
+.run-controls {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.questions {
+  border: 0;
+  padding: 0;
+  margin: 1rem 0 0;
+}
+
+.questions legend {
+  font-weight: 600;
+  padding: 0;
+}
+
+.questions .hint {
+  margin: 0 0 0.5rem;
+}
+
+.question-list {
+  list-style: none;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.question-list li {
+  display: flex;
+  gap: 0.5rem;
+}
+
+input.question {
+  width: 20rem;
+  max-width: 100%;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+.questions button,
+.run-row button,
+.run-head button,
+.running button {
+  margin-top: 0;
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+/* results */
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.running {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.running p {
+  margin: 0;
+}
+
+.elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+.spinner {
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 3px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+.probabilities ul {
+  margin: 0 0 1rem;
+  padding-left: 1.25rem;
+}
+
+.chart-area {
+  margin-top: 1.5rem;
+}
+
+.chart-kind {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.chart-kind legend {
+  font-weight: 600;
+  padding: 0 0 0.25rem;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.4rem;
+  padding-right: 0.75rem;
+}
+
+.choice input {
+  width: auto;
+  min-height: 0;
+  accent-color: var(--accent);
+}
+
+.choice input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}

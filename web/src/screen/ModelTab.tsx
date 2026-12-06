@@ -8,6 +8,7 @@ export function ModelTab({
   text,
   onText,
   examples,
+  canReadExamples,
   onExample,
   onOpen,
   downloadName,
@@ -18,6 +19,8 @@ export function ModelTab({
   text: string;
   onText: (text: string) => void;
   examples: ExampleFile[];
+  /** false while the engine, which holds the examples, is loading */
+  canReadExamples: boolean;
   /** replaces the text with an example's, asking first when it would lose unsaved text */
   onExample: (example: ExampleFile) => void;
   /** replaces the text with an opened file's, asking first likewise */
@@ -75,7 +78,7 @@ export function ModelTab({
             <button
               type="button"
               className="secondary"
-              disabled={example === ""}
+              disabled={example === "" || !canReadExamples}
               onClick={() => {
                 const chosen = models.find((m) => m.path === example);
                 if (chosen) onExample(chosen);
