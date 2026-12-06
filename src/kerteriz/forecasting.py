@@ -522,6 +522,7 @@ def _fit_ets(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
     if y.size < 8:
         raise _Skip("needs at least 8 values")
     m, note = _model_season(y, season)
+    results: dict[object, object] = {}  # each candidate's fit, so the chosen one is not refitted
     if spec is None:
         candidates = [(None, False, None), ("add", False, None), ("add", True, None)]
         if m:
@@ -534,16 +535,20 @@ def _fit_ets(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
             except Exception as exc:  # noqa: BLE001 - any failed candidate is left out
                 failed.append(str(exc))
                 continue
+            results[candidate] = result
             fitted.append((candidate, float(result.aic), int(np.size(result.params))))  # type: ignore[attr-defined]
         if not fitted:
             raise _Skip(f"fit failed: {'; '.join(failed)}")
         spec = _pick(fitted)
         if failed:
             note = "; ".join([x for x in (note, f"left out {', '.join(failed)}") if x])
-    try:
-        result = _ets_model(y, spec, m)  # type: ignore[arg-type]
-    except Exception as exc:  # noqa: BLE001
-        raise _Skip(f"fit failed: {exc}") from None
+    if spec in results:
+        result = results[spec]
+    else:
+        try:
+            result = _ets_model(y, spec, m)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001
+            raise _Skip(f"fit failed: {exc}") from None
     fit = _ETSFit(
         "ets",
         _ets_name(spec),  # type: ignore[arg-type]
@@ -641,6 +646,7 @@ def _fit_arima(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
     if y.size < 10:
         raise _Skip("needs at least 10 values")
     m, note = _model_season(y, season)
+    results: dict[object, object] = {}  # each candidate's fit, so the chosen one is not refitted
     if spec is None:
         d, D = _differences(y, m)
         seasonal = ARIMA_SEASONAL_PQ if m else ((0, 0),)
@@ -654,16 +660,20 @@ def _fit_arima(y: np.ndarray, season: int | None, spec: object = None) -> _Fit:
                 except Exception as exc:  # noqa: BLE001
                     failed.append(str(exc))
                     continue
+                results[candidate] = result
                 fitted.append((candidate, float(result.aic), int(np.size(result.params))))
         if not fitted:
             raise _Skip(f"fit failed: {'; '.join(failed)}")
         spec = _pick(fitted)
         if failed:
             note = "; ".join([x for x in (note, f"left out {', '.join(failed)}") if x])
-    try:
-        result = _arima_model(y, spec, m)  # type: ignore[arg-type]
-    except Exception as exc:  # noqa: BLE001
-        raise _Skip(f"fit failed: {exc}") from None
+    if spec in results:
+        result = results[spec]
+    else:
+        try:
+            result = _arima_model(y, spec, m)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001
+            raise _Skip(f"fit failed: {exc}") from None
     (_, d, _), (_, D, _) = spec  # type: ignore[misc]
     burn = d + D * (m or 0)  # the first residuals only reflect the diffuse start
     resid = np.asarray(result.resid, dtype=float).copy()
