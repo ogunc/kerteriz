@@ -121,6 +121,8 @@ def gallery(names: Collection[str] | None = None) -> dict[str, Chart]:
 
 
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+# the prefix of a chart's ids (hatch patterns), a hash of the chart's content (kerteriz.charts)
+ID_PREFIX = re.compile(r"\bkz[0-9a-f]{8}(?=h\d)")
 
 
 def same(old: str, new: str, tolerance: float = 0.5) -> bool:
@@ -128,9 +130,11 @@ def same(old: str, new: str, tolerance: float = 0.5) -> bool:
 
     Charts round coordinates to 0.1, but a model fit by a numerical optimizer can move a point
     by a hair between platforms or library builds; text and structure must match exactly.
+    The id prefix is a hash of the content, so it changes with any number and is not compared.
     """
     if old == new:
         return True
+    old, new = ID_PREFIX.sub("kzID", old), ID_PREFIX.sub("kzID", new)
     if NUMBER.sub("#", old) != NUMBER.sub("#", new):
         return False
     pairs = zip(NUMBER.findall(old), NUMBER.findall(new), strict=True)

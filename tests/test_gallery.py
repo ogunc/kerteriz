@@ -59,3 +59,9 @@ def test_numbers_may_move_by_a_hair():
     assert same('<rect x="10.1" y="2"/>', '<rect x="10.2" y="2"/>')
     assert not same('<rect x="10.1" y="2"/>', '<rect x="12.1" y="2"/>')
     assert not same("<text>a</text>", "<text>b</text>")
+    # the id prefix hashes the content, so it changes when a number does
+    old = '<pattern id="kz14e16815h1"/><rect x="10.1" fill="url(#kz14e16815h1)"/>'
+    new = '<pattern id="kz0aede76bh1"/><rect x="10.2" fill="url(#kz0aede76bh1)"/>'
+    assert same(old, new)
+    assert not same(old, new.replace("10.2", "12.2"))
+    assert not same(old, new.replace("h1", "h2"))
