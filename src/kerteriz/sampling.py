@@ -54,6 +54,10 @@ def _dependence_rng(seed: SeedLike) -> np.random.Generator:
     return np.random.default_rng(np.random.SeedSequence(int(seed), spawn_key=(1,)))
 
 
+# smallest eigenvalue below which the scores' own correlation counts as singular
+SINGULAR_TOLERANCE = 1e-10
+
+
 def dependence_sample(correlation: Correlation, n: int, rng: np.random.Generator) -> np.ndarray:
     """An ``(n, k)`` sample whose ranks carry the target dependence of ``correlation``.
 
@@ -70,7 +74,12 @@ def dependence_sample(correlation: Correlation, n: int, rng: np.random.Generator
         m = np.column_stack([rng.permutation(scores) for _ in range(k)])
         if n > k:
             own = np.corrcoef(m, rowvar=False).reshape(k, k)
-            m = np.linalg.solve(factor(own), m.T).T  # identity correlation
+            # identity correlation; skipped when the scores' own correlation is singular
+            # (two columns drew the same permutation, which small samples can do)
+            if np.linalg.eigvalsh(own).min() > SINGULAR_TOLERANCE:
+                white = np.linalg.solve(factor(own), m.T).T
+                if np.isfinite(white).all():
+                    m = white
         return m @ target.T
     z = rng.standard_normal((n, k)) @ target.T
     if correlation.method == "gaussian_copula":

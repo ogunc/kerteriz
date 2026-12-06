@@ -365,3 +365,14 @@ def test_from_data_too_few_rows_and_constant_column():
         from_data({"a": [1, 2, np.nan, 4], "b": [1, np.nan, 3, 5]}, ["a", "b"])
     with pytest.raises(ValueError, match="'b' have a single value"):
         from_data({"a": [1, 2, 3, 4], "b": [1, 1, 1, 1]}, ["a", "b"])
+
+
+def test_iman_conover_with_a_tiny_sample_does_not_fail():
+    # with n = 3 two columns can draw the same permutation, so the scores' own
+    # correlation is singular and cannot be decorrelated
+    from kerteriz.sampling import dependence_sample
+
+    c = Correlation(("a", "b"), np.array([[1.0, 0.5], [0.5, 1.0]]))
+    for seed in range(50):
+        out = dependence_sample(c, 3, np.random.default_rng(seed))
+        assert np.isfinite(out).all()
