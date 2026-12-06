@@ -64,6 +64,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "Triangular",
         "Uniform",
         "Weibull",
+        "distribution_catalog",
         "distribution_types",
         "from_dict",
     ),
@@ -185,6 +186,7 @@ if TYPE_CHECKING:
         Triangular,
         Uniform,
         Weibull,
+        distribution_catalog,
         distribution_types,
         from_dict,
     )
@@ -290,6 +292,7 @@ __all__ = [
     "compare_means",
     "correlations",
     "describe",
+    "distribution_catalog",
     "distribution_types",
     "fit",
     "fit_percentiles",

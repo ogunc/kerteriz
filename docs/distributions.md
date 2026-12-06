@@ -11,6 +11,13 @@ methods:
 
 Invalid parameters raise `ValueError`.
 
+`kerteriz.distribution_types()` lists the names accepted in `type`.
+`kerteriz.distribution_catalog()` describes every type for someone choosing one: a one line
+description, its parameters in order (name, description, `number`, `integer` or `list`,
+whether required, the default and the bounds the constructor enforces), the rules that tie
+parameters together (such as `low < high`), whether it takes truncation bounds, and a valid
+example. The parameters are read from the constructors, so the catalog follows the classes.
+
 ## Distributions
 
 | Distribution | Parameters | Dict form |

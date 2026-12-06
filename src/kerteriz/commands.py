@@ -595,6 +595,104 @@ def schema(kind: str, *, report: Report | None = None) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# The model as a document, for a form (not on the command line)
+# ---------------------------------------------------------------------------
+
+
+def _validation(content: str, base_dir: str | Path | None) -> dict[str, Any]:
+    """What :func:`validate` gives for ``content``: ``valid`` with its document's ``kind``,
+    ``name`` and ``counts``, or not ``valid`` with its JSON error document's ``error``."""
+    try:
+        document = validate(content=content, base_dir=base_dir)
+    except Exception as exc:  # noqa: BLE001 - every failure is a validation answer here
+        _, kind, message = classify(exc)
+        return {"valid": False, "error": {"type": kind, "message": message}}
+    return {"valid": True, **{k: document[k] for k in ("kind", "name", "counts")}}
+
+
+def has_comments(text: str) -> bool:
+    """Whether YAML ``text`` holds a comment: a ``#`` outside every scalar."""
+    import yaml
+
+    spans = [
+        (token.start_mark.index, token.end_mark.index)
+        for token in yaml.scan(text)
+        if isinstance(token, yaml.ScalarToken)
+    ]
+    at = text.find("#")
+    while at != -1:
+        if not any(start <= at < end for start, end in spans):
+            return True
+        at = text.find("#", at + 1)
+    return False
+
+
+def model_to_document(
+    content: str, *, base_dir: str | Path | None = None, report: Report | None = None
+) -> dict[str, Any]:
+    """The model text ``content`` as its dict form (``document``), with ``has_comments`` and
+    its ``validation`` as :func:`validate` gives it. The document is the text as written, also
+    when it is not a valid model, so a form can show and fix it; empty text is an empty model.
+    Text that cannot be parsed, is not a mapping or is a file of another kind is an error."""
+    import yaml
+
+    from kerteriz.model import _UniqueKeyLoader
+
+    if not isinstance(content, str):
+        raise invalid(f"content must be YAML text, got {type(content).__name__}")
+    try:
+        data = yaml.load(content, Loader=_UniqueKeyLoader)  # noqa: S506 - safe loader
+        comments = has_comments(content)
+    except yaml.YAMLError as exc:
+        raise _parse_error("content", exc) from exc
+    except ValueError as exc:  # a duplicate key, reported as validate reports it
+        raise invalid(str(exc), type(exc).__name__) from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise invalid("content: expected a mapping of keys at the top level", "UnknownKind")
+    others = [k for k in ("tree", "diagram", "schedule") if any(m in data for m in KIND_KEYS[k])]
+    if others:
+        raise invalid(f"content is a {others[0]} file; the form edits model files", "WrongKind")
+    (report or Report()).print("model document of content")
+    return {
+        "document": to_jsonable(data),
+        "has_comments": comments,
+        "validation": _validation(content, base_dir),
+    }
+
+
+def model_from_document(
+    document: Mapping[str, Any],
+    *,
+    base_dir: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """The model text (``content``) of a model ``document``, written as
+    :meth:`kerteriz.Model.to_yaml` writes it, and its ``validation`` as :func:`validate`
+    gives it for that text. A document that is not a valid model still gives its text, so a
+    form can keep editing it; its validation holds the error document that validate gives."""
+    from kerteriz.model import yaml_text
+
+    if not isinstance(document, Mapping):
+        raise invalid(f"document must be a mapping, got {type(document).__name__}")
+    with reading():
+        content = yaml_text(document)
+    (report or Report()).artifact(content)
+    return {"content": content, "validation": _validation(content, base_dir)}
+
+
+def distribution_catalog(*, report: Report | None = None) -> dict[str, Any]:
+    """Every distribution type with its description and parameters, see
+    :func:`kerteriz.distribution_catalog`."""
+    from kerteriz.distributions import distribution_catalog as catalog
+
+    types = catalog()
+    (report or Report()).print(*(f"{t['type']}: {t['description']}" for t in types))
+    return {"types": types}
+
+
+# ---------------------------------------------------------------------------
 # simulate, show
 # ---------------------------------------------------------------------------
 
@@ -1480,6 +1578,10 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     "predict": predict,
     "report": report,
     "chart": chart,
+    # for the web app's form; not on the command line or the MCP server
+    "model_to_document": model_to_document,
+    "model_from_document": model_from_document,
+    "distribution_catalog": distribution_catalog,
 }
 
 

@@ -317,6 +317,12 @@ class ModelSpec(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def yaml_text(d: Mapping[str, Any]) -> str:
+    """The model file text of a model dict, as :meth:`Model.to_yaml` writes it: block style,
+    keys in their order."""
+    return yaml.safe_dump(dict(d), sort_keys=False, allow_unicode=True)
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """Safe YAML loader that rejects duplicate keys instead of silently keeping the last."""
 
@@ -665,7 +671,7 @@ class Model:
             raise ModelError(
                 f"output(s) {names} are Python callables and cannot be written to YAML"
             )
-        text = yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)
+        text = yaml_text(self.to_dict())
         if path is not None:
             Path(path).write_text(text, encoding="utf-8")
         return text

@@ -10,9 +10,11 @@ is applied through the cdf range, so ``ppf`` of a truncated distribution stays e
 
 from __future__ import annotations
 
+import inspect
 import math
 import warnings
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import numpy as np
@@ -39,6 +41,7 @@ __all__ = [
     "Triangular",
     "Uniform",
     "Weibull",
+    "distribution_catalog",
     "distribution_types",
     "from_dict",
 ]
@@ -82,6 +85,22 @@ def _ordered(low: float, high: float, low_name: str = "low", high_name: str = "h
         )
 
 
+@dataclass(frozen=True)
+class About:
+    """What a distribution type is, for people choosing one: a one line summary, a
+    description and bounds per constructor parameter, rules that tie parameters together and
+    an example of its parameters. :func:`distribution_catalog` combines it with the
+    constructor's signature.
+
+    Bounds use the keys ``minimum``, ``exclusive_minimum``, ``maximum``, ``min_items`` and
+    ``max_items`` (the last two for lists; the others then hold for each item)."""
+
+    summary: str
+    parameters: dict[str, tuple[str, dict[str, float]]]
+    rules: tuple[str, ...] = ()
+    example: dict[str, Any] = field(default_factory=dict)
+
+
 # ---------------------------------------------------------------------------
 # Base classes
 # ---------------------------------------------------------------------------
@@ -96,6 +115,7 @@ class Distribution:
 
     type_name: ClassVar[str] = ""
     discrete: ClassVar[bool] = False
+    about: ClassVar[About | None] = None
 
     _dist: Any
     _params: dict[str, Any]
@@ -220,6 +240,17 @@ class DiscreteDistribution(Distribution):
 
 class Normal(ContinuousDistribution):
     type_name = "normal"
+    about = About(
+        "Symmetric bell curve around a mean.",
+        {
+            "mean": ("The centre and most likely value.", {}),
+            "std": (
+                "Standard deviation: the typical distance from the mean.",
+                {"exclusive_minimum": 0},
+            ),
+        },
+        example={"mean": 10, "std": 2},
+    )
 
     def __init__(
         self, mean: float, std: float, *, lower: float | None = None, upper: float | None = None
@@ -233,6 +264,17 @@ class LogNormal(ContinuousDistribution):
     """Log-normal: ``log(X)`` is normal with mean ``mu`` and std ``sigma``."""
 
     type_name = "lognormal"
+    about = About(
+        "Skewed to the right and positive; its logarithm is normal.",
+        {
+            "mu": ("Mean of the logarithm of the value.", {}),
+            "sigma": (
+                "Standard deviation of the logarithm of the value.",
+                {"exclusive_minimum": 0},
+            ),
+        },
+        example={"mu": 0.5, "sigma": 0.4},
+    )
 
     def __init__(
         self, mu: float, sigma: float, *, lower: float | None = None, upper: float | None = None
@@ -259,6 +301,15 @@ class LogNormal(ContinuousDistribution):
 
 class Uniform(ContinuousDistribution):
     type_name = "uniform"
+    about = About(
+        "Every value between low and high is equally likely.",
+        {
+            "low": ("Smallest value.", {}),
+            "high": ("Largest value.", {}),
+        },
+        rules=("low < high",),
+        example={"low": 2, "high": 8},
+    )
 
     def __init__(
         self, low: float, high: float, *, lower: float | None = None, upper: float | None = None
@@ -283,6 +334,16 @@ def _check_three_point(low: Any, mode: Any, high: Any) -> tuple[float, float, fl
 
 class Triangular(ContinuousDistribution):
     type_name = "triangular"
+    about = About(
+        "Three point estimate with straight sides: low, most likely and high.",
+        {
+            "low": ("Smallest value.", {}),
+            "mode": ("Most likely value.", {}),
+            "high": ("Largest value.", {}),
+        },
+        rules=("low <= mode <= high", "low < high"),
+        example={"low": 1, "mode": 3, "high": 8},
+    )
 
     def __init__(
         self,
@@ -310,6 +371,20 @@ class PERT(ContinuousDistribution):
     """
 
     type_name = "pert"
+    about = About(
+        "Smooth three point estimate: low, most likely and high.",
+        {
+            "low": ("Smallest value.", {}),
+            "mode": ("Most likely value.", {}),
+            "high": ("Largest value.", {}),
+            "shape": (
+                "Weight of the most likely value; higher is narrower.",
+                {"exclusive_minimum": 0},
+            ),
+        },
+        rules=("low <= mode <= high", "low < high"),
+        example={"low": 1, "mode": 3, "high": 8},
+    )
 
     def __init__(
         self,
@@ -338,6 +413,23 @@ class Beta(ContinuousDistribution):
     """Beta distribution with shape ``a``, ``b``, scaled to ``[low, high]``."""
 
     type_name = "beta"
+    about = About(
+        "Flexible shape between low and high, set by two shape values.",
+        {
+            "a": (
+                "First shape value; larger moves the peak towards high.",
+                {"exclusive_minimum": 0},
+            ),
+            "b": (
+                "Second shape value; larger moves the peak towards low.",
+                {"exclusive_minimum": 0},
+            ),
+            "low": ("Smallest value.", {}),
+            "high": ("Largest value.", {}),
+        },
+        rules=("low < high",),
+        example={"a": 2, "b": 5},
+    )
 
     def __init__(
         self,
@@ -364,6 +456,17 @@ class Beta(ContinuousDistribution):
 
 class Gamma(ContinuousDistribution):
     type_name = "gamma"
+    about = About(
+        "Positive and skewed to the right, such as waiting times and amounts.",
+        {
+            "shape": (
+                "Shape: small is strongly skewed, large is nearly normal.",
+                {"exclusive_minimum": 0},
+            ),
+            "scale": ("Scale: the mean is shape times scale.", {"exclusive_minimum": 0}),
+        },
+        example={"shape": 3, "scale": 2},
+    )
 
     def __init__(
         self, shape: float, scale: float, *, lower: float | None = None, upper: float | None = None
@@ -377,6 +480,11 @@ class Gamma(ContinuousDistribution):
 
 class Exponential(ContinuousDistribution):
     type_name = "exponential"
+    about = About(
+        "Time between events that happen at a constant rate.",
+        {"mean": ("Average value.", {"exclusive_minimum": 0})},
+        example={"mean": 4},
+    )
 
     def __init__(
         self, mean: float, *, lower: float | None = None, upper: float | None = None
@@ -387,6 +495,17 @@ class Exponential(ContinuousDistribution):
 
 class Weibull(ContinuousDistribution):
     type_name = "weibull"
+    about = About(
+        "Lifetimes and failure times.",
+        {
+            "shape": (
+                "Shape: below 1 failures slow down over time, above 1 they speed up.",
+                {"exclusive_minimum": 0},
+            ),
+            "scale": ("Scale: the typical lifetime.", {"exclusive_minimum": 0}),
+        },
+        example={"shape": 1.5, "scale": 2},
+    )
 
     def __init__(
         self, shape: float, scale: float, *, lower: float | None = None, upper: float | None = None
@@ -419,6 +538,19 @@ class Metalog(Distribution):
     """
 
     type_name = "metalog"
+    about = About(
+        "Follows almost any shape, defined by 2 to 5 coefficients.",
+        {
+            "coefficients": (
+                "The 2 to 5 coefficients of the quantile function.",
+                {"min_items": 2, "max_items": 5},
+            ),
+            "lower": ("Lowest possible value, if any (a bound of the metalog itself).", {}),
+            "upper": ("Highest possible value, if any (a bound of the metalog itself).", {}),
+        },
+        rules=("lower < upper", "the quantile function must increase"),
+        example={"coefficients": [100, 15.9, 17.1]},
+    )
     MIN_TERMS: ClassVar[int] = 2
     MAX_TERMS: ClassVar[int] = 5
     # Logit grid for the feasibility check and range of the numerical inversion:
@@ -626,6 +758,18 @@ class Discrete(DiscreteDistribution):
     """Finite set of ``values`` with matching ``probabilities`` (summing to 1)."""
 
     type_name = "discrete"
+    about = About(
+        "A finite list of values, each with its probability.",
+        {
+            "values": ("The possible values, each listed once.", {"min_items": 1}),
+            "probabilities": (
+                "The probability of each value, in the same order.",
+                {"minimum": 0, "min_items": 1},
+            ),
+        },
+        rules=("as many probabilities as values", "probabilities sum to 1"),
+        example={"values": [1, 2, 5], "probabilities": [0.2, 0.5, 0.3]},
+    )
 
     def __init__(self, values: Sequence[float], probabilities: Sequence[float]) -> None:
         vals = [_finite("values", v) for v in values]
@@ -679,6 +823,11 @@ class Empirical(Distribution):
     """
 
     type_name = "empirical"
+    about = About(
+        "Observed values, each equally likely.",
+        {"values": ("The observed values.", {"min_items": 1})},
+        example={"values": [1, 2, 2, 5]},
+    )
     discrete = True
 
     def __init__(self, values: Sequence[float]) -> None:
@@ -722,6 +871,11 @@ class Empirical(Distribution):
 
 class Bernoulli(DiscreteDistribution):
     type_name = "bernoulli"
+    about = About(
+        "Yes or no: 1 with probability p, else 0.",
+        {"p": ("Probability of 1.", {"minimum": 0, "maximum": 1})},
+        example={"p": 0.3},
+    )
 
     def __init__(self, p: float) -> None:
         p = _probability("p", p)
@@ -731,6 +885,14 @@ class Bernoulli(DiscreteDistribution):
 
 class Binomial(DiscreteDistribution):
     type_name = "binomial"
+    about = About(
+        "Number of successes in n independent trials.",
+        {
+            "n": ("Number of trials.", {"minimum": 0}),
+            "p": ("Probability of success in each trial.", {"minimum": 0, "maximum": 1}),
+        },
+        example={"n": 10, "p": 0.4},
+    )
 
     def __init__(self, n: int, p: float) -> None:
         n_f = _finite("n", n)
@@ -743,6 +905,11 @@ class Binomial(DiscreteDistribution):
 
 class Poisson(DiscreteDistribution):
     type_name = "poisson"
+    about = About(
+        "Count of events that happen independently at a constant rate.",
+        {"rate": ("Average count.", {"exclusive_minimum": 0})},
+        example={"rate": 3.5},
+    )
 
     def __init__(self, rate: float) -> None:
         rate = _positive("rate", rate)
@@ -758,6 +925,17 @@ class NegativeBinomial(DiscreteDistribution):
     """
 
     type_name = "negative_binomial"
+    about = About(
+        "Counts with more spread than a Poisson.",
+        {
+            "mean": ("Average count.", {"exclusive_minimum": 0}),
+            "dispersion": (
+                "Smaller means more spread; large approaches a Poisson.",
+                {"exclusive_minimum": 0},
+            ),
+        },
+        example={"mean": 2.5, "dispersion": 1.2},
+    )
 
     def __init__(self, mean: float, dispersion: float) -> None:
         mean = _positive("mean", mean)
@@ -775,6 +953,65 @@ class NegativeBinomial(DiscreteDistribution):
 def distribution_types() -> tuple[str, ...]:
     """Names accepted in the ``type`` key of a distribution dict."""
     return tuple(_REGISTRY)
+
+
+def _parameter_kind(annotation: Any) -> str:
+    text = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    if "Sequence" in text:
+        return "list"
+    return "integer" if text == "int" else "number"
+
+
+def _catalog_entry(cls: type[Distribution]) -> dict[str, Any]:
+    about = cls.about
+    if about is None:
+        raise TypeError(f"distribution type {cls.type_name!r} has no description")
+    truncation = issubclass(cls, ContinuousDistribution)
+    parameters = []
+    for p in list(inspect.signature(cls.__init__).parameters.values())[1:]:
+        if truncation and p.kind is p.KEYWORD_ONLY and p.name in ("lower", "upper"):
+            continue
+        if p.name not in about.parameters:
+            raise TypeError(f"parameter {p.name!r} of {cls.type_name!r} has no description")
+        help_text, bounds = about.parameters[p.name]
+        entry: dict[str, Any] = {
+            "name": p.name,
+            "description": help_text,
+            "kind": _parameter_kind(p.annotation),
+            "required": p.default is p.empty,
+        }
+        if p.default is not p.empty and p.default is not None:
+            entry["default"] = p.default
+        if bounds:
+            entry["bounds"] = dict(bounds)
+        parameters.append(entry)
+    extra = set(about.parameters) - {p["name"] for p in parameters}
+    if extra:
+        raise TypeError(f"{cls.type_name!r} describes unknown parameters: {sorted(extra)}")
+    return {
+        "type": cls.type_name,
+        "name": cls.__name__,
+        "description": about.summary,
+        "discrete": cls.discrete,
+        "truncation": truncation,
+        "parameters": parameters,
+        "rules": list(about.rules),
+        "example": {"type": cls.type_name, **about.example},
+    }
+
+
+def distribution_catalog() -> list[dict[str, Any]]:
+    """Every distribution type for people choosing one, in the order of
+    :func:`distribution_types`.
+
+    Each entry has ``type`` (the dict form name), ``name`` (the class), a one line
+    ``description``, ``discrete``, ``truncation`` (whether ``lower`` and ``upper`` truncation
+    bounds are accepted), ``parameters`` in constructor order (each with ``name``,
+    ``description``, ``kind`` of ``number``, ``integer`` or ``list``, ``required``, and
+    ``default`` and ``bounds`` when there are any), ``rules`` that tie parameters together and
+    a valid ``example`` dict. The parameters come from the constructors' signatures, so the
+    catalog follows the classes."""
+    return [_catalog_entry(_REGISTRY[name]) for name in distribution_types()]
 
 
 def from_dict(d: dict[str, Any]) -> Distribution:
