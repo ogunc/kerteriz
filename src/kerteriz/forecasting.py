@@ -169,7 +169,7 @@ def prepare_series(
     if season is not None:
         if isinstance(season, bool) or not isinstance(season, int | np.integer) or season < 1:
             raise StatisticsError(f"season must be a positive integer or None, got {season!r}")
-    df = as_table(table)
+    df = as_table(table, [value, time])
     check_columns(df, [value] if time is None else [value, time])
     if time is not None and time == value:
         raise StatisticsError("the value and time columns must differ")

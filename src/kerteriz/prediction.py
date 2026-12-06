@@ -627,7 +627,10 @@ def train(
         raise StatisticsError(f"seed must be a non-negative integer or None, got {seed!r}")
     seed = int(seed)
 
-    df = as_table(table)
+    if features is None:
+        df = as_table(table)
+    else:
+        df = as_table(table, [target, *([features] if isinstance(features, str) else features)])
     if target not in df.columns:
         available = ", ".join(map(str, df.columns))
         raise StatisticsError(f"target {target!r} is not in the table; columns: {available}")

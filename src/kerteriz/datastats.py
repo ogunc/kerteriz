@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from kerteriz.data import load_table
+from kerteriz.data import load_table, table_columns
 
 __all__ = [
     "Correlations",
@@ -53,11 +53,22 @@ class StatisticsError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def as_table(table: TableLike) -> pd.DataFrame:
-    """The table itself, or the CSV or Parquet file at ``table`` read into a DataFrame."""
+def as_table(table: TableLike, columns: Sequence[str | None] | None = None) -> pd.DataFrame:
+    """The table itself, or the CSV or Parquet file at ``table`` read into a DataFrame.
+
+    For a file, ``columns`` names the columns the caller uses (``None`` entries are ignored);
+    only those are read. If one of them is not in the file the whole table is read, so the
+    caller reports the unknown column as it always has.
+    """
     if isinstance(table, pd.DataFrame):
         return table
     if isinstance(table, str | PathLike):
+        if columns is not None and not isinstance(columns, str):
+            wanted = [c for c in columns if c is not None]
+            if wanted and all(isinstance(c, str) for c in wanted):
+                available = set(table_columns(table))
+                if all(c in available for c in wanted):
+                    return load_table(table, wanted)
         return load_table(table)
     raise StatisticsError(
         f"table must be a DataFrame or a path to a CSV or Parquet file, got {type(table).__name__}"
@@ -178,7 +189,7 @@ def describe(
     most frequent value (the first in sort order on a tie).
     """
     _check_level(level)
-    df = as_table(table)
+    df = as_table(table, columns)
     names = _columns(df, columns)
     numeric: dict[str, dict[str, Any]] = {}
     other: dict[str, dict[str, Any]] = {}
@@ -271,7 +282,7 @@ def correlations(
     """
     if kind not in CORRELATION_KINDS:
         raise StatisticsError(f"unknown kind {kind!r}; expected one of {CORRELATION_KINDS}")
-    df = as_table(table)
+    df = as_table(table, columns)
     if columns is None:
         names = [str(c) for c in df.columns if is_numeric(df[c])]
     else:
@@ -662,7 +673,8 @@ def compare_means(
     The confidence interval is at ``1 - alpha``.
     """
     _check_alpha(alpha)
-    df = as_table(table)
+    used = [value] if isinstance(value, str) else list(value) if isinstance(value, Sequence) else []
+    df = as_table(table, [*used, group])
     level = 1 - alpha
     if paired:
         if group is not None or reference is not None:
@@ -865,7 +877,7 @@ def compare_distributions(
     adjusted by ``adjust``. Neither assumes normal data.
     """
     _check_alpha(alpha)
-    df = as_table(table)
+    df = as_table(table, [value, group])
     groups, dropped = _grouped(df, value, group)
     n = {g: int(v.size) for g, v in groups.items()}
     medians = ", ".join(f"{g} {fmt(float(np.median(v)))}" for g, v in groups.items())
@@ -934,7 +946,7 @@ def association(table: TableLike, a: str, b: str, *, alpha: float = 0.05) -> Hyp
     approximation is poor and a warning says so.
     """
     _check_alpha(alpha)
-    df = as_table(table)
+    df = as_table(table, [a, b])
     check_columns(df, [a, b])
     if a == b:
         raise StatisticsError("association needs two different columns")
@@ -1022,7 +1034,7 @@ def normality(table: TableLike, column: str, *, alpha: float = 0.05) -> Hypothes
     approximation of D'Agostino and Stephens. The test used is the result's ``name``.
     """
     _check_alpha(alpha)
-    df = as_table(table)
+    df = as_table(table, [column])
     values = numeric_column(df, column)
     x = values.dropna().to_numpy()
     if x.size < 3:

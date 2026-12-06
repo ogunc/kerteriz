@@ -356,8 +356,8 @@ def regress(
         raise StatisticsError(f"unknown kind {kind!r}; expected 'linear' or 'logistic'")
     if not 0 < level < 1:
         raise StatisticsError(f"level must be between 0 and 1, got {level!r}")
-    df = as_table(table)
     xs = [x] if isinstance(x, str) else list(x)
+    df = as_table(table, [y, *xs])
     if not xs:
         raise StatisticsError("x needs at least one column")
     if len(set(xs)) != len(xs):

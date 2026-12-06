@@ -71,7 +71,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, ValidationError
 
 from kerteriz.correlation import DEPENDENCE_METHODS, Correlation
-from kerteriz.data import DataSourceError, load_table, table_column
+from kerteriz.data import DataSourceError, load_table, table_column, table_columns
 from kerteriz.distributions import Distribution, Empirical, distribution_types, from_dict
 from kerteriz.expressions import FUNCTIONS, Expression, is_condition, parse, reducer
 from kerteriz.fitting import FitResult, fit
@@ -765,10 +765,29 @@ class Model:
     # -- validation ---------------------------------------------------------
 
     def _table(self, source: str) -> pd.DataFrame:
+        """The table of ``source``, read once with the columns every input takes from it.
+
+        If an input names a column the file does not have, the whole table is read so that
+        the error lists the columns it has."""
         if source not in self._tables:
             path = self._data_path(source)
-            self._tables[source] = load_table(path)
+            needed = self._needed_columns(source)
+            available = set(table_columns(path))
+            self._tables[source] = load_table(
+                path, needed if needed and all(c in available for c in needed) else None
+            )
         return self._tables[source]
+
+    def _needed_columns(self, source: str) -> list[str]:
+        """The columns of ``source`` named by ``fit`` and ``empirical`` inputs, in file order."""
+        columns: list[str] = []
+        for spec in self.spec.inputs.values():
+            if not isinstance(spec, DistributionSpec):
+                continue
+            extra = spec.model_extra or {}
+            if extra.get("data") == source and isinstance(extra.get("column"), str):
+                columns.append(extra["column"])
+        return list(dict.fromkeys(columns))
 
     def _data_path(self, source: str) -> Path:
         p = Path(self.spec.data[source].path)

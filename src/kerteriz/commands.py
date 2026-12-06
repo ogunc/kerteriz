@@ -382,21 +382,23 @@ def load(
         return kind, cls.from_yaml(path)  # type: ignore[arg-type]
 
 
-def load_data(path: str, columns: Sequence[str] = ()) -> Any:
-    """A data table (CSV or Parquet), checking that ``columns`` are in it."""
+def load_data(path: str, columns: Sequence[str | None] = (), *, select: bool = False) -> Any:
+    """A data table (CSV or Parquet), checking that ``columns`` are in it. With ``select``
+    only ``columns`` are read."""
     existing_file(path)
+    wanted = [c for c in columns if c is not None]
     with reading():
-        from kerteriz.data import load_table
+        from kerteriz.data import load_table, table_columns
 
-        table = load_table(path)
-    missing = [c for c in columns if c is not None and c not in table.columns]
-    if missing:
-        raise invalid(
-            f"unknown column(s) {', '.join(map(repr, missing))} in {path}; available columns: "
-            f"{', '.join(map(str, table.columns))}",
-            "UnknownColumn",
-        )
-    return table
+        available = table_columns(path)
+        missing = [c for c in wanted if c not in available]
+        if missing:
+            raise invalid(
+                f"unknown column(s) {', '.join(map(repr, missing))} in {path}; available "
+                f"columns: {', '.join(map(str, available))}",
+                "UnknownColumn",
+            )
+        return load_table(path, wanted if select and wanted else None)
 
 
 # ---------------------------------------------------------------------------
@@ -1085,7 +1087,7 @@ def fit(
 
     out = report or Report()
     check_choice(criterion, FIT_CRITERIA, "criterion")
-    table = load_data(data, [column])
+    table = load_data(data, [column], select=True)
     series = table[column]
     if not is_numeric(series):
         raise invalid(f"column {column!r} is not numeric (dtype {series.dtype})")
@@ -1128,7 +1130,7 @@ def describe(
 
     out = report or Report()
     columns = list(columns) if columns is not None else None
-    table = load_data(data, columns or [])
+    table = load_data(data, columns or [], select=columns is not None)
     d = describe_table(table, columns)
     out.print(d.text())
     return {"data": data, "numeric": d.numeric, "categorical": d.categorical}
@@ -1149,7 +1151,7 @@ def forecast(
     check_optional_int(horizon, "horizon", 1)
     check_choice(method, FORECAST_METHODS, "method")
     check_optional_int(seed, "seed", 0)
-    table = load_data(data, [value, time])
+    table = load_data(data, [value, time], select=True)
     from kerteriz.forecasting import forecast as forecast_series
 
     options: dict[str, Any] = {"time": time, "seed": seed}
@@ -1186,7 +1188,7 @@ def predict(
     out = report or Report()
     check_optional_int(seed, "seed", 0)
     features = list(features) if features is not None else None
-    table = load_data(data, [target, *(features or [])])
+    table = load_data(data, [target, *(features or [])], select=features is not None)
     from kerteriz.prediction import train
 
     p = train(table, target, features, seed=seed)
