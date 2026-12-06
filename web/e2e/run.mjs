@@ -318,6 +318,14 @@ async function main() {
       return (await status.textContent()).trim();
     }
 
+    // a form change is written to the text, and the draft, once the engine answers
+    async function drafted(part) {
+      await page.waitForFunction(
+        (text) => localStorage.getItem("kerteriz.draft")?.includes(text),
+        part,
+        { timeout: CHECK_TIMEOUT },
+      );
+    }
     async function ready(what) {
       const started = Date.now();
       await editor.waitFor({ timeout: LOAD_TIMEOUT }).catch(async (error) => {
@@ -556,6 +564,8 @@ async function main() {
     const formula = outputRow(0).getByRole("textbox", { name: "Formula", exact: true });
     const edited = Date.now();
     await formula.fill(FORM_MODEL.outputs.total);
+    // the status may still be valid from before this change: wait for the text it writes
+    await drafted(`total: ${FORM_MODEL.outputs.total}`);
     const formValid = await answer("Valid model sum_model");
     timings.formEditToStatusMs = Date.now() - edited;
     if (formValid !== "Valid model sum_model: 2 inputs, 1 output, 0 decisions.") {
@@ -626,8 +636,10 @@ async function main() {
     await showForm();
     dialogs.answers.push(true);
     await description.fill("kept");
+    await drafted("description: kept");
     await answer("Valid model sum_model");
     await description.fill("kept again");
+    await drafted("description: kept again");
     await answer("Valid model sum_model");
     if (dialogs.seen.length !== 2)
       fail(`the warning came ${dialogs.seen.length - 1} times after OK`);
@@ -657,13 +669,7 @@ async function main() {
       .getByRole("textbox", { name: "Value", exact: true })
       .fill("13");
     // the status was valid before the edit too: wait for the text the edit writes
-    await page.waitForFunction(
-      () => localStorage.getItem("kerteriz.draft")?.includes("rate: 13"),
-      null,
-      {
-        timeout: CHECK_TIMEOUT,
-      },
-    );
+    await drafted("rate: 13");
     await answer("Valid model project_cost");
     const afterEdit = await showText();
     const sections = parsedSections(project, afterEdit, ["data", "correlations"]);
@@ -677,14 +683,6 @@ async function main() {
     await editor.fill(CORR_TEXT);
     await answer("Valid model corr_model");
     await showForm();
-    // a form change is written to the text, and the draft, once the engine answers
-    async function drafted(part) {
-      await page.waitForFunction(
-        (text) => localStorage.getItem("kerteriz.draft")?.includes(text),
-        part,
-        { timeout: CHECK_TIMEOUT },
-      );
-    }
     const rowOf = (name) => page.locator(`[data-testid="input-row"][data-name="${name}"]`);
     const numbersOf = (name) => rowOf(name).getByTestId("preview-numbers");
     async function previewMatches(name, distribution) {
