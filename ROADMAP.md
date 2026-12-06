@@ -32,7 +32,7 @@ one slice and marks it done here when it finishes.
 - [x] S15b-prep Version support and browser compatibility
 - [x] S15b-scale Data scale fixes
 - [x] S15b-scale2 Fit and train speed on large tables
-- [ ] S15b-1 Web app shell with the browser engine
+- [x] S15b-1 Web app shell with the browser engine
 - [ ] S15b-2 Model editor and simulation screen
 - [ ] S15b-3 Results: sensitivity, charts, report download
 - [ ] S15b-4 Data files and fitting

@@ -40,6 +40,7 @@ pip install kerteriz[mcp]     # adds the MCP SDK for the server for AI agents
 ```
 
 The engine also runs in a web browser through Pyodide; see [docs/browser.md](docs/browser.md).
+The web app in `web/` runs it in a static page with no server; see [docs/web.md](docs/web.md).
 
 ## Command line
 

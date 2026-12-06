@@ -1,0 +1,72 @@
+name: Publish web app
+
+# Builds the web app in web/ with the browser engine and publishes it to GitHub Pages.
+# Started by hand only (Actions, Publish web app, Run workflow): Pages must first be enabled
+# in the repository settings with GitHub Actions as the source; see docs/web.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      # the Node version pinned in ci.yml; the Pyodide pin is read from there by the engine script
+      - name: Read the Node pin
+        id: pins
+        run: |
+          node=$(sed -n 's/^ *NODE_VERSION: *"\(.*\)"/\1/p' ../.github/workflows/ci.yml)
+          test -n "$node"
+          echo "node=$node" >> "$GITHUB_OUTPUT"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pins.outputs.node }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Engine files
+        run: npm run engine
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
