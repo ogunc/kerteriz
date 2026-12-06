@@ -5,9 +5,9 @@ There is no server: the page, Python ([Pyodide](https://pyodide.org)), the packa
 needs and the kerteriz wheel are plain files served from one place, and the page requests
 nothing from any other origin. Models and results never leave the browser.
 
-The screen has a model editor and a simulation with its results: write or open a model, see
-at once whether it is valid, run it and read the results. Later slices add a form based
-editor, sensitivity, reports, data files, decision trees and schedules (see
+The screen has a model editor, as a form or as text, and a simulation with its results: build,
+write or open a model, see at once whether it is valid, run it and read the results. Later
+slices add sensitivity, reports, data files, decision trees and schedules (see
 [ROADMAP.md](../ROADMAP.md)).
 
 ## Using the app
@@ -15,7 +15,10 @@ editor, sensitivity, reports, data files, decision trees and schedules (see
 The page has two tabs, **Model** and **Results**. Arrow keys move between them when a tab has
 the focus.
 
-**Model** holds the model text, in the YAML format of [model.md](model.md).
+**Model** holds the model text, in the YAML format of [model.md](model.md). The **View**
+switch above it shows the model as a **Form** or as **Text**; the page remembers the choice.
+Both show the same model: the text is the one stored form, and the form is a view of it (see
+[The Form view](#the-form-view)).
 
 - The editor starts with your last draft, or with the `project_cost` example on a first
   visit. Tab inserts two spaces; press Escape, then Tab, to move the focus on from the
@@ -39,6 +42,56 @@ the focus.
   share of samples where it holds. Run is disabled while the model is not valid, while it is
   being checked and while a run is in progress.
 
+### The Form view
+
+The form builds a model without writing YAML:
+
+- **Model**: the model's name (required) and description.
+- **Inputs**: one row per input, with its name, its kind and the fields of that kind. The kind
+  is **Fixed number** or one of the distribution types, each listed with a one line
+  description (normal, lognormal, uniform, triangular, PERT, beta, gamma, exponential,
+  Weibull, metalog, discrete, empirical, Bernoulli, binomial, Poisson, negative binomial).
+  Each parameter field is labelled with its name, marks a required one with `*`, shows the
+  default as its placeholder and explains the parameter and its bounds below; lists (such as
+  the values of a discrete distribution) take numbers separated by commas. Continuous types
+  also take optional `lower` and `upper` truncation bounds. Changing the kind keeps the
+  parameters of the same name and fills the others from an example. A new input starts as a
+  PERT.
+- **Outputs**: one row per output, with its name and its formula. Under the formula are the
+  names it can use (inputs, decisions and the other outputs), the functions and the operators
+  of [model.md](model.md#output-formulas).
+- Each row has buttons to move it up or down, duplicate and remove it; Alt+Up and Alt+Down
+  move the row that has the focus. **Undo** and **Redo** (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z)
+  step through the form's changes; the keystrokes in one field make one step.
+- A name is taken when the field is left or Enter is pressed, and only when it is a valid
+  name not used by another row of the same section; Escape puts the old name back. Renaming an
+  input or output that formulas use asks whether to rename it in those formulas too, as a whole
+  word (`a` in `a + ab` becomes `x + ab`).
+
+What stays in the Text view:
+
+- Inputs fitted to a data column (`type: fit`), empirical inputs that read a data column and
+  inputs with keys the form does not know are shown read only, with a note; they keep their
+  place among the rows.
+- The `data`, `correlations`, `decisions` and `optimize` sections, and any other key, are kept
+  exactly as they are and listed under **Edited in the Text view**.
+
+How the two views stay in step:
+
+- Opening the Form view sends the text to the engine (`model_to_document`), which returns
+  its dict form. Text that the form cannot read (YAML that does not parse, a duplicate key, a
+  file of another kind) shows the engine's message and a button back to the Text view; the
+  text is not changed.
+- Each change in the form makes a new document, which the engine writes back as text
+  (`model_from_document`) and validates. The changes go to the engine one at a time, in order,
+  and only the answer to the newest change is used, so a slow answer never overwrites a newer
+  edit. The status line then shows the validation; a message that names an input or output
+  (such as an unknown name in a formula, or a parameter out of its bounds) is also shown at its
+  row, and the field it names is marked invalid and described by it for screen readers.
+- The engine writes the text in one layout: block style, keys in their order. **Comments are
+  removed** and a hand written layout changes. The first time you change something in the form
+  while the text has comments, the page asks first; Cancel leaves the text as it was.
+
 **Results** opens when a run starts. While it runs it shows the time so far and a **Stop**
 button. Then it shows the run line (model, samples, method, seed, time), the answer to each
 probability question, the summary table of the inputs and outputs, and a chart of one
@@ -51,8 +104,8 @@ the engine files.
 
 ### What is stored in the browser
 
-Only the draft text of the editor, in the browser's local storage under the key
-`kerteriz.draft`, saved as you type. Nothing is uploaded anywhere: models, results and
+The draft text of the editor, in the browser's local storage under the key `kerteriz.draft`,
+saved as you type, and the view chosen (Form or Text) under `kerteriz.view`. Nothing is uploaded anywhere: models, results and
 downloads stay on your device. Run settings and results are not kept between visits.
 
 To clear the draft, remove the site's data in the browser (in Chrome and Edge: the icon left
@@ -109,7 +162,13 @@ survives a reload; a broken model shows the engine's error, marks its line and d
 and fixing it enables Run; a run of `project_cost` with seed 1 and the question
 `total > 250` shows the same probability and mean of `total` as the repository's Python for
 the same run; the cumulative curve replaces the histogram; Download gives exactly the editor
-text; and Stop during a long run reloads the engine and leaves the page usable. It fails if
+text; and Stop during a long run reloads the engine and leaves the page usable. In the Form
+view it builds a model from an empty one (a PERT and a normal input, an output that sums
+them), checks a run with seed 1 against Python's mean, checks that the text it wrote loads in
+Python as the same model, that a parameter edited in the text shows in the form, that a broken
+formula shows its error at its row, that the comment warning comes once and Cancel leaves the
+text unchanged, and that a form edit of `project_cost` keeps its `data` and `correlations`
+sections. It fails if
 the page requests anything from another origin. It
 needs Chromium for Playwright (`npx playwright install chromium`) and `uv sync` in the
 repository root. The CI job `web` runs all of these.
@@ -120,11 +179,12 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 
 | What | Measured |
 |---|---|
-| The page itself (HTML, JavaScript, CSS) | 0.26 MB, 0.08 MB compressed |
+| The page itself (HTML, JavaScript, CSS) | 0.29 MB, 0.09 MB compressed |
 | The engine files | 48.0 MB, 40.2 MB compressed |
 | From opening the page to ready (download, start, install, imports) | about 12 to 21 s |
 | First simulation of `project_cost`, 10 000 samples, with its chart | about 1 s |
 | From a pause in typing to the validation answer (400 ms of it the pause) | about 0.5 to 0.8 s |
+| From a change in the Form view to the validation status (a model without data) | about 40 ms |
 
 The browser caches the engine files, so a second visit skips the download.
 
@@ -158,6 +218,14 @@ interface Engine {
   screens validate and run the editor's text with `content` and `base_dir:
   "/home/pyodide/models"` (`MODEL_FOLDER` in [protocol.ts](../web/src/engine/protocol.ts)),
   a folder the worker fills with the data files of the example models.
+- Three commands serve the Form view and are not on the command line or the MCP server:
+  `model_to_document` (`content`, `base_dir`: the dict form as `document`, `has_comments`
+  and `validation`), `model_from_document` (`document`, `base_dir`: the text as `content`,
+  written as `Model.to_yaml` writes it, and `validation`) and `distribution_catalog` (the
+  `types` of `kerteriz.distribution_catalog()`, see [distributions.md](distributions.md)).
+  `validation` is what `validate` gives for that text: `valid` with `kind`, `name` and
+  `counts`, or not `valid` with the `error` of its JSON error document. A document that is not
+  a valid model still gets its text, so the form can keep editing it.
 - `onProgress` reports the load: a stage name (Loading Python, Loading packages, Installing
   kerteriz, Copying examples, Starting kerteriz), the fraction done, and the bytes downloaded
   of the total. If loading fails, `ready` rejects with an `EngineError`.
