@@ -1,0 +1,262 @@
+/* kerteriz brand: navy #0E2A47 and amber #F5A524, light and dark by prefers-color-scheme.
+   The neutral colours are those of the engine's charts, so a chart sits on the page as is. */
+:root {
+  --navy: #0e2a47;
+  --amber: #f5a524;
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --fg: #1b2430;
+  --muted: #5a6676;
+  --line: #e4e8ee;
+  --accent: var(--navy);
+  --accent-fg: #ffffff;
+  --focus: #b86e00;
+  --error: #b3261e;
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a1118;
+    --surface: #0f1720;
+    --fg: #e8eef5;
+    --muted: #a7b3c0;
+    --line: #26313d;
+    --accent: var(--amber);
+    --accent-fg: #0e2a47;
+    --focus: #f5a524;
+    --error: #ffb4ab;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--surface);
+  border-bottom: 3px solid var(--amber);
+}
+
+.header img {
+  display: block;
+}
+
+.name {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.tagline {
+  color: var(--muted);
+}
+
+.main {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.panel {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1.25rem 1.5rem;
+}
+
+.panel:focus {
+  outline: none;
+}
+
+.panel:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0 0 0.75rem;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.85rem;
+  margin-bottom: 0;
+}
+
+.stage {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+progress {
+  width: 100%;
+  height: 0.75rem;
+  accent-color: var(--accent);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+select,
+input,
+button {
+  font: inherit;
+  color: inherit;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  background: var(--surface);
+  min-height: 2.4rem;
+}
+
+input {
+  width: 9rem;
+}
+
+button {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+  font-weight: 600;
+  padding-inline: 1.25rem;
+  cursor: pointer;
+  margin-top: 1.75rem;
+}
+
+.panel[role="alert"] button {
+  margin-top: 0;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+:is(select, input, button):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.error-text {
+  color: var(--error);
+  white-space: pre-wrap;
+}
+
+.run-line {
+  margin-top: 0;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.table-wrap:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.summary {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+
+.summary caption {
+  text-align: left;
+  color: var(--muted);
+  padding-bottom: 0.25rem;
+}
+
+.summary th,
+.summary td {
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.summary td {
+  text-align: right;
+}
+
+.summary th[scope="row"] {
+  text-align: left;
+}
+
+.summary thead th {
+  text-align: right;
+  border-bottom: 2px solid var(--muted);
+}
+
+.summary thead th:first-child {
+  text-align: left;
+}
+
+.chart {
+  margin: 1.25rem 0 0;
+}
+
+.chart-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.chart figcaption {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.warnings {
+  color: var(--muted);
+}
