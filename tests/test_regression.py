@@ -467,7 +467,7 @@ def test_rank_deficient_design_keeps_the_minimum_norm_fit():
         warnings.simplefilter("ignore")  # statsmodels warns of the rank deficiency
         ref = sm.OLS(df.y, pd.DataFrame({"intercept": 1.0, "a": df.a, "twice": df.twice})).fit()
     np.testing.assert_allclose(result.coefficients["estimate"], ref.params)
-    assert any("rank-deficient" in w for w in result.warnings)
+    np.testing.assert_allclose(result.coefficients["std_error"], ref.bse)
 
 
 def test_logistic_influence_matches_statsmodels(site, logistic):
