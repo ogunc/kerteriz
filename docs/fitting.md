@@ -102,6 +102,21 @@ fit has already been pulled towards the data, so the p values are optimistic: th
 than they would be for a distribution fixed in advance, and a "good" p value is weak evidence.
 Use them to spot clearly bad fits, and compare families by the criterion and the QQ quantiles.
 
+## Large columns
+
+Fitting every family to millions of values takes minutes, mostly in the families without a
+closed form fit (beta, triangular). Above `FIT_RANK_ROWS` values (200000) `fit` therefore
+ranks every candidate on a random subsample of that many values (seed `FIT_RANK_SEED`, 0),
+fits the three best again to all values and orders those three by the criterion on all
+values. The other families keep the numbers of the subsample fit and are marked `True` in the
+table's `subsample` column; their criterion values are on a different number of values, so
+they rank after the three and are not comparable with them. `result.subsample` records the
+size, the seed and the refitted families. The gain depends on the data: when beta or
+triangular is among the best three, its fit to all values still dominates the time (about
+210 s for 6.2 million values on one machine, against 214 s for every family on every value).
+`fit(values, rank_rows=None)` fits every family to every value; at or below the limit nothing
+changes.
+
 ## Fitting from percentile estimates
 
 Without data, an expert can often say "10 % chance below 85, median 100, 10 % chance above

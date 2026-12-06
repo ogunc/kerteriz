@@ -35,6 +35,58 @@ optimizers in statsmodels and scikit-learn, whose results depend on the library 
 move by up to about 0.4 %. For the same reason the tests compare documented forecast and
 prediction output only when the installed libraries are the versions in `uv.lock`.
 
+## Limits on large data
+
+One machine's results, with Pyodide 314.0.8 in headless Chromium, on a table of 11 columns
+(8 numeric, two categorical, one date stored as text). Expect other machines and browsers to
+differ.
+
+| What | Measured |
+|---|---|
+| Whole table read | works up to about 1 GB of CSV (12.5 million rows, 11 columns); fails at 1.5 GB, when WebAssembly memory reaches its 4 GiB cap |
+| One column read | works from a 2 GB file |
+| Simulation | ran to 1e7 samples on `examples/project_cost` and 1e6 on `examples/small_build` |
+| Responsiveness, engine in a module web worker | the page stayed responsive: timer gaps of 20 to 38 ms during an analysis |
+| Responsiveness, engine on the main thread | the page was blocked for the whole analysis |
+
+WebAssembly memory is capped at 4 GiB, so what fits is bounded by the largest copy of the data
+an analysis makes, not by the machine. kerteriz reads only the columns an analysis uses (a
+model's `fit` and `empirical` inputs, `fit`, `describe` with columns, the tests, `forecast`,
+`regress`, and `train` with named features), ranks fit candidates on a subsample of large
+columns, trains predictors on a sample of large tables and fits linear regressions without a
+pseudo inverse of the design; see [fitting.md](fitting.md), [prediction.md](prediction.md) and
+[statistics.md](statistics.md). A simulation keeps every sample in memory; beyond about 1e7
+samples it needs chunked simulation with streaming statistics, which is on the roadmap.
+
+### Run the engine in a module web worker
+
+Run Pyodide and kerteriz in a web worker, not on the page's main thread: an analysis runs for
+seconds to minutes and blocks the thread it runs on. The worker must be a module worker
+(`new Worker(url, { type: "module" })`); the measured Pyodide release refused to start in a
+classic worker.
+
+### Mount user files without copying them
+
+Writing a user's file into Pyodide's in-memory file system copies all of it into WebAssembly
+memory, where it counts against the 4 GiB cap before any column is read. In a worker, mount
+the `File` objects from a file input with the worker file system (WORKERFS) instead: Python
+then reads them in place, and a column read takes only that column's memory.
+
+```js
+// page
+const worker = new Worker("engine.js", { type: "module" });
+input.onchange = () => worker.postMessage({ files: [...input.files] });
+
+// engine.js, a module worker
+import { loadPyodide } from "./pyodide/pyodide.mjs";
+const pyodide = await loadPyodide();
+pyodide.FS.mkdir("/data");
+self.onmessage = ({ data }) => {
+  pyodide.FS.mount(pyodide.FS.filesystems.WORKERFS, { files: data.files }, "/data");
+  // Python now sees /data/<file name>, for example kerteriz.fit(kerteriz.load_column(...))
+};
+```
+
 ## What does not work there
 
 - **The `kerteriz` console command.** A page has no shell and no executables, so the console
@@ -51,8 +103,9 @@ prediction output only when the installed libraries are the versions in `uv.lock
   kerteriz runs everything in one thread (scikit-learn models are trained with `n_jobs=1`).
 - **Direct access to local files.** A page cannot read the user's disk. Python in Pyodide sees
   an in-memory file system: write a file there first (from a file input or a download, with
-  `pyodide.FS.writeFile`), then pass its path to kerteriz as usual. Files written there are
-  gone when the page closes unless the page saves them.
+  `pyodide.FS.writeFile`), or mount the user's files without copying them (see above), then
+  pass its path to kerteriz as usual. Files written there are gone when the page closes
+  unless the page saves them.
 
 Some NumPy linear algebra calls behave differently too: in Pyodide, a Cholesky factorization
 of a singular matrix returns NaN instead of raising an error. kerteriz checks those results

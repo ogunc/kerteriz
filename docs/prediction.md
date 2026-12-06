@@ -41,8 +41,10 @@ to predict. Step by step:
    `kind="classification"` forces it.
 3. **Features.** By default every other column. A column with a single value (constant) and a
    text column whose values are all different (an identifier, such as a row code) cannot help
-   and are dropped; `p.dropped` lists them with the reason. If nothing is left, `train`
-   raises.
+   and are dropped; so are, by default, a text column whose values parse as dates or times
+   and a text column with more than `MAX_LEVELS` (50) distinct values. `p.dropped` lists
+   them with the reason. Features named with `features=` are kept even when they are dates
+   or have many levels. If nothing is left, `train` raises.
 4. **Test set.** A share `test_share` of the rows (20 % by default) is put aside at random as
    the test set, stratified by class for a classification so every class is represented.
 5. **Comparison.** On the remaining rows, every method is scored by `folds` fold cross
@@ -60,8 +62,16 @@ Preparation is part of each method's pipeline and is fitted only on the rows the
 fitted on, so nothing about the test rows or a left out fold leaks into a fit: numeric columns
 have missing values filled with the median and are scaled to mean 0 and standard deviation 1;
 other columns have missing values filled with the most frequent value and are one hot encoded
-(one 0 or 1 column per category). A category not seen in training is ignored when predicting:
-that row is treated as belonging to none of the known categories.
+(one 0 or 1 column per category, at most `ENCODED_LEVELS` (20) per column: past that the
+rarest categories share one "other" column). A category not seen in training is ignored when
+predicting: that row is treated as belonging to none of the known categories.
+
+On a large table, everything above runs on a random sample: with more than `TRAIN_ROWS`
+(200000) rows that have a target, `train` draws that many of them with the seed (stratified
+by class for a classification), records `{"rows", "of", "seed"}` in `p.subsample` and in
+`info.json`, and says so in `p.text()`. `max_rows=None` uses every row. Even so, training is
+slow on large samples: on one machine, the default settings took 470 s on a table of 125000
+rows and 10 feature columns, most of it in the forest and the neural network.
 
 Without a seed, one is drawn and recorded in `p.seed`. The seed fixes the test split, the
 folds and the estimators, so `train(..., seed=p.seed)` gives the same predictor again.
@@ -279,12 +289,12 @@ trust. `info.json` can be read safely without loading anything.
 - **No tuning.** Each method runs with the fixed settings above. A tuned method can do
   better, but tuning on small data overfits the choice easily; that is left out on purpose.
 - **Plain table columns only.** Numbers and categories. Free text, images, dates and times
-  are not handled as such: a date column is treated as categories, and long text as an
-  identifier or as categories. Turn them into numbers first (for example the month, or the
-  day of the week).
+  are not handled as such: a date stored as text is dropped by default (and treated as
+  categories when named), and long text is dropped as an identifier or as having too many
+  levels. Turn them into numbers first (for example the month, or the day of the week).
 - **Small to medium data.** Every method is fitted once per fold and the chosen one twice
-  more, which takes seconds for a few thousand rows and grows with the size of the table;
-  there is no early stopping and no sampling.
+  more, which takes seconds for a few thousand rows and minutes for a hundred thousand;
+  there is no early stopping. Tables beyond `TRAIN_ROWS` rows are sampled, see above.
 - **One target, rows independent.** Rows are split at random, so data ordered in time,
   where the future must be predicted from the past, need [forecasting](forecasting.md)
   instead; random splits there give scores that are too optimistic. Rows that come in

@@ -69,8 +69,10 @@ data:
 The reader is chosen by file extension: `.csv`, or `.parquet` / `.pq`. Relative paths resolve
 against the folder of the model file (or `base_dir` for `Model.from_dict`). A missing file, an
 unknown extension, a missing column, a non numeric column or a missing value in a used column
-raises an error naming the path and column. `kerteriz.load_table(path)` reads a file into a
-pandas DataFrame directly.
+raises an error naming the path and column. Each file is read once, and only the columns that
+the inputs use. `kerteriz.load_table(path)` reads a file into a pandas DataFrame directly;
+`load_table(path, ["a", "b"])` reads only those columns, a fraction of the time and memory of
+the whole table when it is wide.
 
 ## Correlations
 

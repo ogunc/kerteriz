@@ -220,6 +220,16 @@ Reading the result:
   rows whose Cook's distance exceeds `4 / n`, with their leverage. An influential row moves the
   coefficients noticeably; check it rather than delete it.
 
+On large tables, a linear regression is fitted by a QR factorization taken `QR_BLOCK_ROWS`
+(100000) rows at a time, and the variance inflation factors, leverages, Cook's distances and
+the Breusch-Pagan test are computed from its triangular factor, so no pseudo inverse of the
+design and no `n` by `n` matrix is formed; the numbers equal statsmodels' default fit to
+about 1e-12. A design whose columns are linearly dependent falls back to statsmodels'
+pseudo inverse, as before. On one machine, a regression on 7 columns of 6.2 million rows
+took 5.6 s and 2.9 GB at most, against 51 s and 4.8 GB before. A path to a file reads only
+the columns the function uses, here and in every function on this page that names its
+columns.
+
 ### Logistic regression
 
 ```python
