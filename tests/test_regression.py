@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -388,3 +389,123 @@ def test_logistic_with_non_finite_coefficients_fails_cleanly(site, monkeypatch):
     monkeypatch.setattr(np.linalg, "inv", nan_inv)
     with pytest.raises(StatisticsError, match="logistic regression failed"):
         regress(site, "on_target", X, kind="logistic")
+
+
+# -- least squares by QR -------------------------------------------------------------------
+
+EXACT = 1e-8
+
+
+def _same_as_statsmodels(result, y, design):
+    ref = sm.OLS(y, design).fit()
+    c = result.coefficients
+    np.testing.assert_allclose(c["estimate"], ref.params, rtol=EXACT)
+    np.testing.assert_allclose(c["std_error"], ref.bse, rtol=EXACT)
+    ci = ref.conf_int(alpha=1 - result.level).to_numpy()
+    np.testing.assert_allclose(c[["ci_low", "ci_high"]].to_numpy(), ci, rtol=EXACT)
+    np.testing.assert_allclose(c["statistic"], ref.tvalues, rtol=EXACT)
+    np.testing.assert_allclose(result.fitted, ref.fittedvalues, rtol=EXACT)
+    assert result.fit["r_squared"] == pytest.approx(ref.rsquared, rel=EXACT)
+    assert result.fit["f_statistic"] == pytest.approx(ref.fvalue, rel=EXACT)
+    influence = ref.get_influence()
+    np.testing.assert_allclose(
+        result.diagnostics.cooks_distance, influence.cooks_distance[0], rtol=1e-7
+    )
+
+
+def test_qr_route_equals_the_statsmodels_default_on_the_site_data(site, linear):
+    data, design = _reference_design(site)
+    _same_as_statsmodels(linear, data.output_m2, design)
+    from statsmodels.stats.diagnostic import het_breuschpagan
+
+    lm, p, _, _ = het_breuschpagan(linear.residuals, design)
+    assert linear.diagnostics.heteroscedasticity.statistic == pytest.approx(lm, rel=EXACT)
+
+
+def test_qr_route_equals_the_statsmodels_default_on_collinear_columns():
+    rng = np.random.default_rng(3)
+    a = rng.normal(size=80)
+    df = pd.DataFrame({"a": a, "b": a + rng.normal(scale=0.05, size=80), "c": rng.normal(size=80)})
+    df["y"] = 1 + 2 * df.a + df.c + rng.normal(size=80)
+    result = regress(df, "y", ["a", "b", "c"], level=0.9)
+    design = pd.DataFrame({"intercept": 1.0, "a": df.a, "b": df.b, "c": df.c})
+    _same_as_statsmodels(result, df.y, design)
+
+
+def test_qr_route_equals_the_statsmodels_default_on_spread_residuals():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(1, 10, 200)
+    df = pd.DataFrame({"x": x, "y": 2 * x + rng.normal(scale=x, size=200)})
+    result = regress(df, "y", ["x"])
+    _same_as_statsmodels(result, df.y, pd.DataFrame({"intercept": 1.0, "x": df.x}))
+
+
+def test_blocks_give_the_same_fit(monkeypatch):
+    import kerteriz.regression as regression
+
+    rng = np.random.default_rng(9)
+    df = pd.DataFrame(rng.normal(size=(1000, 3)), columns=["a", "b", "c"])
+    df["g"] = rng.choice(["p", "q", "r"], 1000)
+    df["y"] = df.a - 2 * df.b + rng.normal(size=1000)
+    one = regress(df, "y", ["a", "b", "c", "g"])
+    monkeypatch.setattr(regression, "QR_BLOCK_ROWS", 70)
+    blocks = regress(df, "y", ["a", "b", "c", "g"])
+    pd.testing.assert_frame_equal(one.coefficients, blocks.coefficients, rtol=EXACT)
+    pd.testing.assert_series_equal(one.vif, blocks.vif, rtol=1e-10)
+    pd.testing.assert_series_equal(
+        one.diagnostics.cooks_distance, blocks.diagnostics.cooks_distance, rtol=1e-10
+    )
+
+
+def test_rank_deficient_design_keeps_the_minimum_norm_fit():
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"a": rng.normal(size=60)})
+    df["twice"] = 2 * df.a
+    df["y"] = 1 + df.a + rng.normal(size=60)
+    result = regress(df, "y", ["a", "twice"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # statsmodels warns of the rank deficiency
+        ref = sm.OLS(df.y, pd.DataFrame({"intercept": 1.0, "a": df.a, "twice": df.twice})).fit()
+    np.testing.assert_allclose(result.coefficients["estimate"], ref.params)
+    assert any("rank-deficient" in w for w in result.warnings)
+
+
+def test_logistic_influence_matches_statsmodels(site, logistic):
+    data, design = _reference_design(site)
+    y = (data.on_target == "yes").astype(float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glm = sm.GLM(y, design, family=sm.families.Binomial()).fit()
+    influence = glm.get_influence()
+    np.testing.assert_allclose(
+        logistic.diagnostics.cooks_distance, influence.cooks_distance[0], rtol=1e-6
+    )
+    from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+    values = design.to_numpy()
+    expected = [variance_inflation_factor(values, i) for i in range(1, values.shape[1])]
+    np.testing.assert_allclose(logistic.vif, expected, rtol=1e-10)
+
+
+# Memory limit of the large case: the table itself is 2e6 x 9 x 8 bytes = 137 MiB; the fit
+# may allocate at most 768 MiB more (the pseudo inverse route took about 1.1 GiB).
+LARGE_ROWS, LARGE_COLUMNS, LARGE_LIMIT = 2_000_000, 8, 768 * 2**20
+
+
+@pytest.mark.slow
+def test_large_regression_stays_within_its_memory_limit():
+    import tracemalloc
+
+    rng = np.random.default_rng(0)
+    xs = [f"x{i}" for i in range(LARGE_COLUMNS)]
+    df = pd.DataFrame(rng.normal(size=(LARGE_ROWS, LARGE_COLUMNS)), columns=xs)
+    df["y"] = df.sum(axis=1) + rng.normal(size=LARGE_ROWS)
+    tracemalloc.start()
+    try:
+        result = regress(df, "y", xs)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < LARGE_LIMIT, f"peak {peak / 2**20:.0f} MiB"
+    assert result.n == LARGE_ROWS
+    np.testing.assert_allclose(result.coefficients["estimate"], [0, *[1] * 8], atol=0.01)

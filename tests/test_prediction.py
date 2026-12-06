@@ -447,3 +447,132 @@ def test_missing_sklearn_raises_with_install_hint(monkeypatch):
     monkeypatch.setitem(sys.modules, "sklearn", None)
     with pytest.raises(ImportError, match=r"pip install kerteriz\[predict\]"):
         train(linear_data(50, 1), "y")
+
+
+# ---------------------------------------------------------------------------
+# Safe defaults on wide and large tables
+# ---------------------------------------------------------------------------
+
+
+def with_text_columns(n, seed):
+    """Linear data plus a date stored as text and a text column with 60 levels."""
+    df = linear_data(n, seed)
+    rng = np.random.default_rng(seed + 1)
+    days = rng.integers(0, 400, n)
+    df["day"] = (pd.Timestamp("2020-01-01") + pd.to_timedelta(days, "D")).strftime("%Y-%m-%d")
+    df["site"] = [f"s{i:02d}" for i in rng.integers(0, 60, n)]
+    return df
+
+
+def encoded_width(p, column):
+    names = p._model.named_steps["prepare"].get_feature_names_out()
+    return sum(1 for name in names if name.startswith(f"categorical__{column}_"))
+
+
+def test_default_selection_drops_dates_and_many_levels_with_reasons():
+    from kerteriz.prediction import MAX_LEVELS
+
+    assert MAX_LEVELS == 50
+    p = train(with_text_columns(400, 1), "y", seed=2, folds=3)
+    assert p.dropped == {"day": "date stored as text", "site": "60 levels, more than 50"}
+    assert p.features == ("a", "b", "c")
+    assert "day (date stored as text), site (60 levels, more than 50)" in p.text()
+
+
+def test_explicit_features_are_used_with_rare_levels_grouped():
+    from kerteriz.prediction import ENCODED_LEVELS
+
+    assert ENCODED_LEVELS == 20
+    p = train(with_text_columns(400, 1), "y", ["a", "day", "site"], seed=2, folds=3)
+    assert p.features == ("a", "day", "site") and p.dropped == {}
+    assert encoded_width(p, "day") == ENCODED_LEVELS
+    assert encoded_width(p, "site") == ENCODED_LEVELS
+    assert len(p.predict({"a": 0.1, "day": "2031-01-01", "site": "unseen"})) == 1
+
+
+def test_few_levels_are_encoded_one_column_each():
+    p = train(nonlinear(200, 3), "y", seed=4, folds=3)
+    assert encoded_width(p, "group") == 3
+
+
+@pytest.mark.parametrize(
+    ("values", "date"),
+    [
+        (["2021-03-04", "2021-03-05", None], True),
+        (["04/03/2021 10:00", "05/03/2021 11:30"], True),
+        (["a1", "b2", "c3"], False),
+        (["12", "13.5", "-4"], False),
+        (["north", "south"], False),
+    ],
+)
+def test_dates_stored_as_text_are_recognised(values, date):
+    from kerteriz.prediction import _looks_like_dates
+
+    assert _looks_like_dates(pd.Series(values, dtype=object).dropna()) is date
+
+
+def test_large_tables_train_on_a_recorded_reproducible_sample(tmp_path):
+    from kerteriz.prediction import TRAIN_ROWS
+
+    assert TRAIN_ROWS == 200_000
+    df = linear_data(300, 5)
+    p = train(df, "y", seed=6, folds=3, max_rows=120)
+    assert p.subsample == {"rows": 120, "of": 300, "seed": 6}
+    used = p.rows["training"].union(p.rows["test"])
+    assert len(used) == 120 and used.isin(df.index).all()
+    assert "Sample: 120 of the 300 rows with a target" in p.text()
+    again = train(df, "y", seed=6, folds=3, max_rows=120)
+    assert list(again.rows["training"]) == list(p.rows["training"])
+    pd.testing.assert_frame_equal(
+        again.comparison.drop(columns="fit_seconds"), p.comparison.drop(columns="fit_seconds")
+    )
+    p.save(tmp_path / "saved")
+    info = json.loads((tmp_path / "saved" / "info.json").read_text())
+    assert info["subsample"] == {"rows": 120, "of": 300, "seed": 6}
+    everything = train(df, "y", seed=6, folds=3, max_rows=None)
+    assert everything.subsample is None and len(everything.rows["test"]) == 60
+
+
+def test_classification_sample_is_stratified():
+    df = classes_data(600, 7, 3)
+    p = train(df, "label", seed=8, folds=3, max_rows=200)
+    used = df.loc[p.rows["training"].union(p.rows["test"]), "label"].value_counts(normalize=True)
+    share = df["label"].value_counts(normalize=True)
+    np.testing.assert_allclose(used.sort_index(), share.sort_index(), atol=0.01)
+
+
+def test_tables_within_the_limits_train_as_before():
+    df = linear_data(150, 9)
+    p, q = train(df, "y", seed=3, folds=3), train(df, "y", seed=3, folds=3, max_rows=None)
+    assert p.subsample is None and p.dropped == {}
+    pd.testing.assert_frame_equal(
+        p.comparison.drop(columns="fit_seconds"), q.comparison.drop(columns="fit_seconds")
+    )
+    assert p.test == q.test
+
+
+@pytest.mark.parametrize("bad", [10, 0, 2.5, True])
+def test_max_rows_is_checked(bad):
+    with pytest.raises(StatisticsError, match="max_rows"):
+        train(linear_data(100, 1), "y", max_rows=bad)
+
+
+def date_table(n, seed):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=n)
+    days = rng.integers(0, 4400, n)
+    when = (pd.Timestamp("2010-01-01") + pd.to_timedelta(days, "D")).strftime("%Y-%m-%d")
+    return pd.DataFrame({"x": x, "date": when, "y": 2 * x + rng.normal(size=n)})
+
+
+def test_a_table_with_a_date_column_trains_with_defaults():
+    p = train(date_table(3000, 11), "y", seed=1)
+    assert p.dropped == {"date": "date stored as text"} and p.features == ("x",)
+
+
+@pytest.mark.slow
+def test_a_large_table_with_a_date_column_trains_with_defaults():
+    p = train(date_table(125_000, 11), "y", seed=1)
+    assert p.dropped == {"date": "date stored as text"}
+    assert p.subsample is None and len(p.rows["test"]) == 25_000
+    assert p.test["r_squared"] > 0.7
