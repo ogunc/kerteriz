@@ -6,8 +6,9 @@ needs and the kerteriz wheel are plain files served from one place, and the page
 nothing from any other origin. Models and results never leave the browser.
 
 The screen has a model editor, as a form or as text, and a simulation with its results: build,
-write or open a model, see at once whether it is valid, run it and read the results. Later
-slices add sensitivity, reports, data files, decision trees and schedules (see
+write or open a model, see at once whether it is valid, run it and read the results: which
+inputs drive an output, whether the numbers have settled, and the report, tables, samples and
+charts as files. Later slices add data files, decision trees and schedules (see
 [ROADMAP.md](../ROADMAP.md)).
 
 ## Using the app
@@ -147,9 +148,42 @@ How the two views stay in step:
   while the text has comments, the page asks first; Cancel leaves the text as it was.
 
 **Results** opens when a run starts. While it runs it shows the time so far and a **Stop**
-button. Then it shows the run line (model, samples, method, seed, time), the answer to each
-probability question, the summary table of the inputs and outputs, and a chart of one
-variable, as a histogram or a cumulative curve, drawn by the engine.
+button. Then it shows the run line (model, samples, method, seed, time), the **Download**
+menu, the answer to each probability question and five sections. Each section is a headed
+region with a button that opens and closes it; an open section loads what it shows from the
+saved folder of the run, without simulating again. Summary and Distribution are open after a
+run; the others load when opened. A section that does not apply to the run (no uncertain
+input, a single variable) says why instead of showing an empty chart. Every chart has a
+caption that says what it shows and how to read it, a text alternative or its numbers in a
+table next to it, and an **SVG** button that saves it.
+
+- **Summary**: the table of the inputs and outputs (mean, std, min, the percentiles, max).
+  **Percentiles shown** picks the percentile columns.
+- **Distribution**: a histogram or cumulative curve of one variable, drawn by the engine. An
+  optional **Target value** draws a line at that value and gives the probability at or below
+  it and above it.
+- **Drivers**: for the chosen output, **From the samples** ranks the inputs by their rank
+  correlation with the output and their share of its variance (rank regression on the
+  samples, [sensitivity.md](sensitivity.md)), with the tornado of the samples: the mean of
+  the output where each input is in its lowest and its highest tenth. **One at a time** shows
+  the tornado and the spider chart of the model, each input moved alone with the others at
+  their medians, which leaves out how the inputs vary together. Variance based (Sobol) indices
+  are not offered: they need the SALib package, which the browser engine does not load; the
+  command line offers them.
+- **Relationship**: two variables chosen across and up, as a density of the samples (a scatter
+  in binned cells), with their rank correlation.
+- **Stability**: for the chosen output, the running mean as a chart, and one plain sentence
+  each for the mean and the 90th percentile: settled when it moved by at most the
+  **Tolerance** (1 % by default) over the last quarter of the run, or not settled, with a
+  suggestion of more samples.
+
+**Download** opens a menu (Enter, Space or Arrow Down; the arrow keys move, Escape closes)
+with **Report (HTML)**, the self contained report of the run, the same as `kerteriz report`
+gives ([reports.md](reports.md)); **Summary (CSV)**; **Samples (CSV)**, every sample of every
+input and output (when the file would be above about 10 MB, the page first gives the row
+count and offers to download only the first rows); and **Model (YAML)**, the text that ran.
+The files are made in the page and saved through the browser; nothing is sent anywhere. Their
+names carry the model name and the seed, such as `project_cost-seed1-report.html`.
 
 **Stop** cannot interrupt the engine in the middle of a computation, so it ends the engine and
 loads a new one: the page shows the loading progress again, and nothing of the stopped run is
@@ -206,11 +240,13 @@ The `stats`, `predict` and `sobol` extras are not loaded in this version.
 npm run lint        # ESLint and Prettier
 npm run typecheck   # TypeScript, strict
 npm test            # unit tests (Vitest)
-npm run e2e         # end to end test of dist/ in headless Chromium
+npm run e2e         # end to end tests of dist/ in headless Chromium, in parallel
 npm run format      # rewrite the files in Prettier's style
 ```
 
-The end to end test ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs two end to end tests at once, each
+with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
+The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
 visit opens the Form view; the draft survives a reload; a broken model shows the engine's error, marks its line and disables Run,
 and fixing it enables Run; a run of `project_cost` with seed 1 and the question
@@ -237,7 +273,16 @@ before it reads the text or the status. It
 fails if
 the page requests anything from another origin. It
 needs Chromium for Playwright (`npx playwright install chromium`) and `uv sync` in the
-repository root. The CI job `web` runs all of these.
+repository root.
+
+The second ([e2e/results.mjs](../web/e2e/results.mjs)) runs `project_cost` with seed 1 and
+checks the Results tab against the Python library on the same run: the top driver and its
+rank correlation, a swing of `material` one at a time that differs from the one from the
+samples, the probability below a target value, the rank correlation of two variables, the
+Stability sentence (settled at 10 000 samples, not settled at 50 with a tolerance of 0.1 %),
+and the downloads, through the menu used by keyboard: a report in one file with no reference
+to another origin, the samples CSV with every row and column, and an SVG that parses as XML.
+The CI job `web` runs all of these.
 
 ### Size and speed
 
@@ -245,13 +290,14 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 
 | What | Measured |
 |---|---|
-| The page itself (HTML, JavaScript, CSS) | 0.30 MB, 0.09 MB compressed |
+| The page itself (HTML, JavaScript, CSS) | 0.34 MB, 0.10 MB compressed |
 | The engine files | 48.0 MB, 40.2 MB compressed |
 | From opening the page to ready (download, start, install, imports) | about 12 to 21 s |
 | First simulation of `project_cost`, 10 000 samples, with its chart | about 1 s |
 | From a pause in typing to the validation answer (400 ms of it the pause) | about 0.5 to 0.8 s |
 | From a change in the Form view to the validation status (a model without data) | about 40 ms |
 | From a parameter edit to the updated preview (250 ms of it the pause) | about 0.3 s |
+| Opening a Results section of `project_cost`, 10 000 samples, to its charts | about 0.05 to 0.4 s |
 
 The browser caches the engine files, so a second visit skips the download.
 
