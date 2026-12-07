@@ -25,22 +25,16 @@ cd kerteriz
 uv sync --locked          # .venv with the package, every extra and the dev tools
 ```
 
-On Windows, in PowerShell, the same commands work. Two settings avoid known differences:
+On Windows, in PowerShell, the same commands work, and every check passes:
 
-```powershell
-git clone --config core.autocrlf=false https://github.com/ogunc/kerteriz.git
-cd kerteriz
-uv sync --locked
-```
-
-- `core.autocrlf=false` keeps the repository's LF line endings in the working copy. With
-  `true` (the default of many Git installations on Windows), Prettier reports every file of
-  `web/`, and one end to end test fails, most likely for the same reason (see the Windows
-  section of [ROADMAP.md](../ROADMAP.md)). In an existing clone, run
-  `git config core.autocrlf false`, then `git rm --cached -r -q . ; git reset --hard` to check
-  the files out again (this discards uncommitted changes).
-- A few tests create symbolic links, which an ordinary Windows account may not do; they fail
-  with WinError 1314. Turning on Developer Mode in the system settings allows it.
+- Line endings: `.gitattributes` checks every text file out with LF on every platform,
+  whatever `core.autocrlf` says, so Prettier and the end to end tests see the same files as on
+  Linux. A clone made before that rule may still hold CRLF files; with no uncommitted changes,
+  `git rm --cached -r -q . ; git reset --hard` checks them out again with LF.
+- Symbolic links: six tests (in `tests/test_mcp_server.py` and `tests/test_docs_cli.py`)
+  create one, which an ordinary Windows account may not do. Where a link cannot be made they
+  are skipped with that reason (`needs_symlinks` in `tests/platforms.py`); turning on Developer
+  Mode in the system settings lets them run. On Linux they always run.
 
 ## Python checks
 

@@ -57,6 +57,5 @@ one slice and marks it done here when it finishes.
 
 ## Windows
 
-- tests/test_mcp_server.py (4 tests) and tests/test_docs_cli.py (2 tests): `symlink_to` fails with WinError 1314 (creating a symbolic link needs a privilege an ordinary user lacks)
-- `npm run lint` in web/: Prettier reports 70 files, because a checkout with `core.autocrlf=true` has CRLF line endings
-- `npm run e2e` in web/, e2e/results.mjs: "the model download is not the text that ran", with the examples checked out with CRLF line endings
+No known failures: every check passes on a Windows checkout. See the Windows notes in
+[docs/development.md](docs/development.md#setting-up).
