@@ -27,6 +27,10 @@
 //   set in the grid, run with seed 1, gives in Python on the downloaded model an achieved rank
 //   correlation within 0.02 of the target; an impossible three input matrix shows the engine's
 //   message and adjust makes it run; renaming a correlated input keeps its pairs.
+// - input from estimates: 80, 100 and 150 offer a metalog card whose achieved values equal the
+//   Python library's; the percentiles of a normal distribution offer normal first; choosing a
+//   card fills the row and its preview shows the card's numbers; undo restores the input;
+//   limits that exclude the values show the message at the limit's field.
 //
 // Every request the page makes must go to the page's own origin.
 //
@@ -201,6 +205,23 @@ keys = ("mean", "std", "p5", "p50", "p95")
 print(json.dumps({**{k: d[k] for k in keys}, **{k + "Shown": commands.number(d[k]) for k in keys}}))
 `,
     JSON.stringify(distribution),
+  );
+}
+
+// what estimate_input gives in the repository's Python, and the 10th, 50th and 90th percentiles
+// of Normal(100, 15) as the text to type
+function estimateExpected(points) {
+  return python(
+    `
+import json, sys
+from kerteriz import commands, Normal
+given = json.loads(sys.stdin.read())
+d = commands.execute("estimate_input", points=given)
+normal = Normal(100, 15)
+typed = [repr(float(normal.ppf(q / 100))) for q in (10, 50, 90)]
+print(json.dumps({"matches": d["matches"], "normalTyped": typed}))
+`,
+    JSON.stringify(points),
   );
 }
 
@@ -814,6 +835,119 @@ async function main() {
       fail(`the pairs do not use the new name:\n${renamed}`);
     }
     console.log("renaming a correlated input keeps its pairs");
+
+    // 10. an input from estimates
+    await editor.fill(CORR_TEXT);
+    await answer("Valid model corr_model");
+    await showForm();
+    const skewed = estimateExpected([
+      [10, 80],
+      [50, 100],
+      [90, 150],
+    ]);
+    const estimateButton = rowOf("a").getByRole("button", { name: "From estimates for input a" });
+    await estimateButton.click();
+    const panel = rowOf("a").getByTestId("estimate-panel");
+    await panel.waitFor({ timeout: CHECK_TIMEOUT });
+    if ((await estimateButton.getAttribute("aria-expanded")) !== "true")
+      fail("the From estimates button does not say the panel is open");
+    const estimateValue = (words) => panel.getByRole("textbox", { name: words, exact: false });
+    const low = estimateValue("Low: only 1 in 10 cases is below this");
+    const middle = estimateValue("Middle: half the cases are below this");
+    const highValue = estimateValue("High: only 1 in 10 cases is above this");
+    if (!(await low.evaluate((field) => field === field.ownerDocument.activeElement)))
+      fail("the panel does not put the focus on its first value");
+    const cards = panel.getByTestId("estimate-card");
+    // the cards for the values typed: once the status names a count of matches
+    async function cardsFor(values) {
+      const at = Date.now();
+      await low.fill(values[0]);
+      await middle.fill(values[1]);
+      await highValue.fill(values[2]);
+      // "ready" only once the engine has answered for the values now in the fields
+      await panel
+        .locator('.estimate-results[data-state="ready"]')
+        .waitFor({ timeout: CHECK_TIMEOUT });
+      timings.estimateMs = Date.now() - at;
+      return cards.evaluateAll((all) =>
+        all.map((card) => ({
+          family: card.dataset.family,
+          achieved: card.dataset.achieved.split(",").map(Number),
+          mean: Number(card.dataset.mean),
+        })),
+      );
+    }
+    const skewedCards = await cardsFor(["80", "100", "150"]);
+    if (skewedCards.map((c) => c.family).join() !== skewed.matches.map((m) => m.family).join()) {
+      fail(`cards ${JSON.stringify(skewedCards)}, Python ${JSON.stringify(skewed.matches)}`);
+    }
+    const metalogCard = skewedCards.find((c) => c.family === "metalog");
+    const metalogWant = skewed.matches.find((m) => m.family === "metalog");
+    if (!metalogCard || !metalogWant) fail("no metalog card for 80, 100 and 150");
+    metalogWant.achieved.forEach((want, i) => {
+      if (Math.abs(metalogCard.achieved[i] - want) > 1e-9 * Math.abs(want)) {
+        fail(`metalog achieves ${metalogCard.achieved}, Python ${metalogWant.achieved}`);
+      }
+    });
+    const metalogButton = panel.getByRole("button", { name: /^Use Metalog: / });
+    if ((await metalogButton.count()) !== 1) fail("the metalog card is not a named button");
+    const notOffered = panel.getByTestId("not-offered");
+    await notOffered.locator("summary").click();
+    if (!(await notOffered.locator('[data-family="pert"]').textContent()).includes("misses by"))
+      fail("the families not offered do not say why");
+    console.log(
+      `80, 100 and 150 offer ${skewedCards.map((c) => c.family).join(", ")}, ` +
+        `achieved values equal to Python's (${timings.estimateMs} ms)`,
+    );
+
+    const normalCards = await cardsFor(skewed.normalTyped);
+    if (normalCards[0]?.family !== "normal")
+      fail(`the percentiles of a normal offer ${normalCards[0]?.family} first`);
+    const normalChosen = estimateExpected(
+      skewed.normalTyped.map((v, i) => [[10, 50, 90][i], Number(v)]),
+    ).matches[0].distribution;
+    const textBefore = await showText();
+    await showForm();
+    await estimateButton.click();
+    await cardsFor(skewed.normalTyped);
+    await inStep(() => panel.getByRole("button", { name: /^Use Normal: / }).click());
+    if (await panel.count()) fail("the panel stays open after a choice");
+    if (!(await estimateButton.evaluate((button) => button === button.ownerDocument.activeElement)))
+      fail("the focus does not return to the From estimates button");
+    const kind = await rowOf("a").getByRole("combobox", { name: "Kind", exact: true }).inputValue();
+    if (kind !== "normal") fail(`the row is ${kind} after choosing normal`);
+    await previewMatches("a", normalChosen);
+    if (Number(await numbersOf("a").getAttribute("data-mean")) !== normalCards[0].mean)
+      fail("the row's preview differs from the card's numbers");
+    console.log("choosing the normal card fills the row; its preview shows the card's numbers");
+
+    await inStep(() => page.getByRole("button", { name: "Undo", exact: true }).click());
+    const undone = parsedSections(textBefore, await showText(), ["inputs"]).inputs;
+    if (JSON.stringify(undone[0]) !== JSON.stringify(undone[1]))
+      fail(`undo did not restore the input: ${JSON.stringify(undone[1])}`);
+    await showForm();
+    console.log("undo restores the input as it was");
+
+    await estimateButton.click();
+    await low.fill("80");
+    await middle.fill("100");
+    await highValue.fill("150");
+    const below = panel.getByRole("textbox", { name: "Cannot be below", exact: true });
+    await below.fill("90");
+    const limitProblem = panel.getByTestId("estimate-problem");
+    await limitProblem.waitFor({ timeout: CHECK_TIMEOUT });
+    if (!(await limitProblem.textContent()).includes("cannot be below 90"))
+      fail(`unexpected limit message: ${await limitProblem.textContent()}`);
+    if (
+      !((await below.getAttribute("aria-describedby")) ?? "").includes(
+        await limitProblem.getAttribute("id"),
+      )
+    )
+      fail("the limit message is not tied to its field");
+    if (await cards.count()) fail("cards are shown for limits that exclude the values");
+    await below.press("Escape");
+    await panel.waitFor({ state: "detached", timeout: CHECK_TIMEOUT });
+    console.log("limits that exclude the values show the message at the field; Escape closes");
 
     const foreign = requests.filter((url) => {
       if (url.startsWith("data:") || url.startsWith("blob:")) return false;
