@@ -302,6 +302,18 @@ interface Engine {
   `validation` is what `validate` gives for that text: `valid` with `kind`, `name` and
   `counts`, or not `valid` with the `error` of its JSON error document. A document that is not
   a valid model still gets its text, so the form can keep editing it.
+- Two more serve the Results tab, on the folder a run is saved in (`save`), and are not on the
+  command line or the MCP server either: `export_samples` (`folder`, optional `columns` and
+  `limit`: the samples as CSV text in `csv`, with `rows` written, `total` rows in the result,
+  `columns` and `bytes`) and `convergence` (`folder`, `name`, `percentile` (90), `tolerance`
+  (0.01), `steps` (20): for the `mean` and the percentile, the running `table` of `n` and
+  `value`, the `final` value, `change`, the largest relative change over the last quarter of
+  the run, and `converged`, whether it is at most `tolerance`). `sensitivity`, `chart` and
+  `report` take the same folder and use its samples without simulating again; `chart` also
+  takes `target` (a histogram or cumulative curve marks the value and gives `target` with the
+  probability `below` and `above` it), `statistic` (of a convergence chart, such as `p90`) and
+  `one_at_a_time` (the tornado of the model in place of the one from the samples); a
+  `scatter` chart gives the achieved rank `correlation` of its two variables.
 - `onProgress` reports the load: a stage name (Loading Python, Loading packages, Installing
   kerteriz, Copying examples, Starting kerteriz), the fraction done, and the bytes downloaded
   of the total. If loading fails, `ready` rejects with an `EngineError`.

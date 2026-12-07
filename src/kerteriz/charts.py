@@ -825,13 +825,15 @@ def cumulative_chart(
     name: str,
     *,
     percentiles: Sequence[float] | None = (10, 50, 90),
+    target: float | None = None,
     title: str | None = None,
 ) -> Chart:
     """Cumulative probability of ``values``, drawn through its 101 percentiles, with a
-    labelled point at each of ``percentiles``."""
+    labelled point at each of ``percentiles`` and, with ``target``, a line at that value and
+    the probability on each side of it."""
     x = _values(values, name)
     q = _quantiles(x)
-    xs = _Linear(q, name)
+    xs = _Linear([*q, *([float(target)] if target is not None else [])], name)
     ys = _Linear([0, 1], "Probability of a value at or below", percent=True)
     frame = _Frame(title or f"Cumulative distribution of {name}", xs, ys)
     svg = frame.svg
@@ -843,6 +845,14 @@ def cumulative_chart(
         svg.text(xs(v) + 7, ys(p / 100) + 4, f"P{p:g} {format_number(v)}", "sm ha")
     data = pd.DataFrame({"percentile": QUANTILE_STEPS, "value": q})
     data.attrs.update(n=x.size, percentiles=dict(zip(qs, marks, strict=True)))
+    if target is not None:
+        target = float(target)
+        below = float(np.mean(x <= target))
+        px = xs(target)
+        svg.line(px, frame.top, px, ys(0), "ln s1 th")
+        svg.text(px - 6, frame.top + 12, f"P(≤) {format_percent(below)}", "b ha", "end")
+        svg.text(px + 6, frame.top + 12, f"P(>) {format_percent(1 - below)}", "b ha")
+        data.attrs.update(target=target, below=below, above=1 - below)
     return _chart(frame, data, "cumulative", f"cumulative distribution of {name}")
 
 

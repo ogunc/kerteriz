@@ -243,8 +243,10 @@ shows which inputs drive an output ([sensitivity.md](sensitivity.md)). `result` 
 simulates the file (model, schedule or tree) and ranks the inputs by rank regression on the
 samples; `tornado` moves each input of a model alone from its 10th to its 90th percentile;
 `sobol` computes variance based indices for a model with independent inputs (`-n` is then the
-base sample size, default 1024). JSON fields: `file`, `output`, `method`, `table` and, as they
-apply, `n`, `seed`, `evaluations`, `r_squared` and `r_squared_rank`.
+base sample size, default 1024). `FILE` may also be a folder saved by `simulate --save`:
+`result` then ranks the inputs on its samples without simulating again (no `-n` or `--seed`),
+and `tornado` and `sobol` use its `model.yaml`. JSON fields: `file`, `output`, `method`,
+`table` and, as they apply, `n`, `seed`, `evaluations`, `r_squared` and `r_squared_rank`.
 
 ```console
 $ kerteriz sensitivity examples/project_cost/model.yaml --output total --seed 1

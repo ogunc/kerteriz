@@ -911,6 +911,143 @@ def show(folder: str | Path, *, report: Report | None = None) -> dict[str, Any]:
     )
 
 
+def _saved_simulation(source: str | Path | None, content: str | None = None) -> Any:
+    """The saved simulation in folder ``source``, or ``None`` when ``source`` is not a
+    folder. A folder without ``samples.parquet`` is an error."""
+    if source is None or content is not None or not Path(source).is_dir():
+        return None
+    folder = Path(source)
+    if not (folder / "samples.parquet").is_file():
+        raise invalid(f"{folder} holds no saved simulation (samples.parquet)", "UnknownFolder")
+    with reading():
+        from kerteriz.simulation import Result
+
+        return Result.load(folder)
+
+
+def _saved_result(folder: str | Path) -> Any:
+    path = existing_folder(str(folder))
+    result = _saved_simulation(path)
+    assert result is not None
+    return result
+
+
+def export_samples(
+    folder: str | Path,
+    *,
+    columns: Sequence[str] | str | None = None,
+    limit: int | None = None,
+    output: str | Path | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """The samples of a saved simulation as CSV text: one row per sample, one column per
+    input and output (or only ``columns``, in that order), the first ``limit`` rows when
+    given. Written to ``output``, else returned as ``csv``. Gives ``rows`` (written) and
+    ``total`` (rows in the result), ``columns`` and ``bytes``."""
+    out = report or Report()
+    check_optional_int(limit, "limit", 1)
+    result = _saved_result(folder)
+    names = name_list(columns) if isinstance(columns, str) else columns
+    if names is not None:
+        names = [str(c) for c in names]
+        if not names:
+            raise invalid("columns must name at least one variable")
+        for name in names:
+            check_outputs(name, list(result.names), "variable")
+        if len(set(names)) != len(names):
+            raise invalid("columns names a variable twice")
+    else:
+        names = list(result.names)
+    total = result.n
+    frame = result.samples[names]
+    if limit is not None:
+        frame = frame.iloc[:limit]
+    text = frame.to_csv(index=False, lineterminator="\n")
+    document: dict[str, Any] = {
+        "folder": str(folder),
+        "columns": names,
+        "rows": len(frame),
+        "total": total,
+        "bytes": len(text.encode("utf-8")),
+        "output": None,
+    }
+    if output is not None:
+        document["output"] = _write(output, text)
+        out.print(f"samples: {len(frame)} of {total} rows, {len(names)} columns")
+        out.print(f"written: {document['output']}")
+    else:
+        out.artifact(text)
+        document["csv"] = text
+    return document
+
+
+def convergence(
+    folder: str | Path,
+    *,
+    name: str,
+    percentile: float = 90,
+    tolerance: float = 0.01,
+    steps: int = 20,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """Whether the mean and one percentile of a variable of a saved simulation have settled.
+
+    For the ``mean`` and ``p<percentile>``: the running value at ``steps`` sample counts
+    (``table``, rows of ``n`` and ``value``), the ``final`` value, ``change``, the largest
+    change over the last quarter of the run relative to the final value (absolute when the
+    final value is 0), and ``converged``, whether that change is at most ``tolerance``, as
+    :meth:`kerteriz.Result.is_converged` decides."""
+    import numpy as np
+
+    from kerteriz import statistics as stats
+
+    out = report or Report()
+    check_int(steps, "steps", 1)
+    if isinstance(percentile, bool) or not isinstance(percentile, int | float):
+        raise invalid(f"percentile must be a number, got {percentile!r}")
+    if not 0 < percentile < 100:
+        raise invalid(f"percentile must be between 0 and 100, got {percentile!r}")
+    if isinstance(tolerance, bool) or not isinstance(tolerance, int | float) or not tolerance > 0:
+        raise invalid(f"tolerance must be a number above 0, got {tolerance!r}")
+    result = _saved_result(folder)
+    check_outputs(name, list(result.names), "variable")
+    values = result.values(name)
+    statistics_out = []
+    for statistic in ("mean", f"p{percentile:g}"):
+        with reading():
+            table = stats.convergence(values, statistic, steps)
+            converged = stats.is_converged(values, statistic, tolerance, steps)
+        total = int(table["n"].iloc[-1])
+        tail = table.loc[table["n"] >= 0.75 * total, "value"].to_numpy()
+        final = float(tail[-1])
+        change: float | None = None
+        if np.all(np.isfinite(tail)):
+            diff = np.abs(tail - final)
+            change = float(np.max(diff / abs(final) if final != 0 else diff))
+        statistics_out.append(
+            {
+                "statistic": statistic,
+                "final": final,
+                "change": change,
+                "converged": converged,
+                "table": table,
+            }
+        )
+        out.print(
+            f"{name} {statistic}: {number(final)}, change over the last quarter "
+            f"{number(change)}, {'settled' if converged else 'not settled'} within "
+            f"{number(tolerance)}"
+        )
+    return {
+        "folder": str(folder),
+        "name": name,
+        "n": result.n,
+        "tolerance": float(tolerance),
+        "steps": steps,
+        "statistics": statistics_out,
+    }
+
+
 # ---------------------------------------------------------------------------
 # sensitivity, optimize
 # ---------------------------------------------------------------------------
@@ -927,17 +1064,34 @@ def sensitivity(
     seed: int | None = None,
     report: Report | None = None,
 ) -> dict[str, Any]:
-    """Which inputs drive an output: rank regression on a simulation, tornado or Sobol."""
+    """Which inputs drive an output: rank regression on a simulation, tornado or Sobol.
+
+    ``file`` may be a folder saved by ``simulate`` (``save``): ``result`` then uses its samples
+    without simulating again, and ``tornado`` and ``sobol`` its ``model.yaml``."""
     out = report or Report()
     check_choice(kind, SENSITIVITY_KINDS, "kind")
     check_optional_int(n, "n", 1)
     check_optional_int(seed, "seed", 0)
-    allowed = ("model", "schedule", "tree") if kind == "result" else ("model",)
-    file_kind, obj = load(file, allowed, content=content, base_dir=base_dir)
-    check_outputs(output, output_names(file_kind, obj))
+    saved = _saved_simulation(file, content)
+    if saved is not None:
+        if kind == "result" and (n is not None or seed is not None):
+            raise invalid("-n and --seed apply to model files, not a saved folder")
+        if kind != "result" and saved.model is None:
+            raise invalid(
+                f"--kind {kind} needs the model, and the folder {file} holds no model.yaml"
+            )
+        check_outputs(output, saved.output_names)
+        file_kind, obj = "model", saved.model
+    else:
+        allowed = ("model", "schedule", "tree") if kind == "result" else ("model",)
+        file_kind, obj = load(file, allowed, content=content, base_dir=base_dir)
+        check_outputs(output, output_names(file_kind, obj))
     document: dict[str, Any] = {"file": file, "output": output, "method": kind}
     if kind == "result":
-        result = simulate_file(file_kind, obj, n or DEFAULT_SAMPLES, "lhs", seed, "policy")
+        if saved is not None:
+            result = saved
+        else:
+            result = simulate_file(file_kind, obj, n or DEFAULT_SAMPLES, "lhs", seed, "policy")
         table = result.sensitivity(output)
         document.update(
             n=result.n,
@@ -1588,20 +1742,51 @@ def chart(
     n: int | None = None,
     seed: int | None = None,
     method: str = "lhs",
+    target: float | None = None,
+    statistic: str | None = None,
+    one_at_a_time: bool = False,
     report: Report | None = None,
 ) -> dict[str, Any]:
     """One chart of a saved result folder, or of a model, tree, diagram or schedule file (run
     as for :func:`report`), as SVG text: written to ``output``, else returned. ``name`` is
-    the variable of a simulation chart (``x,y`` for a scatter)."""
+    the variable of a simulation chart (``x,y`` for a scatter).
+
+    Options of the simulation charts: ``target``, a value marked on a histogram or a
+    cumulative curve with the probability on each side (also given as ``target`` with
+    ``value``, ``below`` and ``above``); ``statistic``, the running statistic of a
+    convergence chart (``mean``, ``std`` or a percentile such as ``p90``) or the statistic of
+    a tornado from the samples; ``one_at_a_time``, a tornado of the model, each input alone
+    from its P10 to its P90, in place of the tornado from the samples (needs the model, as a
+    spider chart does). A scatter chart also gives ``correlation``, the achieved rank
+    correlation of the two variables."""
     out = report or Report()
+    if target is not None and (
+        isinstance(target, bool) or not isinstance(target, int | float) or not math.isfinite(target)
+    ):
+        raise invalid(f"target must be a finite number, got {target!r}")
+    options: dict[str, Any] = {}
+    if target is not None:
+        if kind not in ("histogram", "cumulative"):
+            raise invalid("target applies to histogram and cumulative charts")
+        options["target"] = float(target)
+    if statistic is not None:
+        if kind not in ("convergence", "tornado") or one_at_a_time:
+            raise invalid("statistic applies to convergence charts and tornados of the samples")
+        options["statistic"] = str(statistic)
+    if one_at_a_time:
+        if kind != "tornado":
+            raise invalid("one_at_a_time applies to tornado charts")
+        options["method"] = "one_at_a_time"
     what, obj, _, _ = _analysis(source, content, base_dir, n, seed, method)
     kinds = CHART_KINDS[what]
     if what == "schedule":
         kinds = kinds + CHART_KINDS["simulation"]
     if kind not in kinds:
         raise invalid(f"a {what} has the chart kinds {', '.join(kinds)}; got {kind!r}")
+    if options and what not in ("simulation", "schedule"):
+        raise invalid(f"target, statistic and one_at_a_time apply to simulations, not a {what}")
     with reading():
-        made = _make_chart(what, obj, kind, name, title)
+        made = _make_chart(what, obj, kind, name, title, options)
     document: dict[str, Any] = {
         "source": source if source is not None else "content",
         "kind": kind,
@@ -1610,6 +1795,15 @@ def chart(
         "data": made.data,
         "output": None,
     }
+    if kind == "scatter" and "correlation" in made.data.attrs:
+        document["correlation"] = made.data.attrs["correlation"]
+    if target is not None:
+        attrs = made.data.attrs
+        document["target"] = {
+            "value": attrs["target"],
+            "below": attrs["below"],
+            "above": attrs["above"],
+        }
     if output is not None:
         document["output"] = _write(output, made.svg)
         out.print(f"chart: {made.title} ({kind}, {document['bytes']:,} bytes)")
@@ -1620,7 +1814,14 @@ def chart(
     return document
 
 
-def _make_chart(what: str, obj: Any, kind: str, name: str | None, title: str | None) -> Any:
+def _make_chart(
+    what: str,
+    obj: Any,
+    kind: str,
+    name: str | None,
+    title: str | None,
+    extra: Mapping[str, Any] | None = None,
+) -> Any:
     if name is not None and what not in ("simulation", "schedule"):
         raise invalid(f"--name applies to simulation charts, not to a {what}")
     if what == "simulation" and isinstance(obj, Path):
@@ -1655,7 +1856,7 @@ def _make_chart(what: str, obj: Any, kind: str, name: str | None, title: str | N
     if what == "schedule" and kind in CHART_KINDS["schedule"]:
         return obj.chart(kind, title=title)
     result = obj.result if what == "schedule" else obj
-    options: dict[str, Any] = {"title": title}
+    options: dict[str, Any] = {"title": title, **(extra or {})}
     if kind == "scatter":
         names = name_list(name) or []
         if len(names) != 2:
@@ -1699,6 +1900,9 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     "distribution_catalog": distribution_catalog,
     "preview_distribution": preview_distribution,
     "estimate_input": estimate_input,
+    # for the web app's results screen; not on the command line or the MCP server
+    "export_samples": export_samples,
+    "convergence": convergence,
 }
 
 
