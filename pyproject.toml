@@ -62,6 +62,12 @@ packages = ["src/kerteriz"]
 "docs" = "kerteriz/_data/docs"
 "examples" = "kerteriz/_data/examples"
 
+[tool.uv]
+# The uv versions that read and write uv.lock unchanged (see docs/development.md); another
+# version stops with an error instead of rewriting the lock. CI's setup-uv installs the newest
+# version in this range.
+required-version = ">=0.13.5,<0.14"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # slow tests repeat a property many times, or under every processor kernel; each has a fast

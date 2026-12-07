@@ -7,6 +7,12 @@ How to set up a working copy, run the checks CI runs, and build the web app loca
 - Git.
 - [uv](https://docs.astral.sh/uv/), which also installs the pinned Python (3.13, in
   `.python-version`).
+- uv 0.13, from 0.13.5 on. `required-version` in `pyproject.toml` says so, and another uv
+  stops with an error instead of rewriting `uv.lock`. CI's `astral-sh/setup-uv` installs the
+  newest uv in that range (0.13.13 when this was written). The lock file (format version 1,
+  revision 3) does not record which uv wrote it; `uv lock` with 0.13.5 leaves it byte for
+  byte, and CI's `uv sync --locked` with 0.13.13 accepts it. `uv self update` or the
+  installer brings uv into the range.
 - Node 22.12 or later with npm, for the web app and the browser runtime tests only.
 
 ## Setting up
