@@ -37,32 +37,28 @@
 // Writes e2e/output/screen.png, e2e/output/form.png and e2e/output/timings.json.
 
 import { execFileSync } from "node:child_process";
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { createServer } from "node:http";
-import { dirname, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { chromium } from "playwright";
+import {
+  CHECK_TIMEOUT,
+  checkBuild,
+  fail,
+  LOAD_TIMEOUT,
+  OUTPUT,
+  openPage,
+  PREFIX,
+  python,
+  ROOT,
+  RUN_TIMEOUT,
+  serve,
+} from "./helpers.mjs";
 
-const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const ROOT = resolve(WEB, "..");
-const DIST = join(WEB, "dist");
-const OUTPUT = join(WEB, "e2e", "output");
-const PREFIX = "/kerteriz/";
 const SAMPLES = 10000;
 const SEED = 1;
 const QUESTION = "total > 250";
 // enough for a run of tens of seconds, so Stop surely comes while it runs
 const LONG_RUN = 3_000_000;
-const LOAD_TIMEOUT = 240_000;
-const RUN_TIMEOUT = 120_000;
-const CHECK_TIMEOUT = 30_000;
 
 // the model the form test builds, and how it is run
 const FORM_MODEL = {
@@ -96,24 +92,6 @@ outputs:
 `;
 const TARGET = 0.6;
 
-const TYPES = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".css": "text/css",
-  ".json": "application/json",
-  ".svg": "image/svg+xml",
-  ".wasm": "application/wasm",
-  ".zip": "application/zip",
-  ".whl": "application/zip",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-};
-
-function fail(message) {
-  throw new Error(message);
-}
-
 // the mean of total and P(total > 250), and how the command line writes them, from the
 // repository's Python
 function expected() {
@@ -135,17 +113,6 @@ print(json.dumps({
     cwd: ROOT,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
-  });
-  return JSON.parse(out.trim().split("\n").pop());
-}
-
-// runs Python code from the repository with `input` on stdin, and returns its JSON output
-function python(code, input = "") {
-  const out = execFileSync("uv", ["run", "--no-sync", "python", "-c", code], {
-    cwd: ROOT,
-    encoding: "utf8",
-    input,
-    stdio: ["pipe", "pipe", "inherit"],
   });
   return JSON.parse(out.trim().split("\n").pop());
 }
@@ -241,41 +208,8 @@ print(json.dumps(float(result.correlation(names=["a", "b"]).loc["a", "b"])))
   );
 }
 
-function serve() {
-  const server = createServer((request, response) => {
-    const path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    if (!path.startsWith(PREFIX)) {
-      response.writeHead(404).end();
-      return;
-    }
-    let file = normalize(join(DIST, path.slice(PREFIX.length)));
-    if (!file.startsWith(DIST)) {
-      response.writeHead(403).end();
-      return;
-    }
-    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
-    if (!existsSync(file)) {
-      response.writeHead(404).end();
-      return;
-    }
-    response.writeHead(200, {
-      "content-type": TYPES[extname(file)] ?? "application/octet-stream",
-      "content-length": statSync(file).size,
-    });
-    createReadStream(file).pipe(response);
-  });
-  return new Promise((done) => {
-    server.listen(0, "127.0.0.1", () => {
-      done(server);
-    });
-  });
-}
-
 async function main() {
-  if (!existsSync(join(DIST, "index.html"))) fail("no build: run npm run build first");
-  if (!existsSync(join(DIST, "engine", "manifest.json"))) {
-    fail("the build has no engine files: run npm run engine, then npm run build");
-  }
+  checkBuild();
   const want = expected();
   console.log(
     `Python: mean of total ${want.mean} (shown as ${want.meanShown}), ` +
@@ -287,83 +221,11 @@ async function main() {
   const browser = await chromium.launch();
   const timings = {};
   try {
-    const context = await browser.newContext({
-      viewport: { width: 1200, height: 900 },
-      acceptDownloads: true,
-    });
-    const page = await context.newPage();
-    const requests = [];
-    const problems = [];
-    page.on("request", (request) => requests.push(request.url()));
-    page.on("worker", (worker) => {
-      worker.on("console", (message) => {
-        if (message.type() === "error") problems.push(`worker: ${message.text()}`);
-      });
-    });
-    page.on("console", (message) => {
-      if (message.type() === "error") problems.push(message.text());
-    });
-    page.on("pageerror", (error) => problems.push(error.message));
-    // a dialog is expected only where `dialogs.answers` holds the answer to give
-    const dialogs = { answers: [], seen: [] };
-    page.on("dialog", (dialog) => {
-      dialogs.seen.push(dialog.message());
-      const answer = dialogs.answers.shift();
-      if (answer === undefined) problems.push(`unexpected dialog: ${dialog.message()}`);
-      void (answer === true ? dialog.accept() : dialog.dismiss());
-    });
-
-    const editor = page.getByLabel("Model YAML", { exact: true });
-    const status = page.getByTestId("validation");
+    const { page, requests, dialogs, editor, status, whyNot, answer, inStep, ready, checkClean } =
+      await openPage(browser);
     const runButton = page.getByRole("button", { name: "Run", exact: true });
     const modelTab = page.getByRole("tab", { name: "Model" });
     const resultsTab = page.getByRole("tab", { name: /^Results/ });
-
-    async function whyNot(error) {
-      const alert = await page
-        .getByRole("alert")
-        .first()
-        .textContent({ timeout: 1000 })
-        .catch(() => null);
-      return `${alert ?? error.message}; ${problems.join("; ")}`;
-    }
-
-    // the validation answer for the text now: its status line, once no check is pending
-    async function answer(prefix, timeout = CHECK_TIMEOUT) {
-      await page
-        .locator('.validation[data-pending="false"]')
-        .filter({
-          has: page.getByTestId("validation").filter({ hasText: new RegExp(`^${prefix}`) }),
-        })
-        .waitFor({ timeout });
-      return (await status.textContent()).trim();
-    }
-
-    // makes a form edit and waits until the form is in step: the engine has answered the
-    // newest form change, so the text and the status line are those of the edit. Returns the
-    // status line. Every read of the text or the status after a form edit goes through this.
-    async function inStep(edit) {
-      const form = page.getByTestId("form-view");
-      const before = Number(await form.getAttribute("data-changes"));
-      await edit();
-      // the count only grows: a count other than before means this edit's change is made
-      await page
-        .locator(`[data-testid="form-view"][data-in-step="true"]:not([data-changes="${before}"])`)
-        .waitFor({ timeout: CHECK_TIMEOUT });
-      return (await status.textContent()).trim();
-    }
-    async function ready(what) {
-      const started = Date.now();
-      await editor.waitFor({ timeout: LOAD_TIMEOUT }).catch(async (error) => {
-        fail(`${what}: the engine did not get ready: ${await whyNot(error)}`);
-      });
-      await answer("Valid", LOAD_TIMEOUT).catch(async (error) => {
-        fail(
-          `${what}: the model is not valid: ${await status.textContent()}; ${await whyNot(error)}`,
-        );
-      });
-      return (Date.now() - started) / 1000;
-    }
 
     // 1. load: the project_cost example, valid, in the Form view on a first visit; the Text
     // view, once chosen, is remembered for the steps below
@@ -966,13 +828,8 @@ async function main() {
     await panel.waitFor({ state: "detached", timeout: CHECK_TIMEOUT });
     console.log("limits that exclude the values show the message at the field; Escape closes");
 
-    const foreign = requests.filter((url) => {
-      if (url.startsWith("data:") || url.startsWith("blob:")) return false;
-      return new URL(url).origin !== origin;
-    });
-    if (foreign.length) fail(`requests to another origin: ${foreign.join(", ")}`);
-    console.log(`${requests.length} requests, all to ${origin}`);
-    if (problems.length) fail(`errors in the page: ${problems.join("; ")}`);
+    const count = checkClean(origin);
+    console.log(`${count} requests, all to ${origin}`);
 
     writeFileSync(
       join(OUTPUT, "timings.json"),

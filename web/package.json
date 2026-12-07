@@ -19,7 +19,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "e2e": "node e2e/run.mjs"
+    "e2e": "node e2e/all.mjs"
   },
   "dependencies": {
     "react": "19.3.1",
