@@ -378,14 +378,20 @@ HTTP, so the screens do not change.
 ## Publish to GitHub Pages
 
 The workflow [Publish web app](../.github/workflows/pages.yml) builds the site with the engine
-files and publishes it to GitHub Pages. It runs only when started by hand. The repository
-owner does this once:
+files from a clean checkout, runs the web checks (lint, type check, unit tests) and the end to
+end tests on that build, and publishes it to GitHub Pages only when they all pass. It runs on
+every push to `main` that changes `web/`, `src/`, `examples/` or the workflow itself, and can
+be started by hand (**Actions**, **Publish web app**, **Run workflow**). Publishes run one at a
+time; a newer one waits for the one in progress instead of cancelling it.
 
-1. In the repository on GitHub, open **Settings**, then **Pages**.
-2. Under **Build and deployment**, set **Source** to **GitHub Actions**.
-3. Open **Actions**, choose **Publish web app** and click **Run workflow** on `main`.
-4. When it is done, the site's address is shown on the run's `deploy` job and in
-   **Settings**, **Pages**: `https://<owner>.github.io/<repository>/`.
+Pages must be enabled once, with GitHub Actions as the source, either in the repository's
+**Settings**, **Pages**, **Build and deployment**, **Source**: **GitHub Actions**, or with the
+GitHub command line:
 
-Run the workflow again to publish a newer version. The `github-pages` environment it creates
+```sh
+gh api --method POST repos/<owner>/<repository>/pages -f build_type=workflow
+```
+
+The site's address is shown on the run's `deploy` job and in **Settings**, **Pages**:
+`https://<owner>.github.io/<repository>/`. The `github-pages` environment the workflow uses
 allows deployments from the default branch only, unless its protection rules are changed.

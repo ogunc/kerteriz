@@ -1,14 +1,24 @@
 name: Publish web app
 
-# Builds the web app in web/ with the browser engine and publishes it to GitHub Pages.
-# Started by hand only (Actions, Publish web app, Run workflow): Pages must first be enabled
-# in the repository settings with GitHub Actions as the source; see docs/web.md.
+# Builds the web app in web/ with the browser engine from a clean checkout, runs the web checks
+# and the end to end tests on that build, and publishes it to GitHub Pages only when they pass.
+# Runs on every push to main that changes the app, the engine, the examples or this workflow,
+# and can be started by hand (Actions, Publish web app, Run workflow). Pages must be enabled
+# with GitHub Actions as the source; see docs/web.md.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "src/**"
+      - "examples/**"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# one publish at a time; a newer one waits instead of cancelling one half way
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -16,7 +26,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -36,21 +46,38 @@ jobs:
         with:
           python-version: "3.13"
 
+      # the end to end test computes the expected results with the repository's Python
+      - name: Install Python dependencies
+        run: uv sync --locked
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: ${{ steps.pins.outputs.node }}
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Install
         run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
 
       - name: Engine files
         run: npm run engine
 
       - name: Build
         run: npm run build
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: End to end test
+        run: npm run e2e
 
       - name: Upload the site
         uses: actions/upload-pages-artifact@v3
