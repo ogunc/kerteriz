@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from platforms import skip_module_in_browser
+from platforms import needs_symlinks, skip_module_in_browser
 
 skip_module_in_browser()
 
@@ -434,6 +434,7 @@ def _outside_paths(root: Path, outside: Path, name: str) -> list[str]:
     return [str(outside / name), f"../outside/{name}", f"link/{name}", f"link_{name}"]
 
 
+@needs_symlinks
 def test_reading_outside_the_root_is_refused(root, outside):
     server = create_server(root)
     for path in _outside_paths(root, outside, "secret.md"):
@@ -450,6 +451,7 @@ def test_reading_outside_the_root_is_refused(root, outside):
     assert all("secret" not in f["path"] for f in listed["files"])
 
 
+@needs_symlinks
 def test_writing_outside_the_root_is_refused(root, outside):
     server = create_server(root)
     for path in _outside_paths(root, outside, "secret.md"):
@@ -473,6 +475,7 @@ def test_writing_outside_the_root_is_refused(root, outside):
     assert sorted(p.name for p in outside.iterdir()) == ["history.csv", "model.yaml", "secret.md"]
 
 
+@needs_symlinks
 def test_model_data_outside_the_root_is_refused(root, outside):
     server = create_server(root)
     model = (root / "examples" / "project_cost" / "model.yaml").read_text(encoding="utf-8")
@@ -760,6 +763,7 @@ def test_report_and_chart_by_path_and_content(root):
     assert ok(call(server, "chart", {"path": "out/sim", "kind": "cumulative"}))["svg"]
 
 
+@needs_symlinks
 def test_report_and_chart_stay_inside_the_root(root, outside):
     server = create_server(root)
     tree = "examples/drill_or_not/tree.yaml"

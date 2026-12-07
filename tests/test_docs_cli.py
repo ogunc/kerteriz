@@ -26,6 +26,7 @@ import pytest
 
 from kerteriz.cli import main
 from locked_versions import matches_lock
+from platforms import needs_symlinks
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ["docs/cli.md", "README.md"]
@@ -134,6 +135,7 @@ def run(command: str, capsys) -> list[str]:
     "fitted", [False, pytest.param(True, marks=pytest.mark.slow)], ids=["quick", "all"]
 )
 @pytest.mark.parametrize("name", FILES)
+@needs_symlinks
 def test_documented_output_matches(name, fitted, tmp_path, monkeypatch, capsys):
     (tmp_path / "examples").symlink_to(ROOT / "examples", target_is_directory=True)
     (tmp_path / "tests").mkdir()
