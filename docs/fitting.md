@@ -204,8 +204,8 @@ returns those that match:
 from kerteriz import candidates_from_percentiles
 
 result = candidates_from_percentiles({10: 80, 50: 100, 90: 150}, lower=0)
-[c.family for c in result.matches]      # ['metalog']
-result.best                              # Metalog(coefficients=[4.605, 0.143, 0.104], lower=0.0)
+[c.family for c in result.matches]  # ['metalog']
+result.best  # Metalog(coefficients=[4.605, 0.143, 0.104], lower=0.0)
 for c in result.not_offered:
     print(c.family, c.kind, c.reason)
 # normal limits normal is unbounded, so it cannot respect the limit (lower 0)
