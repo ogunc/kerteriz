@@ -1,19 +1,31 @@
 // The Results tab: the run in progress with Stop, or the last run's results: the run line,
-// the probabilities, the summary table and a chart of one variable drawn by the engine.
+// the probabilities and the sections (summary, distribution, drivers, relationship and
+// stability), each loaded from the saved folder of the run when it is opened.
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { CommandDocument, Engine } from "../engine/engine";
 import { number } from "../format";
-import { latest } from "../latest";
+import {
+  SECTIONS,
+  START_OPEN,
+  toggleSection,
+  type Opened,
+  type RunShape,
+  type SectionKey,
+} from "../results";
 import { elapsed, type RunResult, type RunState } from "../run";
+import {
+  DistributionSection,
+  DriversSection,
+  RelationshipSection,
+  Section,
+  StabilitySection,
+  SummarySection,
+  type ChartTools,
+  type SummaryRow,
+} from "./ResultSections";
 
-/** The folder each run is saved in, for its charts. */
-export const RUN_FOLDER = "/home/pyodide/runs/latest";
-
-interface SummaryRow {
-  variable: string;
-  [column: string]: unknown;
-}
+export { RUN_FOLDER } from "./ResultSections";
 
 interface RunInfo {
   model?: string;
@@ -124,7 +136,30 @@ function Result({
     (document.probabilities ?? {}) as Record<string, number | null>,
   );
   const rows = (document.summary as SummaryRow[] | undefined) ?? [];
-  const variables = [...(run.outputs ?? []), ...(run.inputs ?? [])];
+  const inputs = run.inputs ?? [];
+  const outputs = run.outputs ?? [];
+  const variables = [...outputs, ...inputs];
+  const shape: RunShape = { inputs, outputs, n: run.n ?? 0 };
+  const [opened, setOpened] = useState<Opened>(START_OPEN);
+  const tools: ChartTools = () => null;
+
+  function section(key: SectionKey, title: string, body: ReactNode) {
+    return (
+      <Section
+        key={key}
+        sectionKey={key}
+        title={title}
+        open={opened[key]}
+        onToggle={() => {
+          setOpened((o) => toggleSection(o, key));
+        }}
+        run={shape}
+      >
+        {body}
+      </Section>
+    );
+  }
+
   return (
     <>
       <div className="run-head">
@@ -156,8 +191,6 @@ function Result({
           </ul>
         </section>
       )}
-      <SummaryTable rows={rows} />
-      {variables.length > 0 && <ChartView engine={engine} variables={variables} rows={rows} />}
       {document.warnings.length > 0 && (
         <ul className="warnings" aria-label="Warnings">
           {document.warnings.map((warning) => (
@@ -165,6 +198,47 @@ function Result({
           ))}
         </ul>
       )}
+      {SECTIONS.map(({ key, title }) => {
+        switch (key) {
+          case "summary":
+            return section(key, title, <SummarySection rows={rows} />);
+          case "distribution":
+            return section(
+              key,
+              title,
+              <DistributionSection
+                engine={engine}
+                variables={variables}
+                rows={rows}
+                tools={tools}
+              />,
+            );
+          case "drivers":
+            return section(
+              key,
+              title,
+              <DriversSection engine={engine} outputs={outputs} tools={tools} />,
+            );
+          case "relationship":
+            return section(
+              key,
+              title,
+              <RelationshipSection
+                engine={engine}
+                variables={variables}
+                inputs={inputs}
+                outputs={outputs}
+                tools={tools}
+              />,
+            );
+          case "stability":
+            return section(
+              key,
+              title,
+              <StabilitySection engine={engine} outputs={outputs} n={shape.n} tools={tools} />,
+            );
+        }
+      })}
     </>
   );
 }
@@ -176,173 +250,5 @@ function RunLine({ document, seconds }: { document: CommandDocument; seconds: nu
       <strong>{run.model}</strong>: {run.n} samples, method {run.method}, seed {run.seed}{" "}
       <span className="muted">({seconds.toFixed(2)} s)</span>
     </p>
-  );
-}
-
-const PERCENTILE = /^p\d+(\.\d+)?$/;
-
-function SummaryTable({ rows }: { rows: SummaryRow[] }) {
-  const first = rows[0];
-  if (!first) return null;
-  // the columns a person reads first, as the command line shows them
-  const columns = [
-    "mean",
-    "std",
-    "min",
-    ...Object.keys(first).filter((c) => PERCENTILE.test(c)),
-    "max",
-  ].filter((c) => c in first);
-  return (
-    <div className="table-wrap" role="region" aria-label="Summary table" tabIndex={0}>
-      <table className="summary">
-        <caption>Summary of the inputs and outputs</caption>
-        <thead>
-          <tr>
-            <th scope="col">variable</th>
-            {columns.map((column) => (
-              <th scope="col" key={column}>
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.variable}>
-              <th scope="row">{row.variable}</th>
-              {columns.map((column) => (
-                <td key={column} data-column={column} title={String(row[column])}>
-                  {number(row[column])}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-const CHART_KINDS = [
-  { value: "histogram", label: "Histogram" },
-  { value: "cumulative", label: "Cumulative curve" },
-] as const;
-
-type ChartKind = (typeof CHART_KINDS)[number]["value"];
-
-type Drawn =
-  | { state: "drawing" }
-  | { state: "drawn"; svg: string; kind: ChartKind; variable: string }
-  | { state: "failed"; message: string };
-
-function ChartView({
-  engine,
-  variables,
-  rows,
-}: {
-  engine: Engine | undefined;
-  variables: string[];
-  rows: SummaryRow[];
-}) {
-  const id = useId();
-  const [variable, setVariable] = useState(variables[0] ?? "");
-  const [kind, setKind] = useState<ChartKind>("histogram");
-  const [drawn, setDrawn] = useState<Drawn>({ state: "drawing" });
-  const requests = useRef(latest());
-
-  useEffect(() => {
-    if (!engine || variable === "") return;
-    const isLatest = requests.current.start();
-    engine.execute("chart", { source: RUN_FOLDER, kind, name: variable }).then(
-      (chart) => {
-        if (!isLatest()) return;
-        if (typeof chart.svg === "string") {
-          setDrawn({ state: "drawn", svg: chart.svg, kind, variable });
-        } else setDrawn({ state: "failed", message: "the engine returned no chart" });
-      },
-      (error: unknown) => {
-        if (!isLatest()) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setDrawn({ state: "failed", message });
-      },
-    );
-    return () => {
-      setDrawn({ state: "drawing" });
-    };
-  }, [engine, kind, variable]);
-
-  const row = rows.find((r) => r.variable === variable);
-  const label = kind === "histogram" ? "Histogram" : "Cumulative curve";
-  const text = row
-    ? `${label} of ${variable}: mean ${number(row.mean)}, 5th percentile ${number(row.p5)}, ` +
-      `median ${number(row.p50)}, 95th percentile ${number(row.p95)}, ` +
-      `from ${number(row.min)} to ${number(row.max)}.`
-    : `${label} of ${variable}.`;
-
-  return (
-    <section className="chart-area" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>Chart</h2>
-      <div className="controls">
-        <div className="field">
-          <label htmlFor={`${id}-variable`}>Variable</label>
-          <select
-            id={`${id}-variable`}
-            value={variable}
-            onChange={(event) => {
-              setVariable(event.target.value);
-            }}
-          >
-            {variables.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <fieldset className="field chart-kind">
-          <legend>Chart</legend>
-          <div className="inline">
-            {CHART_KINDS.map((option) => (
-              <label key={option.value} className="choice">
-                <input
-                  type="radio"
-                  name={`${id}-kind`}
-                  value={option.value}
-                  checked={kind === option.value}
-                  onChange={() => {
-                    setKind(option.value);
-                  }}
-                />
-                {option.label}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      </div>
-      <figure
-        className="chart"
-        aria-labelledby={`${id}-caption`}
-        aria-busy={drawn.state === "drawing"}
-      >
-        {drawn.state === "drawn" && (
-          // the engine's own SVG; the caption below is its text alternative
-          <div
-            className="chart-svg"
-            data-testid="chart"
-            data-kind={drawn.kind}
-            data-variable={drawn.variable}
-            aria-hidden="true"
-            dangerouslySetInnerHTML={{ __html: drawn.svg }}
-          />
-        )}
-        {drawn.state === "drawing" && <p className="muted">Drawing the chart…</p>}
-        {drawn.state === "failed" && (
-          <p className="error-text" role="alert">
-            The chart failed: {drawn.message}
-          </p>
-        )}
-        <figcaption id={`${id}-caption`}>{text}</figcaption>
-      </figure>
-    </section>
   );
 }

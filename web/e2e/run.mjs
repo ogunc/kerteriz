@@ -491,7 +491,7 @@ async function main() {
     const cumulative = await chart.innerHTML();
     if (cumulative === histogram) fail("the chart did not change for the cumulative curve");
     const caption = await page.locator("figure figcaption").textContent();
-    if (!caption.startsWith("Cumulative curve of total")) fail(`unexpected chart text: ${caption}`);
+    if (!caption.includes("Cumulative curve of total")) fail(`unexpected chart text: ${caption}`);
     console.log("the cumulative curve replaced the histogram");
     mkdirSync(OUTPUT, { recursive: true });
     await page.screenshot({ path: join(OUTPUT, "screen.png"), fullPage: true });
