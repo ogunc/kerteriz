@@ -295,8 +295,9 @@ interface Engine {
   or std that is infinite, which is then `null`, and `svg`, the compact chart of
   `Distribution.chart`; parameters that make no distribution are an error) and
   `estimate_input` (`points` as `[percentile, value]` pairs, optional `lower` and `upper`: the
-  `matches`, each with its `distribution`, `achieved` values, `miss` and `preview`, and the
-  families `not_offered` with their `reason`; see
+  `matches`, each with its `distribution`, `achieved` values, `miss` and `preview`, the
+  `close` matches with the same fields, and the families `not_offered` with their `reason`;
+  see
   [fitting.md](fitting.md#candidates-from-estimates)).
   `validation` is what `validate` gives for that text: `valid` with `kind`, `name` and
   `counts`, or not `valid` with the `error` of its JSON error document. A document that is not
