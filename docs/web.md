@@ -67,6 +67,8 @@ The form builds a model without writing YAML:
   the preview says so instead, or gives the engine's message, and the field it names is
   described by it. For screen readers the chart is an image whose text alternative gives the
   range and the numbers. Fixed numbers have no preview.
+- **From estimates**: an input row's **From estimates** button opens a panel in the row (see
+  [Defining an input from estimates](#defining-an-input-from-estimates)).
 - **Correlations**: rank correlations between uncertain inputs (see
   [correlation.md](correlation.md)), after Inputs. A grid has the uncertain inputs as rows and
   columns: the cells above the diagonal take a value from -1 to 1, the lower half mirrors them
@@ -91,6 +93,30 @@ The form builds a model without writing YAML:
   name not used by another row of the same section; Escape puts the old name back. Renaming an
   input or output that formulas use asks whether to rename it in those formulas too, as a whole
   word (`a` in `a + ab` becomes `x + ab`).
+
+### Defining an input from estimates
+
+When you do not know which distribution an input follows, but can say what is likely, open
+**From estimates** in its row. The panel opens inside the row, takes the focus to its first
+value and closes with **Close** or Escape.
+
+- Three rows ask for a **low**, a **middle** and a **high** value, with the percentiles 10, 50
+  and 90 already filled in. Each value is labelled in plain words: low, only 1 in 10 cases is
+  below this; middle, half the cases are below this; high, only 1 in 10 cases is above this.
+  Change a percentile to say how sure you are (5 for 1 in 20), remove a row or add rows, up
+  to five. The percentiles must increase down the rows and the values with them.
+- **Cannot be below** and **Cannot be above** are optional hard limits, such as 0 for a cost
+  or 1 for a share. They must lie outside the values.
+- As the fields are filled, the engine (`estimate_input`, see
+  [Candidates from estimates](fitting.md#candidates-from-estimates)) tries every family that
+  can match and lists the matches as cards, the best first: the family's name and one line
+  description, its compact chart, its mean and, next to each value you gave, the value it
+  achieves. A message about a field is shown under it and tied to it for screen readers.
+- **Not offered** lists, collapsed, the families that do not match, each with its reason (such
+  as how far its closest fit misses, or that it cannot respect a limit). When nothing matches,
+  the panel says so: widen the limits, or check that the values increase from low to high.
+- Choosing a card sets the input's kind and parameters and closes the panel. It is one
+  **Undo** step. The estimates themselves are not stored in the model.
 
 What stays in the Text view:
 
@@ -197,7 +223,13 @@ sections, and shows its pair in the correlation grid. Then a PERT input shows th
 numbers Python gives, changing `high` changes them, and an invalid `mode` shows the reason; one
 correlation set in the grid and run with seed 1 gives, in Python on the downloaded model, an
 achieved rank correlation within 0.02 of the target; an impossible three input matrix shows the
-engine's message and Adjust makes it run; and renaming a correlated input keeps its pair. It
+engine's message and Adjust makes it run; and renaming a correlated input keeps its pair.
+From estimates, 80, 100 and 150 offer a metalog card whose achieved values equal Python's;
+the percentiles of a normal distribution offer normal first; choosing that card fills the row
+with a preview of the same numbers, undo restores the input, and limits that exclude the
+values show the message at their field. After each form edit the test waits until the form is
+in step (the form's `data-in-step` attribute: the engine has answered the newest change)
+before it reads the text or the status. It
 fails if
 the page requests anything from another origin. It
 needs Chromium for Playwright (`npx playwright install chromium`) and `uv sync` in the
@@ -249,7 +281,7 @@ interface Engine {
   screens validate and run the editor's text with `content` and `base_dir:
   "/home/pyodide/models"` (`MODEL_FOLDER` in [protocol.ts](../web/src/engine/protocol.ts)),
   a folder the worker fills with the data files of the example models.
-- Four commands serve the Form view and are not on the command line or the MCP server:
+- Five commands serve the Form view and are not on the command line or the MCP server:
   `model_to_document` (`content`, `base_dir`: the dict form as `document`, `has_comments`
   and `validation`), `model_from_document` (`document`, `base_dir`: the text as `content`,
   written as `Model.to_yaml` writes it, and `validation`), `distribution_catalog` (the
@@ -257,7 +289,11 @@ interface Engine {
   `preview_distribution` (`distribution`, a distribution dict: its `mean`, `std`, `p5`, `p50`,
   `p95`, its `support` as `lower` and `upper`, `null` where unbounded, `infinite` naming a mean
   or std that is infinite, which is then `null`, and `svg`, the compact chart of
-  `Distribution.chart`; parameters that make no distribution are an error).
+  `Distribution.chart`; parameters that make no distribution are an error) and
+  `estimate_input` (`points` as `[percentile, value]` pairs, optional `lower` and `upper`: the
+  `matches`, each with its `distribution`, `achieved` values, `miss` and `preview`, and the
+  families `not_offered` with their `reason`; see
+  [fitting.md](fitting.md#candidates-from-estimates)).
   `validation` is what `validate` gives for that text: `valid` with `kind`, `name` and
   `counts`, or not `valid` with the `error` of its JSON error document. A document that is not
   a valid model still gets its text, so the form can keep editing it.

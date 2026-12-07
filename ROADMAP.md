@@ -36,7 +36,8 @@ one slice and marks it done here when it finishes.
 - [x] S15b-2 Model editor and simulation screen
 - [x] S15b-2b Form based model editor
 - [x] S15b-2c Distribution preview and correlation form
-- [ ] S15b-2d Input from estimates (percentiles to a distribution)
+- [x] S15b-2d Input from estimates (percentiles to a distribution)
+  - [ ] Fit triangular and PERT within hard limits (now offered only when their free fit is inside)
 - [ ] S15b-3 Results: sensitivity, charts, report download
 - [ ] S15b-4 Data files and fitting
 - [ ] S15b-5 Decision trees and schedules

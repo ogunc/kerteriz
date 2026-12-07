@@ -195,6 +195,54 @@ labour = fit_percentiles({10: 80, 50: 100, 90: 150}, "metalog", lower=0)
 - The tails beyond the outermost points follow from the formula, not from the estimate: ask for
   a 5th and 95th percentile too when the tails matter.
 
+## Candidates from estimates
+
+When it is not clear which family to use, `candidates_from_percentiles` tries all of them and
+returns those that match:
+
+```python
+from kerteriz import candidates_from_percentiles
+
+result = candidates_from_percentiles({10: 80, 50: 100, 90: 150}, lower=0)
+[c.family for c in result.matches]      # ['metalog']
+result.best                              # Metalog(coefficients=[4.605, 0.143, 0.104], lower=0.0)
+for c in result.not_offered:
+    print(c.family, c.kind, c.reason)
+# normal limits normal is unbounded, so it cannot respect the limit (lower 0)
+# lognormal no_match the closest lognormal misses by 8.5% of the spread, more than 1%: ...
+```
+
+`candidates_from_percentiles(points, lower=None, upper=None, tolerance=0.01)`:
+
+- `points` maps percentiles to values, as for `fit_percentiles`, or is a sequence of
+  `(percentile, value)` pairs. Give at least 2 points; `triangular` and `pert` need 3 and are
+  not offered with fewer (kind `points`).
+- `lower` and `upper` are optional hard limits and must lie outside the range of the values.
+  Every family of `fit_percentiles` is tried that can respect them: `normal` only without
+  limits; `lognormal`, `gamma` and `weibull` only when the values are positive, without
+  `upper` and with no `lower` above 0; `beta` only with both limits, as its fixed range;
+  `triangular` and `pert` when their fitted range lies within the limits; `metalog` always, in
+  its bounded form with the limits. The others are not offered (kind `limits`).
+- A family matches when its least squares fit misses no point by more than `tolerance` times
+  the spread of the values. A family whose closest fit misses more is not offered (kind
+  `no_match`, with the closest fit's `achieved` values and `miss`); one that cannot go through
+  the points at all, such as an infeasible metalog, has kind `infeasible`.
+- The result is a `Candidates` object: `matches`, ordered with the classic families before
+  `metalog`, fewer parameters first, then the smaller miss; `not_offered`, each with its
+  `reason`; `best`, the first match or `None`; and the checked `percentiles`, `values`,
+  `lower` and `upper`. Each `Candidate` has its `family`, `parameters` (the number of free
+  parameters), `distribution`, `achieved` (its values at the requested percentiles) and `miss`
+  (the largest miss as a fraction of the spread).
+- Invalid estimates raise `ValueError`: fewer than 2 points, a percentile given twice or not
+  strictly between 0 and 100, values that do not increase with the percentile, or a limit
+  inside the range of the values.
+
+For `{10: 80, 50: 100, 90: 150}` without limits only the metalog matches
+(`coefficients=[100.0, 15.93, 17.07]`); PERT comes closest of the others, missing by 1.7 % of
+the spread. With `lower=0` the metalog is the log metalog shown above, and `normal` is not
+offered because it is unbounded. The web app's estimate panel uses this function through the
+`estimate_input` command (see [web.md](web.md#defining-an-input-from-estimates)).
+
 ## The fit input type
 
 A model input can point at a data column and take the best fit when the model is loaded:
