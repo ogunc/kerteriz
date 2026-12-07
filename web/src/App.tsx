@@ -149,6 +149,7 @@ export function App({
     const started = performance.now();
     dispatch({ type: "start", id, at: started });
     setTab("results");
+    const ran = text;
     engine
       .execute("simulate", {
         content: text,
@@ -159,7 +160,7 @@ export function App({
       .then(
         (document) => {
           const seconds = (performance.now() - started) / 1000;
-          dispatch({ type: "finish", id, result: { document, seconds } });
+          dispatch({ type: "finish", id, result: { document, seconds, text: ran } });
         },
         (error: unknown) => {
           const { type, message } = asEngineError(error);

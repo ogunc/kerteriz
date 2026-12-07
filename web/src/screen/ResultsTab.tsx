@@ -14,6 +14,7 @@ import {
   type SectionKey,
 } from "../results";
 import { elapsed, type RunResult, type RunState } from "../run";
+import { DownloadMenu, SvgButton } from "./DownloadMenu";
 import {
   DistributionSection,
   DriversSection,
@@ -141,7 +142,9 @@ function Result({
   const variables = [...outputs, ...inputs];
   const shape: RunShape = { inputs, outputs, n: run.n ?? 0 };
   const [opened, setOpened] = useState<Opened>(START_OPEN);
-  const tools: ChartTools = () => null;
+  const tools: ChartTools = (svg, what) => (
+    <SvgButton svg={svg} what={what} model={run.model} seed={run.seed} />
+  );
 
   function section(key: SectionKey, title: string, body: ReactNode) {
     return (
@@ -164,6 +167,17 @@ function Result({
     <>
       <div className="run-head">
         <RunLine document={document} seconds={result.seconds} />
+        <DownloadMenu
+          context={{
+            engine,
+            model: run.model,
+            seed: run.seed,
+            rows: run.n ?? 0,
+            columns: variables.length,
+            summary: rows,
+            text: result.text,
+          }}
+        />
         {run.seed !== undefined && (
           <button
             type="button"

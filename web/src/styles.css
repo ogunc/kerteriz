@@ -1075,3 +1075,59 @@ input.question {
 .not-applicable {
   margin: 0;
 }
+
+/* the Download menu and the chart buttons */
+.download {
+  position: relative;
+}
+
+.download-menu {
+  position: absolute;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 13rem;
+  margin-top: 0.25rem;
+  padding: 0.25rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+}
+
+.download-menu button {
+  margin: 0;
+  text-align: left;
+  font-weight: 400;
+  color: var(--fg);
+  background: none;
+  border: 0;
+}
+
+.download-menu button:hover,
+.download-menu button:focus-visible {
+  background: var(--line);
+}
+
+.download-status:empty {
+  display: none;
+}
+
+.large-samples {
+  max-width: 40rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.large-samples button {
+  margin-top: 1.75rem;
+}
+
+button.small-button {
+  margin: 0;
+  min-height: 2rem;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.8125rem;
+}

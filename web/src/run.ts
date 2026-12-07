@@ -61,6 +61,8 @@ export function parseSettings(settings: RunSettings): Parsed {
 export interface RunResult {
   document: CommandDocument;
   seconds: number;
+  /** the model text that was run, for its download */
+  text?: string;
 }
 
 export interface RunError {
