@@ -46,6 +46,7 @@ one slice and marks it done here when it finishes.
 - [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import
 - [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)
+- [x] Housekeeping: removed merged branches, made the web app publish on every change to main, updated the workflow actions, prepared the 0.1.0 release and added developer notes
 
 ## Working rules
 
