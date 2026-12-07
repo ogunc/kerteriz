@@ -6,6 +6,12 @@
 </p>
 
 <p align="center">
+  <a href="https://ogunc.github.io/kerteriz/">Open the web app</a>
+  &nbsp;
+  <a href="https://github.com/ogunc/kerteriz/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/ogunc/kerteriz/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+</p>
+
+<p align="center">
   <img alt="Histogram of a simulated project cost with the share above a target" src="docs/images/histogram.svg" width="32%">
   <img alt="Tornado of the inputs that drive the project cost" src="docs/images/tornado.svg" width="32%">
   <img alt="Baseline and P80 bars of a project schedule" src="docs/images/schedule_bars.svg" width="32%">
