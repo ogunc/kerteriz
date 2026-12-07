@@ -4,7 +4,7 @@
 // to its dict form through the engine (model_to_document); each change makes a new document,
 // which the engine writes back as text (model_from_document), together with its validation.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { EngineError, type Engine } from "../engine/engine";
 import { MODEL_FOLDER } from "../engine/protocol";
 import {
@@ -41,6 +41,7 @@ import type { Validation, ValidationAnswer } from "../validation";
 import { ids, NameField, ValueField } from "./FormFields";
 import { DistributionPreview, usePreview } from "./Preview";
 import { CorrelationsForm } from "./CorrelationsForm";
+import { EstimatePanel } from "./EstimatePanel";
 import {
   dropQuestion,
   isCorrelationMessage,
@@ -99,6 +100,8 @@ export function FormView({
   const written = useRef<string | undefined>(undefined);
   const reads = useRef(latest());
   const focusAfter = useRef<string | undefined>(undefined);
+  // the input whose "From estimates" panel is open
+  const [estimating, setEstimating] = useState<string>();
   const textOut = useRef(onText);
   useEffect(() => {
     textOut.current = onText;
@@ -199,12 +202,13 @@ export function FormView({
   const current = engine;
 
   /** Applies a change: asks first when it would remove the text's comments. Changes with the
-   * same `key` (one field's keystrokes) make one undo step. */
-  function change(next: ModelDocument, key?: string) {
-    if (loaded.state !== "ready") return;
-    if (loaded.comments && !confirm(COMMENT_QUESTION)) return;
+   * same `key` (one field's keystrokes) make one undo step. Returns whether it was made. */
+  function change(next: ModelDocument, key?: string): boolean {
+    if (loaded.state !== "ready") return false;
+    if (loaded.comments && !confirm(COMMENT_QUESTION)) return false;
     setLoaded({ state: "ready", history: record(history, next, key), comments: false });
     queueFor(current).submit(next);
+    return true;
   }
 
   function travel(to: History<ModelDocument>) {
@@ -271,8 +275,8 @@ export function FormView({
     return next;
   }
 
-  function setInputs(rows: InputRow[], base: ModelDocument = doc, key?: string) {
-    change(withInputs(base, rows), key);
+  function setInputs(rows: InputRow[], base: ModelDocument = doc, key?: string): boolean {
+    return change(withInputs(base, rows), key);
   }
 
   function setOutputs(rows: OutputRow[], base: ModelDocument = doc, key?: string) {
@@ -488,6 +492,23 @@ export function FormView({
                   </div>
                   <RowActions
                     id={rowId}
+                    first={
+                      kind.kind === "other" ? undefined : (
+                        <button
+                          id={`${rowId}-estimate`}
+                          type="button"
+                          className="secondary"
+                          aria-label={`From estimates for input ${row.name}`}
+                          aria-expanded={estimating === row.name}
+                          aria-controls={estimating === row.name ? `${rowId}-estimates` : undefined}
+                          onClick={() => {
+                            setEstimating(estimating === row.name ? undefined : row.name);
+                          }}
+                        >
+                          From estimates
+                        </button>
+                      )
+                    }
                     what={`input ${row.name}`}
                     index={index}
                     count={inputs.length}
@@ -519,6 +540,27 @@ export function FormView({
                       );
                     }}
                   />
+                  {estimating === row.name && kind.kind !== "other" && (
+                    <EstimatePanel
+                      id={`${rowId}-estimates`}
+                      engine={current}
+                      catalog={catalog}
+                      inputName={row.name}
+                      onChoose={(distribution) => {
+                        // one change, so one undo step; the panel stays open if it is cancelled
+                        const made = setInputs(
+                          inputs.map((r, i) => (i === index ? { ...r, value: distribution } : r)),
+                        );
+                        if (!made) return;
+                        focusAfter.current = `${rowId}-estimate`;
+                        setEstimating(undefined);
+                      }}
+                      onClose={() => {
+                        focusAfter.current = `${rowId}-estimate`;
+                        setEstimating(undefined);
+                      }}
+                    />
+                  )}
                 </li>
               );
             })}
@@ -871,6 +913,7 @@ function ReadOnlyInput({ id, row, reason }: { id: string; row: InputRow; reason:
 
 function RowActions({
   id,
+  first,
   what,
   index,
   count,
@@ -879,6 +922,8 @@ function RowActions({
   onRemove,
 }: {
   id: string;
+  /** an action before the others, such as "From estimates" */
+  first?: ReactNode;
   what: string;
   index: number;
   count: number;
@@ -888,6 +933,7 @@ function RowActions({
 }) {
   return (
     <div className="row-actions">
+      {first}
       <button
         id={`${id}-up`}
         type="button"
