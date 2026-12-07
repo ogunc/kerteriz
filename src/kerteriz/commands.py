@@ -736,6 +736,72 @@ def preview_distribution(
     }
 
 
+def estimate_input(
+    points: Any,
+    lower: float | None = None,
+    upper: float | None = None,
+    *,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """The distributions that match percentile estimates, for a form, see
+    :func:`kerteriz.candidates_from_percentiles`. ``points`` maps percentiles to values, or is
+    a list of ``[percentile, value]`` pairs; ``lower`` and ``upper`` are optional hard limits.
+
+    Gives the ``points`` as checked (``percentile`` and ``value``, in order), the limits, the
+    ``matches`` in order of preference, each with its ``family``, ``parameters`` (the number of
+    free parameters), ``distribution`` (its dict form), ``achieved`` (its values at the
+    requested percentiles), ``miss`` (the largest miss as a fraction of the spread) and
+    ``preview`` (what :func:`preview_distribution` gives for it), and ``not_offered``, each
+    with its ``family``, ``kind`` and ``reason`` (and, for ``no_match``, ``achieved`` and
+    ``miss`` of the closest fit)."""
+    from kerteriz.fitting import candidates_from_percentiles
+
+    with reading():
+        result = candidates_from_percentiles(points, lower=lower, upper=upper)
+    matches = []
+    for m in result.matches:
+        assert m.distribution is not None
+        spec = m.distribution.to_dict()
+        preview = preview_distribution(spec)
+        matches.append(
+            {
+                "family": m.family,
+                "parameters": m.parameters,
+                "distribution": to_jsonable(spec),
+                "achieved": list(m.achieved or ()),
+                "miss": m.miss,
+                "preview": preview,
+            }
+        )
+    not_offered = [
+        {
+            "family": c.family,
+            "parameters": c.parameters,
+            "kind": c.kind,
+            "reason": c.reason,
+            **({"achieved": list(c.achieved), "miss": c.miss} if c.achieved is not None else {}),
+        }
+        for c in result.not_offered
+    ]
+    out = report or Report()
+    if matches:
+        out.print(*(f"{m['family']}: largest miss {m['miss']:.3g}" for m in matches))
+    else:
+        out.print("no family matches the estimates")
+    out.print(*(f"not offered: {c['family']}: {c['reason']}" for c in not_offered))
+    return {
+        "points": [
+            {"percentile": q, "value": v}
+            for q, v in zip(result.percentiles, result.values, strict=True)
+        ],
+        "lower": result.lower,
+        "upper": result.upper,
+        "tolerance": result.tolerance,
+        "matches": matches,
+        "not_offered": not_offered,
+    }
+
+
 # ---------------------------------------------------------------------------
 # simulate, show
 # ---------------------------------------------------------------------------
@@ -1627,6 +1693,7 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     "model_from_document": model_from_document,
     "distribution_catalog": distribution_catalog,
     "preview_distribution": preview_distribution,
+    "estimate_input": estimate_input,
 }
 
 

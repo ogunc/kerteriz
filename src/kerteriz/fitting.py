@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CONTINUOUS_FAMILIES",
+    "Candidate",
+    "Candidates",
     "CRITERIA",
     "DISCRETE_FAMILIES",
     "FIT_RANK_ROWS",
@@ -62,6 +64,7 @@ __all__ = [
     "OPTIONAL_FAMILIES",
     "PERCENTILE_TYPES",
     "QQ",
+    "candidates_from_percentiles",
     "fit",
     "fit_percentiles",
 ]
@@ -780,6 +783,37 @@ def _percentile_model(
     return starts, build
 
 
+def _closest(
+    kind: str, p: np.ndarray, x: np.ndarray, low: float | None, high: float | None
+) -> tuple[Distribution | None, np.ndarray]:
+    """The least squares fit of a classic family to the points, and its percentiles at ``p``
+    (NaN when the fit makes no distribution); not checked against a tolerance."""
+    starts, build = _percentile_model(kind, p, x, low, high)
+    span = float(x[-1] - x[0])
+
+    def residuals(t: np.ndarray) -> np.ndarray:
+        try:
+            with np.errstate(all="ignore"):
+                q = np.asarray(build(t).ppf(p), dtype=float)
+        except (ValueError, OverflowError):
+            return np.full(p.size, 1e6)
+        r = (q - x) / span
+        return np.where(np.isfinite(r), r, 1e6)
+
+    best: Any = None
+    for start in starts:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            sol = optimize.least_squares(residuals, start, xtol=1e-14, ftol=1e-14, gtol=1e-14)
+        if best is None or sol.cost < best.cost:
+            best = sol
+    try:
+        dist = build(best.x)
+    except (ValueError, OverflowError):
+        return None, np.full(p.size, np.nan)
+    return dist, np.asarray(dist.ppf(p), dtype=float)
+
+
 def _miss_message(kind: str, tolerance: float, p: np.ndarray, x: np.ndarray, got: Any) -> str:
     listed = ", ".join(
         f"p{100 * a:g}: wanted {b:g}, got {c:.6g}" for a, b, c in zip(p, x, got, strict=True)
@@ -888,31 +922,8 @@ def fit_percentiles(
     if not tolerance > 0:
         raise ValueError(f"tolerance must be > 0, got {tolerance!r}")
 
-    starts, build = _percentile_model(type, p, x, low, high)
-    span = float(x[-1] - x[0])
-
-    def residuals(t: np.ndarray) -> np.ndarray:
-        try:
-            with np.errstate(all="ignore"):
-                q = np.asarray(build(t).ppf(p), dtype=float)
-        except (ValueError, OverflowError):
-            return np.full(p.size, 1e6)
-        r = (q - x) / span
-        return np.where(np.isfinite(r), r, 1e6)
-
-    best: Any = None
-    for start in starts:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            sol = optimize.least_squares(residuals, start, xtol=1e-14, ftol=1e-14, gtol=1e-14)
-        if best is None or sol.cost < best.cost:
-            best = sol
-    try:
-        dist = build(best.x)
-    except (ValueError, OverflowError):
-        dist = None
-    achieved = np.asarray(dist.ppf(p), dtype=float) if dist is not None else np.full(p.size, np.nan)
-    miss = np.abs(achieved - x) / span
+    dist, achieved = _closest(type, p, x, low, high)
+    miss = np.abs(achieved - x) / float(x[-1] - x[0])
     if dist is None or not np.all(miss <= tolerance):
         raise ValueError(
             _miss_message(type, tolerance, p, x, achieved)
@@ -920,3 +931,236 @@ def fit_percentiles(
             "which matches up to 5 percentiles exactly"
         )
     return dist
+
+
+# ---------------------------------------------------------------------------
+# Candidates from percentile estimates
+# ---------------------------------------------------------------------------
+
+# families that are 0 at most below and unbounded above
+_POSITIVE_FAMILIES = ("lognormal", "gamma", "weibull")
+NOT_OFFERED_KINDS = ("points", "limits", "no_match", "infeasible")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One family tried by :func:`candidates_from_percentiles`.
+
+    A match has its ``distribution``, the ``achieved`` values at the requested percentiles and
+    ``miss``, the largest miss as a fraction of the spread of the values. A family not offered
+    has ``distribution`` ``None``, a ``kind`` (``points``: too few points; ``limits``: it
+    cannot respect the limits; ``no_match``: its closest fit misses by more than the
+    tolerance; ``infeasible``: no valid distribution of it goes through the points) and a
+    ``reason`` in words; a ``no_match`` also has the ``achieved`` values and ``miss`` of the
+    closest fit.
+    """
+
+    family: str
+    parameters: int
+    distribution: Distribution | None = None
+    achieved: tuple[float, ...] | None = None
+    miss: float | None = None
+    kind: str | None = None
+    reason: str | None = None
+
+    @property
+    def matches(self) -> bool:
+        return self.distribution is not None
+
+
+@dataclass(frozen=True)
+class Candidates:
+    """The result of :func:`candidates_from_percentiles`: the requested ``percentiles`` and
+    ``values``, the ``limits``, the ``matches`` in order of preference and the families
+    ``not_offered`` with their reasons."""
+
+    percentiles: tuple[float, ...]
+    values: tuple[float, ...]
+    lower: float | None
+    upper: float | None
+    tolerance: float
+    matches: list[Candidate]
+    not_offered: list[Candidate]
+
+    @property
+    def best(self) -> Distribution | None:
+        """The first match, or ``None`` when no family matches."""
+        return self.matches[0].distribution if self.matches else None
+
+
+def _check_estimates(
+    points: Mapping[Any, Any] | Sequence[Any], lower: Any, upper: Any
+) -> tuple[np.ndarray, np.ndarray, float | None, float | None]:
+    """The percentiles (as fractions) and values of the estimates, and the limits, checked."""
+    if isinstance(points, Mapping):
+        pairs = list(points.items())
+    elif isinstance(points, Sequence) and not isinstance(points, str):
+        pairs = []
+        for item in points:
+            if not isinstance(item, Sequence) or isinstance(item, str) or len(item) != 2:
+                raise ValueError(f"each point must be a pair of percentile and value, got {item!r}")
+            pairs.append((item[0], item[1]))
+    else:
+        raise ValueError("points must map percentiles to values")
+    try:
+        keyed = [(float(k), v) for k, v in pairs]
+    except (TypeError, ValueError):
+        raise ValueError(f"percentiles must be numbers, got {[k for k, _ in pairs]!r}") from None
+    seen = [k for k, _ in keyed]
+    twice = sorted({k for k in seen if seen.count(k) > 1})
+    if twice:
+        raise ValueError(f"percentile {twice[0]:g} is given more than once")
+    if len(keyed) < 2:
+        raise ValueError(f"give at least 2 points (3 for triangular and pert), got {len(keyed)}")
+    p, x = _check_points(dict(keyed))
+    limits: list[float | None] = []
+    for name, value in (("lower", lower), ("upper", upper)):
+        if value is None:
+            limits.append(None)
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be a number, got {value!r}") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{name} must be finite, got {value!r}")
+        limits.append(number)
+    lo, hi = limits
+    if lo is not None and not lo < x[0]:
+        raise ValueError(
+            f"lower must be below every value: lower is {lo:g}, the smallest value {x[0]:g}"
+        )
+    if hi is not None and not hi > x[-1]:
+        raise ValueError(
+            f"upper must be above every value: upper is {hi:g}, the largest value {x[-1]:g}"
+        )
+    return p, x, lo, hi
+
+
+def _limits_text(lower: float | None, upper: float | None) -> str:
+    parts = [f"{n} {v:g}" for n, v in (("lower", lower), ("upper", upper)) if v is not None]
+    return " and ".join(parts)
+
+
+def _incompatible(
+    family: str, x: np.ndarray, lower: float | None, upper: float | None
+) -> str | None:
+    """Why ``family`` cannot be offered for these values and limits before fitting it."""
+    if family == "normal" and (lower is not None or upper is not None):
+        return f"normal is unbounded, so it cannot respect the limit ({_limits_text(lower, upper)})"
+    if family in _POSITIVE_FAMILIES:
+        if not x[0] > 0:
+            return f"{family} takes positive values only, and the smallest value is {x[0]:g}"
+        if upper is not None:
+            return f"{family} is unbounded above, so it cannot respect upper {upper:g}"
+        if lower is not None and lower > 0:
+            return f"{family} goes down to 0, below lower {lower:g}"
+    if family == "beta" and (lower is None or upper is None):
+        return "beta needs both limits, which are its fixed range"
+    return None
+
+
+def _outside(dist: Distribution, lower: float | None, upper: float | None) -> str | None:
+    """Why a fitted distribution with a finite range breaks the limits, if it does."""
+    lo, hi = dist.support()
+    if lower is not None and lo < lower:
+        return f"its fitted range starts at {lo:.6g}, below lower {lower:g}"
+    if upper is not None and hi > upper:
+        return f"its fitted range ends at {hi:.6g}, above upper {upper:g}"
+    return None
+
+
+def _order(candidate: Candidate) -> tuple[int, int, float]:
+    return (candidate.family == "metalog", candidate.parameters, candidate.miss or 0.0)
+
+
+def candidates_from_percentiles(
+    points: Mapping[float, float] | Sequence[tuple[float, float]],
+    lower: float | None = None,
+    upper: float | None = None,
+    tolerance: float = 0.01,
+) -> Candidates:
+    """Every family of :func:`fit_percentiles` that matches the percentile estimates
+    ``points``, within the optional hard limits ``lower`` and ``upper``.
+
+    Each family of :data:`PERCENTILE_TYPES` is tried: those that take positive values only
+    (``lognormal``, ``gamma``, ``weibull``) when the values are positive, ``beta`` when both
+    limits are given (as its fixed range), ``metalog`` always (its bounded forms with the
+    limits). ``normal`` is unbounded and is not offered with a limit; the positive families
+    are not offered with ``upper`` or with ``lower`` above 0; ``triangular`` and ``pert`` are
+    offered when their fitted range is within the limits.
+
+    The matches are ordered: classic families before ``metalog``, fewer parameters first,
+    then the smaller miss. A family is a match when its least squares fit misses no point by
+    more than ``tolerance`` times the spread of the values, as for :func:`fit_percentiles`.
+
+    ``points`` maps percentiles (strictly between 0 and 100) to values that increase with the
+    percentile, or is a sequence of such pairs; at least 2 points, and 3 for ``triangular``
+    and ``pert``. The limits must lie outside the range of the values. Invalid input raises
+    ``ValueError``.
+    """
+    if not tolerance > 0:
+        raise ValueError(f"tolerance must be > 0, got {tolerance!r}")
+    p, x, lower, upper = _check_estimates(points, lower, upper)
+    span = float(x[-1] - x[0])
+    matches: list[Candidate] = []
+    not_offered: list[Candidate] = []
+    for family in PERCENTILE_TYPES:
+        needed = Metalog.MIN_TERMS if family == "metalog" else _FREE_PARAMETERS[family]
+        terms = min(p.size, Metalog.MAX_TERMS) if family == "metalog" else needed
+        base = {"family": family, "parameters": terms}
+        if p.size < needed:
+            reason = f"{family} needs at least {needed} points, got {p.size}"
+            not_offered.append(Candidate(**base, kind="points", reason=reason))
+            continue
+        problem = _incompatible(family, x, lower, upper)
+        if problem is not None:
+            not_offered.append(Candidate(**base, kind="limits", reason=problem))
+            continue
+        dist: Distribution | None
+        if family == "metalog":
+            try:
+                dist = _metalog_least_squares(p, x, terms, lower, upper)
+            except ValueError as exc:
+                reason = f"the {terms} term metalog through these points is infeasible: {exc}"
+                not_offered.append(Candidate(**base, kind="infeasible", reason=reason))
+                continue
+            achieved = np.asarray(dist.ppf(p), dtype=float)
+        else:
+            low, high = (lower, upper) if family == "beta" else (None, None)
+            dist, achieved = _closest(family, p, x, low, high)
+        if dist is None or not np.all(np.isfinite(achieved)):
+            reason = f"no {family} distribution goes through these points"
+            not_offered.append(Candidate(**base, kind="infeasible", reason=reason))
+            continue
+        miss = float(np.max(np.abs(achieved - x)) / span)
+        values = tuple(float(a) for a in achieved)
+        if not miss <= tolerance:
+            listed = ", ".join(
+                f"p{100 * a:g} wanted {b:g}, got {c:.6g}"
+                for a, b, c in zip(p, x, achieved, strict=True)
+            )
+            reason = (
+                f"the closest {family} misses by {miss:.1%} of the spread, more than "
+                f"{tolerance:.0%}: {listed}"
+            )
+            not_offered.append(
+                Candidate(**base, achieved=values, miss=miss, kind="no_match", reason=reason)
+            )
+            continue
+        outside = _outside(dist, lower, upper)
+        if outside is not None:
+            reason = f"{family} matches the points, but {outside}"
+            not_offered.append(Candidate(**base, kind="limits", reason=reason))
+            continue
+        matches.append(Candidate(**base, distribution=dist, achieved=values, miss=miss))
+    matches.sort(key=_order)
+    return Candidates(
+        percentiles=tuple(float(100 * a) for a in p),
+        values=tuple(float(b) for b in x),
+        lower=lower,
+        upper=upper,
+        tolerance=float(tolerance),
+        matches=matches,
+        not_offered=not_offered,
+    )

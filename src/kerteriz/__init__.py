@@ -71,7 +71,10 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
     "kerteriz.expressions": ("names_in",),
     "kerteriz.fitting": (
         "QQ",
+        "Candidate",
+        "Candidates",
         "FitResult",
+        "candidates_from_percentiles",
         "fit",
         "fit_percentiles",
     ),
@@ -191,7 +194,15 @@ if TYPE_CHECKING:
         from_dict,
     )
     from kerteriz.expressions import names_in
-    from kerteriz.fitting import QQ, FitResult, fit, fit_percentiles
+    from kerteriz.fitting import (
+        QQ,
+        Candidate,
+        Candidates,
+        FitResult,
+        candidates_from_percentiles,
+        fit,
+        fit_percentiles,
+    )
     from kerteriz.forecasting import Forecast, ForecastDiagnostics, forecast, prepare_series
     from kerteriz.influence_diagram import DiagramError, InfluenceDiagram, InformationValue
     from kerteriz.model import Model, ModelError
@@ -232,6 +243,8 @@ __all__ = [
     "Bernoulli",
     "Beta",
     "Binomial",
+    "Candidate",
+    "Candidates",
     "Chart",
     "ContinuousDistribution",
     "Correlation",
@@ -288,6 +301,7 @@ __all__ = [
     "Weibull",
     "__version__",
     "association",
+    "candidates_from_percentiles",
     "compare_distributions",
     "compare_means",
     "correlations",
