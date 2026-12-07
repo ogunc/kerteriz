@@ -92,6 +92,9 @@ export function FormView({
 }) {
   const id = useId();
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+  // for tests and assistive tools: how many changes were made, and whether the text and its
+  // validation are those of the newest one (data-changes and data-in-step on the form root)
+  const [step, setStep] = useState({ changes: 0, inStep: true });
   // the text the form wrote last: a change to any other text is read again
   const written = useRef<string | undefined>(undefined);
   const reads = useRef(latest());
@@ -118,6 +121,9 @@ export function FormView({
         },
         (error) => {
           setLoaded({ state: "failed", error: asError(error) });
+        },
+        (inStep) => {
+          setStep((s) => ({ changes: inStep ? s.changes : s.changes + 1, inStep }));
         },
       );
       writes.current = { engine: current, queue };
@@ -285,6 +291,8 @@ export function FormView({
     <div
       className="form-view"
       data-testid="form-view"
+      data-changes={step.changes}
+      data-in-step={step.inStep}
       onKeyDown={(event) => {
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
         const key = event.key.toLowerCase();

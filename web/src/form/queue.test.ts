@@ -17,6 +17,7 @@ function setup() {
   const calls: { doc: string; answer: ReturnType<typeof deferred<string>> }[] = [];
   const applied: string[] = [];
   const failed: string[] = [];
+  const steps: boolean[] = [];
   const queue = changeQueue(
     (doc: string) => {
       const answer = deferred<string>();
@@ -25,8 +26,9 @@ function setup() {
     },
     (answer) => applied.push(answer),
     (_, doc) => failed.push(doc),
+    (inStep) => steps.push(inStep),
   );
-  return { calls, applied, failed, queue };
+  return { calls, applied, failed, steps, queue };
 }
 
 describe("the order of answers", () => {
@@ -86,5 +88,33 @@ describe("the order of answers", () => {
     await tick();
     expect(applied).toEqual([]);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("being in step", () => {
+  it("is out of step from a submit until the newest answer is applied", async () => {
+    const { calls, steps, applied, queue } = setup();
+    queue.submit("A");
+    queue.submit("B");
+    expect(steps).toEqual([false, false]);
+    calls[0]?.answer.resolve("text A");
+    await tick();
+    // A's answer is not the newest: still out of step
+    expect(steps).toEqual([false, false]);
+    calls[1]?.answer.resolve("text B");
+    await tick();
+    expect(applied).toEqual(["text B"]);
+    expect(steps).toEqual([false, false, true]);
+  });
+
+  it("is in step after the newest change fails or the queue is cancelled", async () => {
+    const { calls, steps, queue } = setup();
+    queue.submit("A");
+    calls[0]?.answer.reject(new Error("no"));
+    await tick();
+    expect(steps).toEqual([false, true]);
+    queue.submit("B");
+    queue.cancel();
+    expect(steps).toEqual([false, true, false, true]);
   });
 });

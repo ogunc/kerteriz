@@ -318,13 +318,18 @@ async function main() {
       return (await status.textContent()).trim();
     }
 
-    // a form change is written to the text, and the draft, once the engine answers
-    async function drafted(part) {
-      await page.waitForFunction(
-        (text) => localStorage.getItem("kerteriz.draft")?.includes(text),
-        part,
-        { timeout: CHECK_TIMEOUT },
-      );
+    // makes a form edit and waits until the form is in step: the engine has answered the
+    // newest form change, so the text and the status line are those of the edit. Returns the
+    // status line. Every read of the text or the status after a form edit goes through this.
+    async function inStep(edit) {
+      const form = page.getByTestId("form-view");
+      const before = Number(await form.getAttribute("data-changes"));
+      await edit();
+      // the count only grows: a count other than before means this edit's change is made
+      await page
+        .locator(`[data-testid="form-view"][data-in-step="true"]:not([data-changes="${before}"])`)
+        .waitFor({ timeout: CHECK_TIMEOUT });
+      return (await status.textContent()).trim();
     }
     async function ready(what) {
       const started = Date.now();
@@ -535,9 +540,10 @@ async function main() {
     }
     async function setName(row, name) {
       const field = row.getByRole("textbox", { name: "Name", exact: true });
-      await field.fill(name);
-      await field.press("Enter");
-      await page.locator(`[data-name="${name}"]`).first().waitFor({ timeout: CHECK_TIMEOUT });
+      await inStep(async () => {
+        await field.fill(name);
+        await field.press("Enter");
+      });
     }
 
     await modelTab.click();
@@ -563,10 +569,7 @@ async function main() {
     await setName(outputRow(0), "total");
     const formula = outputRow(0).getByRole("textbox", { name: "Formula", exact: true });
     const edited = Date.now();
-    await formula.fill(FORM_MODEL.outputs.total);
-    // the status may still be valid from before this change: wait for the text it writes
-    await drafted(`total: ${FORM_MODEL.outputs.total}`);
-    const formValid = await answer("Valid model sum_model");
+    const formValid = await inStep(() => formula.fill(FORM_MODEL.outputs.total));
     timings.formEditToStatusMs = Date.now() - edited;
     if (formValid !== "Valid model sum_model: 2 inputs, 1 output, 0 decisions.") {
       fail(`unexpected status after the form edits: ${formValid}`);
@@ -604,9 +607,10 @@ async function main() {
     if (std !== "3") fail(`the form shows std ${std} after the text set 3`);
     console.log("a parameter edited in the text shows in the form");
 
-    await formula.fill("a + b + nope");
+    const brokenStatus = await inStep(() => formula.fill("a + b + nope"));
+    if (!brokenStatus.startsWith("Not valid")) fail(`unexpected status: ${brokenStatus}`);
     const rowError = outputRow(0).getByTestId("row-error");
-    await rowError.waitFor({ timeout: CHECK_TIMEOUT });
+    if (!(await rowError.count())) fail("the broken formula shows no error at its row");
     if (!(await rowError.textContent()).includes("'nope'")) {
       fail(`unexpected row error: ${await rowError.textContent()}`);
     }
@@ -618,8 +622,8 @@ async function main() {
       fail("the broken formula is not marked invalid and described by its error");
     }
     if (await runButton.isEnabled()) fail("Run is enabled for a broken formula");
-    await formula.fill("a + b");
-    await answer("Valid model sum_model");
+    const fixedStatus = await inStep(() => formula.fill("a + b"));
+    if (!fixedStatus.startsWith("Valid model sum_model")) fail(`unexpected status: ${fixedStatus}`);
     if (await rowError.count()) fail("the row error stays after the fix");
     console.log("a broken formula shows its error at its row");
 
@@ -635,12 +639,8 @@ async function main() {
     if ((await showText()) !== commented) fail("cancelling the warning changed the text");
     await showForm();
     dialogs.answers.push(true);
-    await description.fill("kept");
-    await drafted("description: kept");
-    await answer("Valid model sum_model");
-    await description.fill("kept again");
-    await drafted("description: kept again");
-    await answer("Valid model sum_model");
+    await inStep(() => description.fill("kept"));
+    await inStep(() => description.fill("kept again"));
     if (dialogs.seen.length !== 2)
       fail(`the warning came ${dialogs.seen.length - 1} times after OK`);
     const rewritten = await showText();
@@ -664,13 +664,14 @@ async function main() {
     if ((await pairCell.inputValue()) !== "0.5")
       fail("the correlation grid does not show the pair");
     dialogs.answers.push(true);
-    await page
-      .locator('[data-testid="input-row"][data-name="rate"]')
-      .getByRole("textbox", { name: "Value", exact: true })
-      .fill("13");
-    // the status was valid before the edit too: wait for the text the edit writes
-    await drafted("rate: 13");
-    await answer("Valid model project_cost");
+    const rateStatus = await inStep(() =>
+      page
+        .locator('[data-testid="input-row"][data-name="rate"]')
+        .getByRole("textbox", { name: "Value", exact: true })
+        .fill("13"),
+    );
+    if (!rateStatus.startsWith("Valid model project_cost"))
+      fail(`unexpected status: ${rateStatus}`);
     const afterEdit = await showText();
     const sections = parsedSections(project, afterEdit, ["data", "correlations"]);
     for (const [key, [before, after]] of Object.entries(sections)) {
@@ -746,9 +747,8 @@ async function main() {
 
     // one correlation in the grid, a run with seed 1 and Python's achieved correlation
     const corrCell = (a, b) => page.getByRole("textbox", { name: `${a} and ${b}`, exact: true });
-    await corrCell("a", "b").fill(String(TARGET));
-    await drafted(`value: ${TARGET}`);
-    await answer("Valid model corr_model");
+    const corrStatus = await inStep(() => corrCell("a", "b").fill(String(TARGET)));
+    if (!corrStatus.startsWith("Valid model corr_model")) fail(`unexpected status: ${corrStatus}`);
     const mirror = page.getByTestId("mirror-cell").first();
     if ((await mirror.textContent()).trim() !== String(TARGET))
       fail("the lower half does not mirror");
@@ -775,19 +775,18 @@ async function main() {
     console.log(`one grid correlation: achieved ${achieved.toFixed(4)} for target ${TARGET}`);
 
     // an impossible matrix: the engine's message at the section, then adjust
-    await corrCell("a", "b").fill("0.9");
-    await corrCell("a", "c").fill("0.9");
-    await corrCell("b", "c").fill("-0.9");
+    await inStep(() => corrCell("a", "b").fill("0.9"));
+    await inStep(() => corrCell("a", "c").fill("0.9"));
+    await inStep(() => corrCell("b", "c").fill("-0.9"));
     const corrError = page.getByTestId("correlation-error");
-    await corrError.waitFor({ timeout: CHECK_TIMEOUT });
+    if (!(await corrError.count())) fail("an impossible matrix shows no message");
     const corrMessage = await corrError.textContent();
     if (!corrMessage.includes("not positive semidefinite") || !corrMessage.includes("Adjust")) {
       fail(`unexpected correlation error: ${corrMessage}`);
     }
     if (await runButton.isEnabled()) fail("Run is enabled for an impossible matrix");
-    await page.getByRole("checkbox", { name: "Adjust" }).check();
-    await drafted("adjust: true");
-    await answer("Valid model corr_model");
+    const adjusted = await inStep(() => page.getByRole("checkbox", { name: "Adjust" }).check());
+    if (!adjusted.startsWith("Valid model corr_model")) fail(`unexpected status: ${adjusted}`);
     if (await corrError.count()) fail("the correlation error stays after adjust");
     await runButton.click();
     await page
@@ -803,11 +802,12 @@ async function main() {
     // renaming a correlated input keeps its pairs
     dialogs.answers.push(true); // also rename it in the formula
     const nameField = rowOf("a").getByRole("textbox", { name: "Name", exact: true });
-    await nameField.fill("x");
-    await nameField.press("Enter");
-    await rowOf("x").waitFor({ timeout: CHECK_TIMEOUT });
-    await drafted("- x");
-    await answer("Valid model corr_model");
+    const renamedStatus = await inStep(async () => {
+      await nameField.fill("x");
+      await nameField.press("Enter");
+    });
+    if (!renamedStatus.startsWith("Valid model corr_model"))
+      fail(`unexpected status: ${renamedStatus}`);
     if ((await corrCell("x", "b").inputValue()) !== "0.9") fail("the renamed input lost its pair");
     const renamed = await showText();
     if (!renamed.includes("- x") || renamed.includes("- a\n")) {
