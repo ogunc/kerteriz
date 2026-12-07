@@ -45,7 +45,7 @@ class FakeWorker implements WorkerLike {
 const INFO: EngineInfo = {
   pyodide: "314.0.8",
   python: "3.14.2",
-  kerteriz: "0.0.1",
+  kerteriz: "0.1.0",
   examples: [
     { name: "project_cost", path: "/home/pyodide/examples/project_cost/model.yaml", kind: "model" },
   ],

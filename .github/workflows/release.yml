@@ -1,0 +1,61 @@
+name: Release
+
+# Builds the package and publishes it to PyPI through trusted publishing (no token is stored).
+# Runs only when a GitHub release is published; see docs/releasing.md.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+
+      # the tag of the release must be the version in pyproject.toml, with a leading v
+      - name: Check the version
+        run: |
+          version=$(uv version --short)
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "release tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+
+      - name: Build
+        run: uv build
+
+      - name: Check the metadata
+        run: uvx twine check --strict dist/*
+
+      - name: Upload the distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/kerteriz
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the distributions
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

@@ -121,7 +121,7 @@ the same place. micropip installs the dependencies from the Pyodide release.
 <script type="module">
   const pyodide = await loadPyodide();
   await pyodide.loadPackage("micropip");
-  const wheel = new URL("kerteriz-0.0.1-py3-none-any.whl", location.href).href;
+  const wheel = new URL("kerteriz-0.1.0-py3-none-any.whl", location.href).href;
   await pyodide.pyimport("micropip").install(wheel);
   document.body.textContent = await pyodide.runPythonAsync(`
 from kerteriz import Model, simulate

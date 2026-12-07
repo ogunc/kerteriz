@@ -1,6 +1,6 @@
 [project]
 name = "kerteriz"
-version = "0.0.1"
+version = "0.1.0"
 description = "Headless, scriptable toolkit for risk and decision analysis under uncertainty"
 readme = "README.md"
 license = "Apache-2.0"
