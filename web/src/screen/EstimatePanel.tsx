@@ -309,7 +309,10 @@ function Results({
     );
   }
   return (
-    <div className="estimate-results" data-state={state?.state ?? check}>
+    <div
+      className="estimate-results"
+      data-state={state ? state.state : check === "ready" ? "waiting" : check}
+    >
       <p role="status" data-testid="estimate-status" className="estimate-status">
         {status}
       </p>
