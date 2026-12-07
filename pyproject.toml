@@ -50,6 +50,10 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# hatchling reads only the root .gitignore; these are the web app's downloads and build files
+[tool.hatch.build.targets.sdist]
+exclude = ["web/public/engine", "web/.engine-cache", "web/e2e/output", "*.tsbuildinfo"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/kerteriz"]
 
