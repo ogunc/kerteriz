@@ -1,5 +1,6 @@
-# Auto detect text files and normalize line endings to LF in the repository
-* text=auto
+# Auto detect text files, store them with LF in the repository and check them out with LF
+# on every platform, whatever core.autocrlf says
+* text=auto eol=lf
 
 # Binary assets
 *.png binary
