@@ -166,7 +166,7 @@ export function SummarySection({ rows }: { rows: SummaryRow[] }) {
   const columns = summaryColumns(first, shown);
   if (!first) return null;
   return (
-    <>
+    <Loaded state="ready">
       <fieldset className="field percentile-picker">
         <legend>Percentiles shown</legend>
         <div className="inline">
@@ -214,7 +214,7 @@ export function SummarySection({ rows }: { rows: SummaryRow[] }) {
           </tbody>
         </table>
       </div>
-    </>
+    </Loaded>
   );
 }
 
