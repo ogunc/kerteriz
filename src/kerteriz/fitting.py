@@ -940,18 +940,22 @@ def fit_percentiles(
 # families that are 0 at most below and unbounded above
 _POSITIVE_FAMILIES = ("lognormal", "gamma", "weibull")
 NOT_OFFERED_KINDS = ("points", "limits", "no_match", "infeasible")
+# the largest miss, as a fraction of the spread of the values, of a close match: a family that
+# misses by more than the match tolerance but no more than this is offered as a close match
+CLOSE_TOLERANCE = 0.05
 
 
 @dataclass(frozen=True)
 class Candidate:
     """One family tried by :func:`candidates_from_percentiles`.
 
-    A match has its ``distribution``, the ``achieved`` values at the requested percentiles and
-    ``miss``, the largest miss as a fraction of the spread of the values. A family not offered
+    A match, or a close match, has its ``distribution``, the ``achieved`` values at the
+    requested percentiles and ``miss``, the largest miss as a fraction of the spread of the
+    values. A family not offered
     has ``distribution`` ``None``, a ``kind`` (``points``: too few points; ``limits``: it
     cannot respect the limits; ``no_match``: its closest fit misses by more than the
-    tolerance; ``infeasible``: no valid distribution of it goes through the points) and a
-    ``reason`` in words; a ``no_match`` also has the ``achieved`` values and ``miss`` of the
+    close tolerance; ``infeasible``: no valid distribution of it goes through the points) and
+    a ``reason`` in words; a ``no_match`` also has the ``achieved`` values and ``miss`` of the
     closest fit.
     """
 
@@ -971,8 +975,9 @@ class Candidate:
 @dataclass(frozen=True)
 class Candidates:
     """The result of :func:`candidates_from_percentiles`: the requested ``percentiles`` and
-    ``values``, the ``limits``, the ``matches`` in order of preference and the families
-    ``not_offered`` with their reasons."""
+    ``values``, the ``limits``, the ``matches`` in order of preference, the ``close`` matches
+    (missing by more than ``tolerance`` but at most ``close_tolerance`` of the spread) in the
+    same order and the families ``not_offered`` with their reasons."""
 
     percentiles: tuple[float, ...]
     values: tuple[float, ...]
@@ -981,6 +986,8 @@ class Candidates:
     tolerance: float
     matches: list[Candidate]
     not_offered: list[Candidate]
+    close: list[Candidate] = field(default_factory=list)
+    close_tolerance: float = CLOSE_TOLERANCE
 
     @property
     def best(self) -> Distribution | None:
@@ -1093,6 +1100,9 @@ def candidates_from_percentiles(
     The matches are ordered: classic families before ``metalog``, fewer parameters first,
     then the smaller miss. A family is a match when its least squares fit misses no point by
     more than ``tolerance`` times the spread of the values, as for :func:`fit_percentiles`.
+    A family whose largest miss is above ``tolerance`` but at most :data:`CLOSE_TOLERANCE`
+    (5 %) of the spread is a close match, in ``close``, in the same order, with the values it
+    achieves; a close match must respect the limits as a match does.
 
     ``points`` maps percentiles (strictly between 0 and 100) to values that increase with the
     percentile, or is a sequence of such pairs; at least 2 points, and 3 for ``triangular``
@@ -1104,6 +1114,7 @@ def candidates_from_percentiles(
     p, x, lower, upper = _check_estimates(points, lower, upper)
     span = float(x[-1] - x[0])
     matches: list[Candidate] = []
+    close: list[Candidate] = []
     not_offered: list[Candidate] = []
     for family in PERCENTILE_TYPES:
         needed = Metalog.MIN_TERMS if family == "metalog" else _FREE_PARAMETERS[family]
@@ -1135,14 +1146,14 @@ def candidates_from_percentiles(
             continue
         miss = float(np.max(np.abs(achieved - x)) / span)
         values = tuple(float(a) for a in achieved)
-        if not miss <= tolerance:
+        if not miss <= max(tolerance, CLOSE_TOLERANCE):
             listed = ", ".join(
                 f"p{100 * a:g} wanted {b:g}, got {c:.6g}"
                 for a, b, c in zip(p, x, achieved, strict=True)
             )
             reason = (
                 f"the closest {family} misses by {miss:.1%} of the spread, more than "
-                f"{tolerance:.0%}: {listed}"
+                f"{max(tolerance, CLOSE_TOLERANCE):.0%}: {listed}"
             )
             not_offered.append(
                 Candidate(**base, achieved=values, miss=miss, kind="no_match", reason=reason)
@@ -1153,8 +1164,10 @@ def candidates_from_percentiles(
             reason = f"{family} matches the points, but {outside}"
             not_offered.append(Candidate(**base, kind="limits", reason=reason))
             continue
-        matches.append(Candidate(**base, distribution=dist, achieved=values, miss=miss))
+        found = Candidate(**base, distribution=dist, achieved=values, miss=miss)
+        (matches if miss <= tolerance else close).append(found)
     matches.sort(key=_order)
+    close.sort(key=_order)
     return Candidates(
         percentiles=tuple(float(100 * a) for a in p),
         values=tuple(float(b) for b in x),
@@ -1163,4 +1176,6 @@ def candidates_from_percentiles(
         tolerance=float(tolerance),
         matches=matches,
         not_offered=not_offered,
+        close=close,
+        close_tolerance=float(max(tolerance, CLOSE_TOLERANCE)),
     )

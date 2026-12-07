@@ -142,20 +142,27 @@ export function messageField(message: string): FieldKey | undefined {
   return named === "lower" || named === "upper" ? named : undefined;
 }
 
+/** A family the engine offers, as a match or a close match. */
+export interface Offered {
+  family: string;
+  parameters: number;
+  distribution: Record<string, unknown>;
+  achieved: number[];
+  miss: number;
+  preview: PreviewAnswer;
+}
+
 /** The engine's estimate_input answer. */
 export interface EstimateAnswer {
   points: { percentile: number; value: number }[];
   lower: number | null;
   upper: number | null;
   tolerance: number;
-  matches: {
-    family: string;
-    parameters: number;
-    distribution: Record<string, unknown>;
-    achieved: number[];
-    miss: number;
-    preview: PreviewAnswer;
-  }[];
+  /** the largest miss of a close match, as a fraction of the spread */
+  close_tolerance?: number;
+  matches: Offered[];
+  /** families that miss by more than the tolerance but at most the close tolerance */
+  close?: Offered[];
   not_offered: {
     family: string;
     parameters: number;
@@ -174,6 +181,8 @@ export interface Card {
   distribution: Record<string, unknown>;
   preview: PreviewAnswer;
   miss: number;
+  /** a close match: it misses by more than the tolerance, at most the close tolerance */
+  close: boolean;
   /** the requested and the achieved value at each percentile */
   rows: { percentile: number; wanted: number; achieved: number }[];
 }
@@ -182,9 +191,16 @@ function nameOf(family: string, catalog: CatalogType[]): CatalogType | undefined
   return catalog.find((t) => t.type === family);
 }
 
-/** The matches as cards, in the engine's order (its order of preference). */
+/**
+ * The matches as cards, in the engine's order (its order of preference), then the close
+ * matches in theirs.
+ */
 export function cardsOf(answer: EstimateAnswer, catalog: CatalogType[]): Card[] {
-  return answer.matches.map((m) => {
+  const offered = [
+    ...answer.matches.map((m) => ({ m, close: false })),
+    ...(answer.close ?? []).map((m) => ({ m, close: true })),
+  ];
+  return offered.map(({ m, close }) => {
     const type = nameOf(m.family, catalog);
     return {
       family: m.family,
@@ -193,6 +209,7 @@ export function cardsOf(answer: EstimateAnswer, catalog: CatalogType[]): Card[] 
       distribution: m.distribution,
       preview: m.preview,
       miss: m.miss,
+      close,
       rows: answer.points.map((point, i) => ({
         percentile: point.percentile,
         wanted: point.value,
@@ -200,6 +217,25 @@ export function cardsOf(answer: EstimateAnswer, catalog: CatalogType[]): Card[] 
       })),
     };
   });
+}
+
+/** The status line over the cards: how many match, and how many come close. */
+export function cardsStatus(cards: Card[]): string {
+  const exact = cards.filter((c) => !c.close).length;
+  const close = cards.length - exact;
+  const closeText = `${close} close match${close === 1 ? "" : "es"}`;
+  if (exact === 0 && close === 0) {
+    return (
+      "No distribution matches these estimates. Try wider limits, or check that the values " +
+      "increase from low to high."
+    );
+  }
+  if (exact === 0) {
+    return `No distribution matches these estimates exactly; ${closeText}, the first comes closest.`;
+  }
+  const matches = `${exact} distribution${exact === 1 ? " matches" : "s match"}`;
+  if (close === 0) return `${matches}; the first fits best.`;
+  return `${matches}; the first fits best. After them, ${closeText}.`;
 }
 
 /** The families not offered, with their names and reasons. */

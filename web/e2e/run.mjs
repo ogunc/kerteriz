@@ -27,8 +27,8 @@
 //   set in the grid, run with seed 1, gives in Python on the downloaded model an achieved rank
 //   correlation within 0.02 of the target; an impossible three input matrix shows the engine's
 //   message and adjust makes it run; renaming a correlated input keeps its pairs.
-// - input from estimates: 80, 100 and 150 offer a metalog card whose achieved values equal the
-//   Python library's; the percentiles of a normal distribution offer normal first; choosing a
+// - input from estimates: 80, 100 and 150 offer a metalog card and, after it, a PERT card
+//   labelled close match, whose achieved values equal the Python library's; the percentiles of a normal distribution offer normal first; choosing a
 //   card fills the row and its preview shows the card's numbers; undo restores the input;
 //   limits that exclude the values show the message at the limit's field.
 //
@@ -219,7 +219,7 @@ given = json.loads(sys.stdin.read())
 d = commands.execute("estimate_input", points=given)
 normal = Normal(100, 15)
 typed = [repr(float(normal.ppf(q / 100))) for q in (10, 50, 90)]
-print(json.dumps({"matches": d["matches"], "normalTyped": typed}))
+print(json.dumps({"matches": d["matches"], "close": d["close"], "normalTyped": typed}))
 `,
     JSON.stringify(points),
   );
@@ -872,15 +872,30 @@ async function main() {
       return cards.evaluateAll((all) =>
         all.map((card) => ({
           family: card.dataset.family,
+          close: card.dataset.close === "true",
           achieved: card.dataset.achieved.split(",").map(Number),
           mean: Number(card.dataset.mean),
         })),
       );
     }
     const skewedCards = await cardsFor(["80", "100", "150"]);
-    if (skewedCards.map((c) => c.family).join() !== skewed.matches.map((m) => m.family).join()) {
-      fail(`cards ${JSON.stringify(skewedCards)}, Python ${JSON.stringify(skewed.matches)}`);
+    const offered = [
+      ...skewed.matches.map((m) => `${m.family}:false`),
+      ...skewed.close.map((m) => `${m.family}:true`),
+    ];
+    if (skewedCards.map((c) => `${c.family}:${c.close}`).join() !== offered.join()) {
+      fail(`cards ${JSON.stringify(skewedCards)}, Python ${offered}`);
     }
+    const pertCard = skewedCards.find((c) => c.family === "pert");
+    const pertWant = skewed.close.find((m) => m.family === "pert");
+    if (!pertCard?.close || !pertWant) fail("no close PERT card for 80, 100 and 150");
+    pertWant.achieved.forEach((want, i) => {
+      if (Math.abs(pertCard.achieved[i] - want) > 1e-9 * Math.abs(want)) {
+        fail(`PERT achieves ${pertCard.achieved}, Python ${pertWant.achieved}`);
+      }
+    });
+    if ((await panel.getByRole("button", { name: /^Use PERT \(close match\): / }).count()) !== 1)
+      fail("the PERT card is not labelled a close match");
     const metalogCard = skewedCards.find((c) => c.family === "metalog");
     const metalogWant = skewed.matches.find((m) => m.family === "metalog");
     if (!metalogCard || !metalogWant) fail("no metalog card for 80, 100 and 150");
@@ -893,7 +908,9 @@ async function main() {
     if ((await metalogButton.count()) !== 1) fail("the metalog card is not a named button");
     const notOffered = panel.getByTestId("not-offered");
     await notOffered.locator("summary").click();
-    if (!(await notOffered.locator('[data-family="pert"]').textContent()).includes("misses by"))
+    if (
+      !(await notOffered.locator('[data-family="triangular"]').textContent()).includes("misses by")
+    )
       fail("the families not offered do not say why");
     console.log(
       `80, 100 and 150 offer ${skewedCards.map((c) => c.family).join(", ")}, ` +

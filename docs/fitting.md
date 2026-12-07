@@ -205,11 +205,12 @@ from kerteriz import candidates_from_percentiles
 
 result = candidates_from_percentiles({10: 80, 50: 100, 90: 150}, lower=0)
 [c.family for c in result.matches]  # ['metalog']
+[c.family for c in result.close]  # ['pert'], missing by 1.7 % of the spread
 result.best  # Metalog(coefficients=[4.605, 0.143, 0.104], lower=0.0)
 for c in result.not_offered:
     print(c.family, c.kind, c.reason)
 # normal limits normal is unbounded, so it cannot respect the limit (lower 0)
-# lognormal no_match the closest lognormal misses by 8.5% of the spread, more than 1%: ...
+# lognormal no_match the closest lognormal misses by 8.5% of the spread, more than 5%: ...
 ```
 
 `candidates_from_percentiles(points, lower=None, upper=None, tolerance=0.01)`:
@@ -224,12 +225,16 @@ for c in result.not_offered:
   `triangular` and `pert` when their fitted range lies within the limits; `metalog` always, in
   its bounded form with the limits. The others are not offered (kind `limits`).
 - A family matches when its least squares fit misses no point by more than `tolerance` times
-  the spread of the values. A family whose closest fit misses more is not offered (kind
-  `no_match`, with the closest fit's `achieved` values and `miss`); one that cannot go through
-  the points at all, such as an infeasible metalog, has kind `infeasible`.
+  the spread of the values. One that misses by more, but by at most `CLOSE_TOLERANCE` (5 % of
+  the spread), is a close match: it is in `close`, with its `distribution`, the `achieved`
+  values and `miss`, and must respect the limits as a match does. A family whose closest fit
+  misses by more than that is not offered (kind `no_match`, with the closest fit's `achieved`
+  values and `miss`); one that cannot go through the points at all, such as an infeasible
+  metalog, has kind `infeasible`.
 - The result is a `Candidates` object: `matches`, ordered with the classic families before
-  `metalog`, fewer parameters first, then the smaller miss; `not_offered`, each with its
-  `reason`; `best`, the first match or `None`; and the checked `percentiles`, `values`,
+  `metalog`, fewer parameters first, then the smaller miss; `close`, in the same order;
+  `not_offered`, each with its `reason`; `best`, the first match or `None` (never a close
+  match); and the checked `percentiles`, `values`,
   `lower` and `upper`. Each `Candidate` has its `family`, `parameters` (the number of free
   parameters), `distribution`, `achieved` (its values at the requested percentiles) and `miss`
   (the largest miss as a fraction of the spread).
@@ -238,8 +243,8 @@ for c in result.not_offered:
   inside the range of the values.
 
 For `{10: 80, 50: 100, 90: 150}` without limits only the metalog matches
-(`coefficients=[100.0, 15.93, 17.07]`); PERT comes closest of the others, missing by 1.7 % of
-the spread. With `lower=0` the metalog is the log metalog shown above, and `normal` is not
+(`coefficients=[100.0, 15.93, 17.07]`); PERT is a close match, missing by 1.7 % of the
+spread. With `lower=0` the metalog is the log metalog shown above, and `normal` is not
 offered because it is unbounded. The web app's estimate panel uses this function through the
 `estimate_input` command (see [web.md](web.md#defining-an-input-from-estimates)).
 

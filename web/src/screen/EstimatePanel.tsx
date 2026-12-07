@@ -7,6 +7,7 @@ import type { Engine } from "../engine/engine";
 import type { CatalogType } from "../form/document";
 import {
   cardsOf,
+  cardsStatus,
   checkFields,
   estimator,
   MAX_ROWS,
@@ -276,18 +277,13 @@ function Results({
   } else {
     const cards = cardsOf(state.answer, catalog);
     const others = notOfferedOf(state.answer, catalog);
-    status =
-      cards.length === 0
-        ? "No distribution matches these estimates. Try wider limits, or check that the " +
-          "values increase from low to high."
-        : `${cards.length} distribution${cards.length === 1 ? " matches" : "s match"}; ` +
-          "the first fits best.";
+    status = cardsStatus(cards);
     body = (
       <>
         {cards.length > 0 && (
           <ul className="estimate-cards" aria-label="Matching distributions">
             {cards.map((card) => (
-              <li key={card.family}>
+              <li key={`${card.close ? "close" : "match"}-${card.family}`}>
                 <EstimateCard id={`${id}-${card.family}`} card={card} onChoose={onChoose} />
               </li>
             ))}
@@ -337,15 +333,19 @@ function EstimateCard({
       className="estimate-card"
       data-testid="estimate-card"
       data-family={card.family}
+      data-close={card.close}
       data-achieved={card.rows.map((r) => r.achieved).join(",")}
       data-mean={card.preview.mean ?? ""}
-      aria-label={`Use ${card.name}: ${card.description}`}
+      aria-label={`Use ${card.name}${card.close ? " (close match)" : ""}: ${card.description}`}
       aria-describedby={`${id}-numbers`}
       onClick={() => {
         onChoose(card.distribution);
       }}
     >
-      <span className="estimate-card-name">{card.name}</span>
+      <span className="estimate-card-name">
+        {card.name}
+        {card.close && <span className="close-tag"> close match</span>}
+      </span>
       <span className="hint">{card.description}</span>
       <span
         className="preview-chart"
@@ -361,6 +361,12 @@ function EstimateCard({
           <span key={r.percentile} className="estimate-card-row">
             P{number(r.percentile)}: wanted {number(r.wanted)}, got{" "}
             <strong>{number(r.achieved)}</strong>
+            {card.close && (
+              <span className="estimate-card-off">
+                {" "}
+                (off by {number(Number(Math.abs(r.achieved - r.wanted).toPrecision(3)))})
+              </span>
+            )}
           </span>
         ))}
       </span>

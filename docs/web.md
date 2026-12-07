@@ -111,7 +111,10 @@ value and closes with **Close** or Escape.
   [Candidates from estimates](fitting.md#candidates-from-estimates)) tries every family that
   can match and lists the matches as cards, the best first: the family's name and one line
   description, its compact chart, its mean and, next to each value you gave, the value it
-  achieves. A message about a field is shown under it and tied to it for screen readers.
+  achieves. After them come the close matches, labelled **close match**: families that miss
+  a value by more than 1 % but at most 5 % of the spread from low to high, with the
+  difference next to each value. A message about a field is shown under it and tied to it for
+  screen readers.
 - **Not offered** lists, collapsed, the families that do not match, each with its reason (such
   as how far its closest fit misses, or that it cannot respect a limit). When nothing matches,
   the panel says so: widen the limits, or check that the values increase from low to high.
@@ -224,7 +227,8 @@ numbers Python gives, changing `high` changes them, and an invalid `mode` shows 
 correlation set in the grid and run with seed 1 gives, in Python on the downloaded model, an
 achieved rank correlation within 0.02 of the target; an impossible three input matrix shows the
 engine's message and Adjust makes it run; and renaming a correlated input keeps its pair.
-From estimates, 80, 100 and 150 offer a metalog card whose achieved values equal Python's;
+From estimates, 80, 100 and 150 offer a metalog card and a PERT card labelled close match,
+whose achieved values equal Python's;
 the percentiles of a normal distribution offer normal first; choosing that card fills the row
 with a preview of the same numbers, undo restores the input, and limits that exclude the
 values show the message at their field. After each form edit the test waits until the form is

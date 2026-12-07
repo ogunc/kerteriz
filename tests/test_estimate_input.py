@@ -18,7 +18,7 @@ from kerteriz import (
     commands,
 )
 from kerteriz.commands import CommandError
-from kerteriz.fitting import NOT_OFFERED_KINDS, PERCENTILE_TYPES
+from kerteriz.fitting import CLOSE_TOLERANCE, NOT_OFFERED_KINDS, PERCENTILE_TYPES
 
 SKEWED = {10: 80, 50: 100, 90: 150}
 
@@ -28,7 +28,7 @@ def points_of(dist, percentiles=(10, 50, 90)):
 
 
 def by_family(result):
-    return {c.family: c for c in result.matches + result.not_offered}
+    return {c.family: c for c in result.matches + result.close + result.not_offered}
 
 
 @pytest.mark.parametrize(
@@ -60,7 +60,7 @@ def test_each_family_is_recovered_from_its_own_percentiles(dist, limits):
 def test_every_family_is_either_a_match_or_has_a_reason():
     result = candidates_from_percentiles(points_of(Normal(100, 15)))
     assert sorted(by_family(result)) == sorted(PERCENTILE_TYPES)
-    for c in result.matches:
+    for c in result.matches + result.close:
         assert c.matches and c.reason is None and c.kind is None
     for c in result.not_offered:
         assert c.distribution is None and c.kind in NOT_OFFERED_KINDS and c.reason
@@ -72,7 +72,7 @@ def test_normal_percentiles_offer_normal_first():
     assert result.best == result.matches[0].distribution
 
 
-def test_skewed_estimates_match_metalog_only_and_say_why_not_the_others():
+def test_skewed_estimates_match_metalog_with_pert_close_and_say_why_not_the_others():
     result = candidates_from_percentiles(SKEWED)
     assert [c.family for c in result.matches] == ["metalog"]
     metalog = result.matches[0]
@@ -80,11 +80,19 @@ def test_skewed_estimates_match_metalog_only_and_say_why_not_the_others():
     assert metalog.distribution.params["coefficients"] == pytest.approx(
         [100.0, 15.929186, 17.066985], rel=1e-6
     )
+    [pert] = result.close
+    assert pert.family == "pert" and isinstance(pert.distribution, PERT)
+    assert 0.01 < pert.miss <= CLOSE_TOLERANCE
+    assert pert.achieved == pytest.approx(list(pert.distribution.ppf([0.1, 0.5, 0.9])))
+    assert pert.miss == pytest.approx(
+        max(abs(a - b) for a, b in zip(pert.achieved, (80, 100, 150), strict=True)) / 70
+    )
     reasons = {c.family: c for c in result.not_offered}
-    for family in ("normal", "lognormal", "triangular", "pert", "gamma", "weibull"):
+    assert "pert" not in reasons
+    for family in ("normal", "lognormal", "triangular", "gamma", "weibull"):
         c = reasons[family]
         assert c.kind == "no_match"
-        assert c.miss > 0.01
+        assert c.miss > CLOSE_TOLERANCE
         assert len(c.achieved) == 3
         assert f"the closest {family} misses by" in c.reason
         assert "p90 wanted 150, got" in c.reason
@@ -199,6 +207,24 @@ def test_validation_errors(points, limits, match):
         candidates_from_percentiles(points, **limits)
 
 
+def test_close_band_lies_between_the_tolerance_and_the_close_tolerance():
+    loose = candidates_from_percentiles(SKEWED, tolerance=0.02)
+    assert "pert" in [c.family for c in loose.matches]
+    assert "pert" not in [c.family for c in loose.close]
+    strict = candidates_from_percentiles(SKEWED, tolerance=0.001)
+    for c in strict.close:
+        assert 0.001 < c.miss <= CLOSE_TOLERANCE
+    assert strict.close_tolerance == CLOSE_TOLERANCE
+    keys = [(c.family == "metalog", c.parameters, c.miss) for c in strict.close]
+    assert keys == sorted(keys)
+
+
+def test_close_matches_respect_the_limits():
+    result = candidates_from_percentiles(SKEWED, lower=79.5)
+    for c in result.matches + result.close:
+        assert c.distribution.support()[0] >= 79.5, c.family
+
+
 def test_tolerance_must_be_positive():
     with pytest.raises(ValueError, match="tolerance must be > 0"):
         candidates_from_percentiles(SKEWED, tolerance=0)
@@ -226,9 +252,11 @@ def test_command_gives_matches_with_previews():
     assert match["achieved"] == pytest.approx([80, 100, 150])
     assert match["preview"] == commands.preview_distribution(match["distribution"])
     kinds = {c["family"]: c["kind"] for c in document["not_offered"]}
-    assert kinds["normal"] == "limits" and kinds["pert"] == "no_match"
-    pert = next(c for c in document["not_offered"] if c["family"] == "pert")
-    assert len(pert["achieved"]) == 3 and pert["miss"] > 0.01
+    assert kinds["normal"] == "limits" and kinds["triangular"] == "no_match"
+    [pert] = document["close"]
+    assert pert["family"] == "pert"
+    assert len(pert["achieved"]) == 3 and 0.01 < pert["miss"] <= document["close_tolerance"]
+    assert pert["preview"] == commands.preview_distribution(pert["distribution"])
     assert commands.dumps(document)  # plain JSON
 
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CatalogType } from "./document";
 import {
   cardsOf,
+  cardsStatus,
   checkFields,
   estimator,
   messageField,
@@ -212,6 +213,47 @@ describe("the cards", () => {
       { percentile: 50, wanted: 100, achieved: 100 },
       { percentile: 90, wanted: 120, achieved: 119.9 },
     ]);
+  });
+
+  it("list the close matches after the exact ones, marked as close", () => {
+    const answer: EstimateAnswer = {
+      ...ANSWER,
+      close_tolerance: 0.05,
+      close: [
+        {
+          family: "triangular",
+          parameters: 3,
+          distribution: { type: "triangular", low: 50, mode: 100, high: 150 },
+          achieved: [79, 100, 121],
+          miss: 0.025,
+          preview: preview(100),
+        },
+      ],
+    };
+    const cards = cardsOf(answer, CATALOG);
+    expect(cards.map((c) => [c.family, c.close])).toEqual([
+      ["normal", false],
+      ["pert", false],
+      ["metalog", false],
+      ["triangular", true],
+    ]);
+    expect(cards[3]?.rows).toEqual([
+      { percentile: 10, wanted: 80, achieved: 79 },
+      { percentile: 50, wanted: 100, achieved: 100 },
+      { percentile: 90, wanted: 120, achieved: 121 },
+    ]);
+    expect(cardsStatus(cards)).toBe(
+      "3 distributions match; the first fits best. After them, 1 close match.",
+    );
+    expect(cardsStatus(cards.slice(3))).toBe(
+      "No distribution matches these estimates exactly; 1 close match, the first comes closest.",
+    );
+    expect(cardsStatus(cards.slice(0, 1))).toBe("1 distribution matches; the first fits best.");
+    expect(cardsStatus([])).toMatch(/^No distribution matches these estimates\. Try wider/);
+  });
+
+  it("take an answer without close matches", () => {
+    expect(cardsOf(ANSWER, CATALOG).every((c) => !c.close)).toBe(true);
   });
 
   it("list the families not offered with their reasons", () => {

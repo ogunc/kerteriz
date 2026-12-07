@@ -751,28 +751,30 @@ def estimate_input(
     ``matches`` in order of preference, each with its ``family``, ``parameters`` (the number of
     free parameters), ``distribution`` (its dict form), ``achieved`` (its values at the
     requested percentiles), ``miss`` (the largest miss as a fraction of the spread) and
-    ``preview`` (what :func:`preview_distribution` gives for it), and ``not_offered``, each
+    ``preview`` (what :func:`preview_distribution` gives for it), the ``close`` matches
+    (missing by more than ``tolerance`` but at most ``close_tolerance`` of the spread) with
+    the same fields, and ``not_offered``, each
     with its ``family``, ``kind`` and ``reason`` (and, for ``no_match``, ``achieved`` and
     ``miss`` of the closest fit)."""
     from kerteriz.fitting import candidates_from_percentiles
 
     with reading():
         result = candidates_from_percentiles(points, lower=lower, upper=upper)
-    matches = []
-    for m in result.matches:
+
+    def offered(m: Any) -> dict[str, Any]:
         assert m.distribution is not None
         spec = m.distribution.to_dict()
-        preview = preview_distribution(spec)
-        matches.append(
-            {
-                "family": m.family,
-                "parameters": m.parameters,
-                "distribution": to_jsonable(spec),
-                "achieved": list(m.achieved or ()),
-                "miss": m.miss,
-                "preview": preview,
-            }
-        )
+        return {
+            "family": m.family,
+            "parameters": m.parameters,
+            "distribution": to_jsonable(spec),
+            "achieved": list(m.achieved or ()),
+            "miss": m.miss,
+            "preview": preview_distribution(spec),
+        }
+
+    matches = [offered(m) for m in result.matches]
+    close = [offered(m) for m in result.close]
     not_offered = [
         {
             "family": c.family,
@@ -788,6 +790,7 @@ def estimate_input(
         out.print(*(f"{m['family']}: largest miss {m['miss']:.3g}" for m in matches))
     else:
         out.print("no family matches the estimates")
+    out.print(*(f"close match: {m['family']}: largest miss {m['miss']:.3g}" for m in close))
     out.print(*(f"not offered: {c['family']}: {c['reason']}" for c in not_offered))
     return {
         "points": [
@@ -797,7 +800,9 @@ def estimate_input(
         "lower": result.lower,
         "upper": result.upper,
         "tolerance": result.tolerance,
+        "close_tolerance": result.close_tolerance,
         "matches": matches,
+        "close": close,
         "not_offered": not_offered,
     }
 
