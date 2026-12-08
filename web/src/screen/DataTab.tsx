@@ -4,8 +4,8 @@
 
 import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { Entry } from "../data/files";
-import { ACCEPT, LIMIT_BYTES, NOTICE_BYTES } from "../data/rules";
-import { fileSize, megabytes } from "../format";
+import { ACCEPT, LIMIT_BYTES, limitText, NOTICE_BYTES } from "../data/rules";
+import { fileSize } from "../format";
 import type { DataFiles } from "./useDataFiles";
 
 /** The counts an inspection found, shown in the list once a file is inspected. */
@@ -51,7 +51,7 @@ export function DataTab({
       <h1 id={`${id}-title`}>Data files</h1>
       <p className="muted">
         Files are read in this browser, on your computer: they are not uploaded anywhere. CSV and
-        Parquet files up to {megabytes(LIMIT_BYTES)}; above {megabytes(NOTICE_BYTES)} some analyses
+        Parquet files up to {limitText(LIMIT_BYTES)}; above {limitText(NOTICE_BYTES)} some analyses
         may run out of memory.
       </p>
       <div

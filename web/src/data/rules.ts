@@ -11,6 +11,11 @@ export const NOTICE_BYTES = 250_000_000;
 /** Above this size a file is refused: the browser engine cannot hold it. */
 export const LIMIT_BYTES = 1_000_000_000;
 
+/** A limit as a round size: 250 MB, 1 GB. */
+export function limitText(bytes: number): string {
+  return bytes >= 1e9 ? `${bytes / 1e9} GB` : `${bytes / 1e6} MB`;
+}
+
 export type DataFormat = "csv" | "parquet";
 
 /** The extensions the engine reads, as kerteriz.data.SUPPORTED_EXTENSIONS lists them. */
@@ -51,7 +56,7 @@ export function admit(name: string, size: number): Admission {
       ok: false,
       type: "FileTooLarge",
       message:
-        `${name} (${megabytes(size)}) is larger than ${megabytes(LIMIT_BYTES)}, more than the ` +
+        `${name} (${megabytes(size)}) is larger than ${limitText(LIMIT_BYTES)}, more than the ` +
         "browser engine can hold. The kerteriz command line can read it, and so can the " +
         "local engine.",
     };

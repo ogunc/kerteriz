@@ -1185,3 +1185,52 @@ button.small-button {
 .row-actions-cell button {
   margin-left: 0.4rem;
 }
+
+.data-file {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+}
+
+.data-file h3 {
+  font-size: 1.05rem;
+  margin: 1.25rem 0 0.4rem;
+}
+
+.data-file h4 {
+  font-size: 1rem;
+  margin: 1rem 0 0.3rem;
+}
+
+.first-rows {
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+}
+
+.first-rows td {
+  text-align: left;
+}
+
+.columns-table,
+.column-summary {
+  width: auto;
+}
+
+.column-summary th[scope="row"] {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.files th,
+.files td {
+  vertical-align: middle;
+}
+
+.first-rows thead th {
+  text-align: left;
+}
+
+.columns-table caption,
+.column-summary caption {
+  white-space: nowrap;
+}

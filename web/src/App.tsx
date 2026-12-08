@@ -11,13 +11,15 @@ import { fileName } from "./modelText";
 import { fromAnswer } from "./validation";
 import { blockedBecause, DEFAULT_SETTINGS, IDLE, parseSettings, runReducer } from "./run";
 import type { CatalogType } from "./form/document";
-import { DataTab } from "./screen/DataTab";
+import { DataFileView } from "./screen/DataFileView";
+import { DataTab, type Counts } from "./screen/DataTab";
 import { FormView } from "./screen/FormView";
 import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
 import { Tabs } from "./screen/Tabs";
 import { useDataFiles } from "./screen/useDataFiles";
+import { useInspections } from "./screen/useInspections";
 import { useValidation, type Known } from "./screen/useValidation";
 import { ValidationStatus } from "./screen/ValidationStatus";
 import { browserViewStore, type View, type ViewStore } from "./view";
@@ -87,7 +89,21 @@ export function App({
   const examples = info?.examples;
   const files = useDataFiles(engine, info?.dataFiles, names);
   const [chosenFile, setChosenFile] = useState<string>();
+  // after a Stop in the Data tab, nothing there starts again until asked
+  const [dataHeld, setDataHeld] = useState(false);
   const addFiles = files.add;
+  const chosenEntry = files.entries.find((e) => e.id === chosenFile);
+  const inspections = useInspections(engine, chosenEntry, dataHeld);
+  const counts: Record<string, Counts> = {};
+  for (const [key, found] of Object.entries(inspections)) {
+    if (found.state === "ready") {
+      counts[key] = { rows: found.inspection.rows, columns: found.inspection.columns.length };
+    }
+  }
+  const chooseFile = useCallback((id: string) => {
+    setChosenFile(id);
+    setDataHeld(false);
+  }, []);
 
   // files dropped anywhere on the page go to the Data tab
   useEffect(() => {
@@ -102,7 +118,7 @@ export function App({
       if (!dropped.length) return;
       const added = addFiles(dropped);
       setTab("data");
-      if (added !== undefined) setChosenFile(added);
+      if (added !== undefined) chooseFile(added);
     };
     window.addEventListener("dragover", over);
     window.addEventListener("drop", drop);
@@ -110,7 +126,7 @@ export function App({
       window.removeEventListener("dragover", over);
       window.removeEventListener("drop", drop);
     };
-  }, [addFiles]);
+  }, [addFiles, chooseFile]);
 
   useEffect(() => {
     if (text !== undefined || !engine || !examples) return;
@@ -322,9 +338,26 @@ export function App({
                   <DataTab
                     files={files}
                     selected={chosenFile}
-                    onSelect={setChosenFile}
-                    counts={{}}
-                  />
+                    onSelect={chooseFile}
+                    counts={counts}
+                  >
+                    {chosenEntry && chosenEntry.state !== "missing" && (
+                      <DataFileView
+                        key={chosenEntry.id}
+                        entry={chosenEntry}
+                        engine={engine}
+                        inspection={inspections[chosenEntry.id]}
+                        held={dataHeld}
+                        onStop={() => {
+                          setDataHeld(true);
+                          stop();
+                        }}
+                        onAgain={() => {
+                          setDataHeld(false);
+                        }}
+                      />
+                    )}
+                  </DataTab>
                 ),
               },
             ]}
