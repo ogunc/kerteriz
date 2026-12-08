@@ -3,18 +3,18 @@
 The web app in [web/](../web) is a static page that runs the kerteriz engine in the browser.
 There is no server: the page, Python ([Pyodide](https://pyodide.org)), the packages kerteriz
 needs and the kerteriz wheel are plain files served from one place, and the page requests
-nothing from any other origin. Models and results never leave the browser.
+nothing from any other origin. Models, results and data files never leave the browser.
 
 The screen has a model editor, as a form or as text, and a simulation with its results: build,
 write or open a model, see at once whether it is valid, run it and read the results: which
 inputs drive an output, whether the numbers have settled, and the report, tables, samples and
-charts as files. Later slices add data files, decision trees and schedules (see
-[ROADMAP.md](../ROADMAP.md)).
+charts as files. The Data tab looks at your own CSV and Parquet files. Later slices use a data
+column in a model, and add decision trees and schedules (see [ROADMAP.md](../ROADMAP.md)).
 
 ## Using the app
 
-The page has two tabs, **Model** and **Results**. Arrow keys move between them when a tab has
-the focus.
+The page has three tabs, **Model**, **Results** and **Data**. Arrow keys move between them when
+a tab has the focus.
 
 **Model** holds the model text, in the YAML format of [model.md](model.md). The **View**
 switch above it shows the model as a **Form** or as **Text**. A first visit opens the Form;
@@ -35,8 +35,8 @@ Both show the same model: the text is the one stored form, and the form is a vie
   editor. Screen readers announce the line.
 - Relative data paths resolve against the folder `/home/pyodide/models` in the engine, which
   holds the data files of the example models, so `data/history.csv` of `project_cost` works.
-  Other data files cannot be added yet (a later slice); a model that names one shows the
-  engine's message.
+  A model cannot use a file from the Data tab yet (slice S15b-4b); a model that names another
+  file shows the engine's message.
 - **Run** sets the number of samples, the sampling method (Latin hypercube or Monte Carlo)
   and the seed. An empty seed means a new seed each run; the seed used is shown with the
   results, and **Use seed … again** puts it back in the Seed field to repeat the run.
@@ -190,13 +190,67 @@ loads a new one: the page shows the loading progress again, and nothing of the s
 kept. The editor stays usable meanwhile. The second load is faster when the browser has kept
 the engine files.
 
+### The Data tab
+
+**Data files are read on your computer, by the engine in the browser: they are not uploaded
+anywhere.**
+
+- **Add file…** opens the browser's file picker (several files at once); files can also be
+  dropped anywhere on the page, which opens the Data tab. The button is the keyboard way to do
+  the same. CSV (`.csv`) and Parquet (`.parquet`, `.pq`) files are accepted; a file of another
+  kind is refused with a message.
+- A file is not copied into the engine: the worker mounts the browser's `File` object with the
+  worker file system (WORKERFS), and the engine reads it where it is
+  ([browser.md](browser.md#mount-user-files-without-copying-them)). Each file is under
+  `/home/pyodide/data/<n>/<file name>` in the engine.
+- The list holds the data files of the examples, marked **example**, and the files you added,
+  with their name, kind, size and, once a file has been looked at, its numbers of rows and
+  columns. **Remove** takes a file off the list and unmounts it; examples stay.
+- Choosing a file in the list (attaching one chooses it) shows its line (rows, columns, the
+  time the engine took), its **Columns** (name, type, number of missing values), its **First
+  rows** (20, in a table that scrolls sideways and down in its own area) and, for the
+  **Column** chosen, its **Summary numbers** and its **Chart**. The engine's `inspect_table`
+  gives the columns and first rows, `describe` the numbers of the one column it reads, and
+  `column_chart` the chart: a histogram for a number, the bars of the most frequent values
+  otherwise. The types are number, whole number, text, date and true or false; a CSV file's
+  are taken from its values, a Parquet file's from its schema (so text holding dates is text,
+  and decimals that happen to be whole are numbers).
+- A section that has nothing to show says why: a column missing in every row has no summary
+  and no chart, and a text, date or true or false column has no mean, spread or percentiles,
+  so its counts and most frequent value are shown instead.
+- Work that takes more than 0.3 s says that it is running, with the time so far and **Stop**.
+  Stop ends the engine and loads a new one, as in the Results tab: the files stay attached
+  (the page mounts them again in the new engine), and nothing starts again until **Read
+  again**.
+- Messages (a file attached, refused, removed, the notice of a large file) are announced to
+  screen readers.
+
+The size rule, from the limits measured in the browser ([browser.md](browser.md#limits-on-large-data):
+a whole table of about 1 GB of CSV was read, 1.5 GB was not, with WebAssembly memory capped at
+4 GiB):
+
+| File size | What happens |
+|---|---|
+| up to 250 MB | attached |
+| above 250 MB, up to 1 GB | attached, with a notice that some analyses may run out of memory |
+| above 1 GB | refused: the browser engine cannot hold it; the command line can read it, and so can the local engine |
+
+The two numbers are `NOTICE_BYTES` and `LIMIT_BYTES` in
+[src/data/rules.ts](../web/src/data/rules.ts) (1 MB is 1 000 000 bytes). A file is attached
+for the visit only.
+
 ### What is stored in the browser
 
 The draft text of the editor, in the browser's local storage under the key `kerteriz.draft`,
-saved as you type, and the view chosen (Form or Text) under `kerteriz.view`. Nothing is uploaded anywhere: models, results and
-downloads stay on your device. Run settings and results are not kept between visits.
+saved as you type, the view chosen (Form or Text) under `kerteriz.view`, and the names of the
+data files you added under `kerteriz.files`. Nothing about a data file's content is stored:
+not its size, columns or rows. After a reload the Data tab lists those names as **missing**,
+with **Attach again…**, which takes the file you pick in its place; adding a file of the same
+name restores it too, and **Remove** forgets the name. Nothing is uploaded anywhere: models,
+results, data files and downloads stay on your device. Run settings and results are not kept
+between visits.
 
-To clear the draft, remove the site's data in the browser (in Chrome and Edge: the icon left
+To clear the draft and the file names, remove the site's data in the browser (in Chrome and Edge: the icon left
 of the address, **Site settings**, **Delete data**; in Firefox: the padlock icon, **Clear
 cookies and site data**). An empty editor is not stored as a draft: the next visit starts with
 the example. When the browser blocks storage (for example in some private modes), the page
@@ -244,7 +298,7 @@ npm run e2e         # end to end tests of dist/ in headless Chromium, in paralle
 npm run format      # rewrite the files in Prettier's style
 ```
 
-`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs two end to end tests at once, each
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs three end to end tests at once, each
 with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
 The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
@@ -282,6 +336,14 @@ samples, the probability below a target value, the rank correlation of two varia
 Stability sentence (settled at 10 000 samples, not settled at 50 with a tolerance of 0.1 %),
 and the downloads, through the menu used by keyboard: a report in one file with no reference
 to another origin, the samples CSV with every row and column, and an SVG that parses as XML.
+
+The third ([e2e/data.mjs](../web/e2e/data.mjs)) writes small data files with the Python library
+in a temporary folder and checks the Data tab: a CSV and a Parquet file attached by the picker
+show the row count, column types and mean of one column that the library gives; a 30 MB CSV
+attaches and is inspected while a 10 ms timer runs in the page, whose longest gap shows the
+page stayed responsive (it fails above 250 ms); a `.txt` file is refused with the message; after
+a reload the files are listed as missing and attaching one again restores it; every request
+went to the page's own origin as a GET with no body, and no file content is in local storage.
 The CI job `web` runs all of these.
 
 ### Size and speed
@@ -298,6 +360,7 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 | From a change in the Form view to the validation status (a model without data) | about 40 ms |
 | From a parameter edit to the updated preview (250 ms of it the pause) | about 0.3 s |
 | Opening a Results section of `project_cost`, 10 000 samples, to its charts | about 0.05 to 0.4 s |
+| Attaching and inspecting a 30 MB CSV (600 000 rows, 11 columns) | about 1.3 to 1.4 s, of it about 1 s in the engine; longest timer gap 11 to 24 ms |
 
 The browser caches the engine files, so a second visit skips the download.
 
@@ -314,6 +377,9 @@ interface Engine {
   writeFile(path: string, data: string | Uint8Array): Promise<void>;
   readFile(path: string): Promise<Uint8Array>;
   readFile(path: string, encoding: "utf8"): Promise<string>;
+  attachFile(file: File): Promise<AttachedFile>; // name, size, format, path, notice
+  detachFile(path: string): Promise<void>;
+  attached(): AttachedFile[];
   dispose(): void;
 }
 ```
@@ -360,6 +426,25 @@ interface Engine {
   probability `below` and `above` it), `statistic` (of a convergence chart, such as `p90`) and
   `one_at_a_time` (the tornado of the model in place of the one from the samples); a
   `scatter` chart gives the achieved rank `correlation` of its two variables.
+- `attachFile(file)` applies the size rule, then mounts the `File` in the worker with WORKERFS,
+  without copying it, under `/home/pyodide/data/<n>/` (`DATA_FOLDER` in
+  [protocol.ts](../web/src/engine/protocol.ts)), and resolves with the path to give a command
+  as `data`. A file that is not CSV or Parquet, or above 1 GB, rejects with an `EngineError`
+  of type `UnsupportedFile` or `FileTooLarge` and nothing is sent to the worker. `detachFile`
+  unmounts it, and `attached()` lists the files mounted now. A new engine (after Stop) has
+  none: the page mounts its files again. `ready` also gives `dataFiles`, the examples' data
+  files with their path and size.
+- Two commands serve the Data tab and are not on the command line or the MCP server:
+  `inspect_table` (`data`, `limit` (20): the `columns`, each with its `name`, its `type`
+  (number, whole number, text, date or true or false) and its `missing` count, the `rows`, the
+  first rows as `head` with `columns` and `rows`, the `format`, the `bytes`, the `seconds` it
+  took and `source`, `metadata` when a Parquet file's own statistics gave the counts, `data`
+  when the rows were read; see `kerteriz.data.inspect_table`) and `column_chart` (`data`,
+  `column`, `bins` (40), `top` (15): reads that one column and draws a histogram of a numeric
+  column or the bars of the most frequent values of another, as `svg` with the numbers drawn
+  in `table`). A CSV file is read in chunks of 100 000 rows, so memory stays bounded, and a
+  row with more or fewer fields than the header is an error that names its line. `describe`
+  with `columns` reads only those columns.
 - `onProgress` reports the load: a stage name (Loading Python, Loading packages, Installing
   kerteriz, Copying examples, Starting kerteriz), the fraction done, and the bytes downloaded
   of the total. If loading fails, `ready` rejects with an `EngineError`.
