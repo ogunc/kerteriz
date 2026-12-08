@@ -20,6 +20,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
     ),
     "kerteriz.data": (
         "DataSourceError",
+        "inspect_table",
         "load_table",
     ),
     "kerteriz.datastats": (
@@ -313,6 +314,7 @@ __all__ = [
     "from_dict",
     "forecast",
     "frontier",
+    "inspect_table",
     "load_table",
     "names_in",
     "nearest_correlation",

@@ -1524,6 +1524,72 @@ def describe(
     return {"data": data, "numeric": d.numeric, "categorical": d.categorical}
 
 
+def inspect_table(data: str, *, limit: int = 20, report: Report | None = None) -> dict[str, Any]:
+    """A look at a data file: its columns with a plain type and a missing count each, the row
+    count and the first ``limit`` rows (see :func:`kerteriz.data.inspect_table`)."""
+    from kerteriz.data import inspect_table as inspect
+
+    out = report or Report()
+    check_int(limit, "limit", 0)
+    existing_file(data)
+    with reading():
+        found = inspect(data, limit)
+    head = found.head
+    out.print(
+        f"{data}: {found.rows:,} rows, {len(found.columns)} columns "
+        f"({found.format}, {found.bytes:,} bytes, {found.seconds:.2f} s)"
+    )
+    for column in found.columns:
+        out.print(f"  {column['name']}: {column['type']}, {column['missing']:,} missing")
+    return {
+        "data": data,
+        "format": found.format,
+        "bytes": found.bytes,
+        "rows": found.rows,
+        "columns": found.columns,
+        "head": {
+            "columns": [str(c) for c in head.columns],
+            "rows": [list(row) for row in head.itertuples(index=False, name=None)],
+        },
+        "seconds": found.seconds,
+        "source": found.source,
+    }
+
+
+def column_chart(
+    data: str,
+    *,
+    column: str,
+    bins: int = 40,
+    top: int = 15,
+    title: str | None = None,
+    report: Report | None = None,
+) -> dict[str, Any]:
+    """The chart of one column of a data file, reading only that column: a histogram for a
+    numeric column, else the bars of its most frequent values."""
+    from kerteriz.charts import column_chart as draw
+
+    out = report or Report()
+    check_int(bins, "bins", 1)
+    check_int(top, "top", 1)
+    table = load_data(data, [column], select=True)
+    series = table[column]
+    if int(series.notna().sum()) == 0:
+        raise invalid(f"column {column!r} has no values to chart", "NoValues")
+    with reading():
+        made = draw(series, column, bins=bins, top=top, title=title)
+    out.artifact(made.svg)
+    return {
+        "data": data,
+        "column": column,
+        "kind": made.kind,
+        "title": made.title,
+        "bytes": len(made.svg.encode("utf-8")),
+        "table": made.data,
+        "svg": made.svg,
+    }
+
+
 def forecast(
     data: str,
     *,
@@ -1903,6 +1969,9 @@ COMMANDS: dict[str, Callable[..., dict[str, Any]]] = {
     # for the web app's results screen; not on the command line or the MCP server
     "export_samples": export_samples,
     "convergence": convergence,
+    # for the web app's data tab; not on the command line or the MCP server
+    "inspect_table": inspect_table,
+    "column_chart": column_chart,
 }
 
 

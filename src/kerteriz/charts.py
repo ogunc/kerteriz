@@ -34,6 +34,7 @@ import pandas as pd
 __all__ = [
     "Chart",
     "coefficient_chart",
+    "column_chart",
     "comparison_chart",
     "contribution_chart",
     "convergence_chart",
@@ -47,6 +48,7 @@ __all__ = [
     "forecast_chart",
     "format_number",
     "format_percent",
+    "frequency_chart",
     "frontier_chart",
     "histogram_chart",
     "history_chart",
@@ -762,10 +764,12 @@ def histogram_chart(
     percentiles: Sequence[float] | None = (10, 50, 90),
     target: float | None = None,
     title: str | None = None,
+    unit: str = "samples",
 ) -> Chart:
     """Histogram of ``values`` with a marker at each of ``percentiles`` and, with ``target``,
     a line at that value and the probability on each side of it. Bars below the target are
-    solid, bars above it hatched."""
+    solid, bars above it hatched. ``unit`` names what the values are (``samples`` of a
+    simulation, ``values`` of a data column) in the subtitle and the axis title."""
     x = _values(values, name)
     edges, counts = _bins(x, bins)
     n = x.size
@@ -773,10 +777,10 @@ def histogram_chart(
     qs = _percentiles(percentiles)
     marks = [float(v) for v in np.percentile(x, qs)] if qs else []
     xs = _Linear([edges[0], edges[-1], *([target] if target is not None else [])], name)
-    ys = _Linear([0, float(share.max())], "Share of samples", zero=True, percent=True)
+    ys = _Linear([0, float(share.max())], f"Share of {unit}", zero=True, percent=True)
     legend = _Legend()
     below = above = None
-    subtitle = f"{n:,} samples, {len(counts)} bins"
+    subtitle = f"{n:,} {unit}, {len(counts)} bins"
     if target is not None:
         target = float(target)
         below = float(np.mean(x <= target))
@@ -814,6 +818,63 @@ def histogram_chart(
     if target is not None:
         data.attrs.update(target=target, below=below, above=above)
     return _chart(frame, data, "histogram", f"histogram of {n} values of {name}")
+
+
+DEFAULT_TOP = 15  # bars of a frequency chart
+
+
+def frequency_chart(
+    values: Any, name: str, *, top: int = DEFAULT_TOP, title: str | None = None
+) -> Chart:
+    """Bars of the ``top`` most frequent values of ``values`` (missing values left out), the
+    most frequent on top and ties in sort order, each labelled with its count and share. The
+    subtitle gives how many values and distinct values there are and how many are shown."""
+    if isinstance(top, bool) or not isinstance(top, int | np.integer) or top < 1:
+        raise ValueError(f"top must be a positive integer, got {top!r}")
+    present = pd.Series(values).dropna()
+    if present.empty:
+        raise ValueError(f"{name}: no values to chart")
+    counts = present.astype(str).value_counts()
+    order = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = order[: int(top)]
+    labels = [label for label, _ in shown]
+    count = np.array([c for _, c in shown], dtype=float)
+    n = int(present.size)
+    share = count / n
+    xs = _bar_axis([*count, 1], "Count of values")
+    subtitle = f"{n:,} values, {len(order):,} distinct" + (
+        f"; the {len(shown)} most frequent shown" if len(shown) < len(order) else ""
+    )
+    frame = _Frame(
+        title or f"Most frequent values of {name}", xs, None, subtitle=subtitle, right=86,
+        categories=labels,
+    )  # fmt: skip
+    for i, (c, s) in enumerate(zip(count, share, strict=True)):
+        top_y, h = frame.band(i)
+        frame.svg.rect(xs(0), top_y + 5, xs(c) - xs(0), h - 10, "f0")
+        text = f"{int(c):,} ({format_percent(s)})"
+        frame.svg.text(xs(c) + 5, top_y + h / 2 + 4, text, "sm ha")
+    data = pd.DataFrame({"value": labels, "count": count.astype(int), "share": share})
+    data.attrs.update(n=n, distinct=len(order))
+    return _chart(frame, data, "frequency", f"the most frequent values of {name}")
+
+
+def column_chart(
+    values: Any,
+    name: str,
+    *,
+    bins: int = DEFAULT_BINS,
+    top: int = DEFAULT_TOP,
+    title: str | None = None,
+) -> Chart:
+    """The chart of one column of a table: a histogram of its values for a numeric column
+    (booleans excepted), else the bars of its most frequent values."""
+    series = pd.Series(values)
+    numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
+    if numeric:
+        return histogram_chart(series.to_numpy(dtype=float), name, bins=bins, title=title,
+                               unit="values")  # fmt: skip
+    return frequency_chart(series, name, top=top, title=title)
 
 
 def _quantiles(x: np.ndarray) -> np.ndarray:
