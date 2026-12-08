@@ -42,7 +42,10 @@ one slice and marks it done here when it finishes.
   - [ ] Stability: draw the band of the chosen tolerance and the chart of the 90th percentile (now the mean, with the 1 % band)
   - [ ] export_samples and convergence on the command line and the MCP server (now library and web only)
 - [x] S15b-4a Data files: attach, inspect, describe
-- [ ] S15b-4b Fit a column and use it as a model input
+- [x] S15b-4b Fit a column and use it as a model input
+  - [ ] Close fits of data: the engine has no rule for them (the close rule is for estimates), so no candidate is labelled close
+  - [ ] Keep the Form view's undo history when switching to the Text view and back (it starts again now)
+  - [ ] Fit speed in the browser: one column of the 30 MB CSV takes about 20 s (above the 15 s aim), mostly the families without a closed form fit
 - [ ] S15b-5 Decision trees and schedules
 - [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import

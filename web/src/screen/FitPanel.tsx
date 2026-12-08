@@ -228,6 +228,7 @@ function Candidates({
               setUsing(false);
             }}
             onUse={(name, mode) => {
+              setUsing(false);
               onUse({
                 name,
                 mode,

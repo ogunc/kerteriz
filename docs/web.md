@@ -8,8 +8,9 @@ nothing from any other origin. Models, results and data files never leave the br
 The screen has a model editor, as a form or as text, and a simulation with its results: build,
 write or open a model, see at once whether it is valid, run it and read the results: which
 inputs drive an output, whether the numbers have settled, and the report, tables, samples and
-charts as files. The Data tab looks at your own CSV and Parquet files. Later slices use a data
-column in a model, and add decision trees and schedules (see [ROADMAP.md](../ROADMAP.md)).
+charts as files. The Data tab looks at your own CSV and Parquet files and fits a distribution
+to a column, which becomes an input of the model. Later slices add decision trees and
+schedules (see [ROADMAP.md](../ROADMAP.md)).
 
 ## Using the app
 
@@ -35,8 +36,9 @@ Both show the same model: the text is the one stored form, and the form is a vie
   editor. Screen readers announce the line.
 - Relative data paths resolve against the folder `/home/pyodide/models` in the engine, which
   holds the data files of the example models, so `data/history.csv` of `project_cost` works.
-  A model cannot use a file from the Data tab yet (slice S15b-4b); a model that names another
-  file shows the engine's message.
+  A file attached in the Data tab is also there as `files/<file name>`, the path a linked
+  input names (see [Fitting a column](#fitting-a-column)); a model that names another file
+  shows the engine's message.
 - **Run** sets the number of samples, the sampling method (Latin hypercube or Monte Carlo)
   and the seed. An empty seed means a new seed each run; the seed used is shown with the
   results, and **Use seed … again** puts it back in the Seed field to repeat the run.
@@ -126,7 +128,8 @@ What stays in the Text view:
 
 - Inputs fitted to a data column (`type: fit`), empirical inputs that read a data column and
   inputs with keys the form does not know are shown read only, with a note; they keep their
-  place among the rows.
+  place among the rows. A fit input is made without YAML from the Data tab (see
+  [Fitting a column](#fitting-a-column)).
 - The `data`, `decisions` and `optimize` sections, and any other key, are kept exactly as they
   are and listed under **Edited in the Text view**; so is a `correlations` section in a form
   the grid does not cover (such as pairs written as lists).
@@ -225,6 +228,51 @@ anywhere.**
 - Messages (a file attached, refused, removed, the notice of a large file) are announced to
   screen readers.
 
+#### Fitting a column
+
+Under the chart of the column chosen, **Fit a distribution** fits the candidate families to
+the column's values with the engine's `fit` command (see [fitting.md](fitting.md)), in the
+worker, so the page stays responsive. Work that takes more than 0.3 s shows the time so far and
+**Stop**, as above.
+
+- Only a column of numbers can be fitted. A text, date or true or false column, a column
+  missing in every row and one with fewer than 5 values says why instead of offering **Fit**.
+  A message of the engine (such as values that are all equal) is shown as it is.
+- **Fit** lists the fitted families, best first, as a table: the family, its fitted
+  parameters, the criterion the engine ranked them by (AIC, lower is better) and the goodness
+  of fit p value with its test (Kolmogorov-Smirnov, or chi square for a count). The best is
+  marked **best**. The line above says how many values were fitted and how many missing ones
+  were left out. Families that could not be fitted are listed, collapsed, with the reason.
+  The engine has no rule for calling two fits of data close (the close matches of
+  [From estimates](#defining-an-input-from-estimates) are a rule for estimates), so no
+  candidate is labelled close.
+- Above 200 000 values the engine fits and ranks every family on a random sample of 200 000
+  (see [Large columns](fitting.md#large-columns)); the panel then says so, with the size and
+  the seed. The chart shows every value.
+- The chart is the histogram of the values as a density with the chosen candidate's density
+  drawn over it, made by the engine. Choosing another candidate shows its chart.
+- **Use as input** asks for the input's name, with a suggestion made from the column name (a
+  valid name not used by the model), and how the input keeps the fit:
+  - **Fixed**: the chosen family with its fitted parameters, a plain distribution input such
+    as `{type: triangular, low: 0, mode: 0, high: 16.46}`.
+  - **Linked**: the model's fit input (see [The fit input type](fitting.md#the-fit-input-type)),
+    `{type: fit, data: <source>, column: <column>, candidates: [<family>]}`, with a data source
+    for the file; the model fits that family to the column again each time it is checked or
+    run. A file of yours is named `files/<file name>`, an example's data file by its place in
+    the examples (`../examples/project_cost/data/history.csv`); a data source that already
+    reads the file is used again. A fit input needs a column without missing values, so a
+    column with missing values offers Fixed only, and says why.
+- A name the model already has (an input, output or decision) is refused with a message, and
+  so is one that is not a valid name. **Add to the model** opens the Model tab in the Form
+  view with the new input as the last input, and says what was added. It is one change of the
+  form, so **Undo** takes it out (and its new data source) and **Redo** puts it back; when the
+  text has comments, the form asks first, as for any form change. The input is not used by a
+  formula yet: add it to one in Outputs.
+- A linked input reads its file in this visit only. After a reload, until the file is
+  attached again, the model is not valid and the input and the status line say: its data file
+  is not attached in this visit, attach it again in the Data tab with **Attach again…**. The
+  model is checked again whenever a file is attached or removed.
+
 The size rule, from the limits measured in the browser ([browser.md](browser.md#limits-on-large-data):
 a whole table of about 1 GB of CSV was read, 1.5 GB was not, with WebAssembly memory capped at
 4 GiB):
@@ -298,7 +346,7 @@ npm run e2e         # end to end tests of dist/ in headless Chromium, in paralle
 npm run format      # rewrite the files in Prettier's style
 ```
 
-`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs three end to end tests at once, each
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs four end to end tests at once, each
 with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
 The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
@@ -341,10 +389,21 @@ The third ([e2e/data.mjs](../web/e2e/data.mjs)) writes small data files with the
 in a temporary folder and checks the Data tab: a CSV and a Parquet file attached by the picker
 show the row count, column types and mean of one column that the library gives; a 30 MB CSV
 attaches and is inspected while a 10 ms timer runs in the page, whose longest gap shows the
-page stayed responsive (it fails above 250 ms); a `.txt` file is refused with the message; after
+page stayed responsive (it fails above 250 ms), and fitting one of its columns runs with the same
+timer, says it used a sample, and keeps the gap within the same limit; a `.txt` file is refused
+with the message; after
 a reload the files are listed as missing and attaching one again restores it; every request
 went to the page's own origin as a GET with no body, and no file content is in local storage.
-The CI job `web` runs all of these.
+
+The fourth ([e2e/fit.mjs](../web/e2e/fit.mjs)) fits columns of the example data file and
+checks them against the library: the candidates and the best family with its parameters; another
+candidate redraws the chart; a taken name is refused; a fixed input is added (after the
+comment question), shows in the Form and the Text view, undo takes it out and redo puts it
+back, and used in a formula it runs and the Drivers view lists it. A linked input of
+`delay_days` writes the fit input and its data source, and runs with the Drivers view listing
+it. A linked input of a file attached from disk, after a reload, makes the model not valid
+with the message at the input and in the status line, and attaching the file again makes it
+valid. Every form edit goes through the in-step helper. The CI job `web` runs all of these.
 
 ### Size and speed
 
@@ -361,6 +420,7 @@ One machine's results, Pyodide 314.0.8 in headless Chromium, files served locall
 | From a parameter edit to the updated preview (250 ms of it the pause) | about 0.3 s |
 | Opening a Results section of `project_cost`, 10 000 samples, to its charts | about 0.05 to 0.4 s |
 | Attaching and inspecting a 30 MB CSV (600 000 rows, 11 columns) | about 1.3 to 1.4 s, of it about 1 s in the engine; longest timer gap 11 to 24 ms |
+| Fitting one column of that CSV (eight families on a sample of 200 000 values, with the charts), the four end to end tests running at once | about 20 s; longest timer gap 42 ms |
 
 The browser caches the engine files, so a second visit skips the download.
 
@@ -429,11 +489,18 @@ interface Engine {
 - `attachFile(file)` applies the size rule, then mounts the `File` in the worker with WORKERFS,
   without copying it, under `/home/pyodide/data/<n>/` (`DATA_FOLDER` in
   [protocol.ts](../web/src/engine/protocol.ts)), and resolves with the path to give a command
-  as `data`. A file that is not CSV or Parquet, or above 1 GB, rejects with an `EngineError`
+  as `data`. The worker also links it as `/home/pyodide/models/files/<file name>`
+  (`LINK_FOLDER`), the path a linked input names, which stays the same in every engine and
+  visit; the newest file of a name takes the link, and `detachFile` removes its link. A file that is not CSV or Parquet, or above 1 GB, rejects with an `EngineError`
   of type `UnsupportedFile` or `FileTooLarge` and nothing is sent to the worker. `detachFile`
   unmounts it, and `attached()` lists the files mounted now. A new engine (after Stop) has
   none: the page mounts its files again. `ready` also gives `dataFiles`, the examples' data
   files with their path and size.
+- The Data tab's **Fit** runs `fit` (`data`, `column`, with `charts: true`), the command of
+  the command line and the MCP server: the ranking `table` (each family with its
+  `parameters`, criteria, test and `skipped` reason), `best_name`, `best`, `n`, `dropped`,
+  `subsample` above the row limit, and with `charts` the `charts`, for each fitted family the
+  SVG of `kerteriz.charts.fit_chart` over every value.
 - Two commands serve the Data tab and are not on the command line or the MCP server:
   `inspect_table` (`data`, `limit` (20): the `columns`, each with its `name`, its `type`
   (number, whole number, text, date or true or false) and its `missing` count, the `rows`, the

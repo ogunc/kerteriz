@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Web app
+
+- The Data tab fits distributions to a numeric column, lists the ranked candidates with their
+  parameters and criterion, the best marked, and draws the chosen one over the data. **Use as
+  input** adds it to the model as a fixed distribution or as a fit input linked to the file,
+  as one undo step of the Form view. A linked input whose file is not attached after a reload
+  says so at the input and points to **Attach again**.
+- The `fit` command takes `charts`, which adds for each fitted family the SVG of the data
+  with that family's density.
+
 ## 0.1.0
 
 The first release.
