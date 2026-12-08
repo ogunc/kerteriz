@@ -420,6 +420,10 @@ class Tools:
         information: Annotated[
             str | None, Field(description="value of perfect information on this chance node")
         ] = None,
+        control: Annotated[
+            str | None,
+            Field(description="value of choosing the outcome of this chance node (trees only)"),
+        ] = None,
     ) -> Any:
         return self.run(
             "solve",
@@ -429,6 +433,7 @@ class Tools:
                 "risk_tolerance": risk_tolerance,
                 "dot": dot,
                 "information": information,
+                "control": control,
             },
         )
 
@@ -792,7 +797,7 @@ DESCRIPTIONS: dict[str, str] = {
     "objective and constraints.",
     "solve": "Roll back a decision tree or influence diagram to its best policy. Returns the "
     "expected value or certainty equivalent, the policy table and the rendered tree, "
-    "optionally the value of information.",
+    "optionally the value of information and, for a tree, the value of control.",
     "schedule": "Compute the critical path of a project schedule and, with simulate, its "
     "schedule risk. Returns the baseline duration, cost and critical tasks, and duration "
     "percentiles and task criticality when simulated.",

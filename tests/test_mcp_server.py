@@ -229,6 +229,7 @@ YAML_CASES = [
     ),
     ("optimize", "examples/production_mix/model.yaml", {"seed": 7, "max_evaluations": 300}),
     ("solve", "examples/drill_or_not/tree.yaml", {"information": "Test result"}),
+    ("solve", "examples/drill_or_not/tree.yaml", {"control": "Oil"}),
     ("solve", "examples/drill_or_not/diagram.yaml", {"risk_tolerance": 500.0}),
     ("solve", "examples/drill_or_not/tree.yaml", {"dot": True}),
     ("schedule", "examples/small_build/schedule.yaml", {}),

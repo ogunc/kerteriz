@@ -316,9 +316,13 @@ efficient frontier of order_quantity: risk std(profit), 4 points
 prints the value, the policy and the rendered tree. `--set NAME=VALUE` overrides a parameter
 for this run (repeatable), `--risk-tolerance R` solves with an exponential utility and reports
 certainty equivalents, `--information EVENT` adds the value of perfect information on a chance
-node and `--dot` prints only the DOT text of the solved tree (of the diagram for a diagram
-file). JSON fields: `file`, `kind`, `name`, `objective`, `value`, `utility`,
-`risk_tolerance`, `parameters`, `policy`, `nodes` and `information`; with `--dot`, `dot`.
+node, `--control EVENT` (trees only) the value of choosing its outcome, and `--dot` prints only
+the DOT text of the solved tree (of the diagram for a diagram file). JSON fields: `file`,
+`kind`, `name`, `objective`, `value`, `utility`, `risk_tolerance`, `parameters`, `policy`,
+`nodes`, `information` (`event`, `value_with`, `value_without`, `difference`, `outcomes`) and
+`control` (the same, with `best_outcome`); with `--dot`, `dot`. With `--control "Test result"`
+the example adds `value of control of Test result: 62.6182 (choosing good: value 101.818,
+without 39.2)`.
 
 ```console
 $ kerteriz solve examples/drill_or_not/tree.yaml --information Oil

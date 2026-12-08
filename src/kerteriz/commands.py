@@ -1206,9 +1206,12 @@ def solve(
     risk_tolerance: float | None = None,
     dot: bool = False,
     information: str | None = None,
+    control: str | None = None,
     report: Report | None = None,
 ) -> dict[str, Any]:
-    """Roll back a decision tree or influence diagram: value, policy and rendered tree."""
+    """Roll back a decision tree or influence diagram: value, policy and rendered tree.
+    ``information`` adds the value of perfect information on a chance node; ``control``, of a
+    tree only, the value of choosing the outcome of a chance node."""
     out = report or Report()
     if risk_tolerance is not None and (
         isinstance(risk_tolerance, bool)
@@ -1226,13 +1229,17 @@ def solve(
     options: dict[str, Any] = {}
     if risk_tolerance is not None:
         options = {"utility": "exponential", "risk_tolerance": risk_tolerance}
-    if information is not None:
+    if control is not None and kind != "tree":
+        raise invalid("control applies to decision tree files, not to an influence diagram")
+    if information is not None or control is not None:
         chance = (
             obj.nodes("chance")
             if kind == "diagram"
             else list(dict.fromkeys(obj.solve().nodes.query("type == 'chance'")["name"]))
         )
-        check_outputs(information, chance, "chance node")
+        for event in (information, control):
+            if event is not None:
+                check_outputs(event, chance, "chance node")
 
     if kind == "tree":
         tree = obj
@@ -1297,6 +1304,22 @@ def solve(
             f"without {number(value_of_information['value_without'])})",
         )
         document["information"] = value_of_information
+    if control is not None:
+        cv = obj.value_of_control(control, parameters or None)
+        document["control"] = {
+            "event": cv.event,
+            "value_with": cv.value_with,
+            "value_without": cv.value_without,
+            "difference": cv.difference,
+            "best_outcome": cv.best_outcome,
+            "outcomes": cv.outcomes,
+        }
+        out.print(
+            "",
+            f"value of control of {control}: {number(cv.difference)} "
+            f"(choosing {cv.best_outcome}: value {number(cv.value_with)}, "
+            f"without {number(cv.value_without)})",
+        )
     return document
 
 

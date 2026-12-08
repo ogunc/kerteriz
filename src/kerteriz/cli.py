@@ -255,6 +255,7 @@ def _solve(args: argparse.Namespace) -> dict[str, Any]:
         "risk_tolerance": args.risk_tolerance,
         "dot": args.dot,
         "information": args.information,
+        "control": args.control,
     }
 
 
@@ -406,6 +407,11 @@ def _register_solve(sub: Any, common: argparse.ArgumentParser) -> None:
         "--information",
         metavar="EVENT",
         help="value of perfect information on a chance node",
+    )
+    p.add_argument(
+        "--control",
+        metavar="EVENT",
+        help="value of choosing the outcome of a chance node (trees only)",
     )
 
 

@@ -61,7 +61,7 @@ is `import_schedule`), and three tools for files. Paths are relative to the root
 | `show` | `show` | read a folder saved by `simulate`, `optimize` or `predict` | the saved run and summary; a predictor from its info.json only |
 | `sensitivity` | `sensitivity` | find which inputs drive an output (result, tornado, sobol) | a table ranking the inputs |
 | `optimize` | `optimize` | find the best decisions of a model, or its efficient frontier | decisions, objective, constraints; or the frontier table |
-| `solve` | `solve` | roll back a decision tree or influence diagram | value, policy, rendered tree, value of information, or DOT text |
+| `solve` | `solve` | roll back a decision tree or influence diagram | value, policy, rendered tree, value of information and of control, or DOT text |
 | `schedule` | `schedule` | compute the critical path and, with `simulate`, schedule risk | baseline, critical tasks, duration percentiles, task criticality |
 | `import_schedule` | `import-schedule` | convert an XML exchange format or XER plan to a schedule | import report and schedule, written as YAML to `output` when given |
 | `fit` | `fit` | fit distributions to a column of a data file | ranking and the best fit as a model input |

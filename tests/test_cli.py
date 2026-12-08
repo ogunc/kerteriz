@@ -360,6 +360,32 @@ def test_solve_tree(capsys):
     assert [p["choice"] for p in doc["policy"]] == list(tree.solve({"p_oil": 0.5}).policy["choice"])
 
 
+def test_solve_control(capsys):
+    tree = DecisionTree.from_yaml(TREE)
+    code, out, _ = run(capsys, "solve", TREE, "--control", "Test result")
+    assert code == 0
+    assert "value of control of Test result: 62.6182 (choosing good" in out
+    doc = run_json(
+        capsys, "solve", TREE, "--set", "p_oil=0.5", "--information", "Oil", "--control", "Oil"
+    )
+    cv = tree.value_of_control("Oil", {"p_oil": 0.5})
+    assert doc["control"]["difference"] == pytest.approx(cv.difference)
+    assert doc["control"]["best_outcome"] == cv.best_outcome == "oil"
+    assert doc["control"]["value_with"] == pytest.approx(cv.value_with)
+    assert [r["outcome"] for r in doc["control"]["outcomes"]] == ["oil", "dry"]
+    assert doc["information"]["difference"] == pytest.approx(
+        tree.value_of_information("Oil", {"p_oil": 0.5}).difference
+    )
+    assert "control" not in run_json(capsys, "solve", TREE)
+
+
+def test_solve_control_errors(capsys):
+    code, _, err = run(capsys, "solve", TREE, "--control", "Weather")
+    assert code == 2 and "unknown chance node 'Weather'" in err
+    code, _, err = run(capsys, "solve", DIAGRAM, "--control", "Oil")
+    assert code == 2 and "control applies to decision tree files" in err
+
+
 def test_solve_risk_tolerance_and_dot(capsys):
     tree = DecisionTree.from_yaml(TREE)
     doc = run_json(capsys, "solve", TREE, "--risk-tolerance", 100)
