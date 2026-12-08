@@ -183,8 +183,8 @@ async function main() {
     // 3. 30 MB of CSV, with a 10 ms timer running in the page
     await page.evaluate(() => {
       const probe = { max: 0, last: performance.now(), ticks: 0 };
-      window.__probe = probe;
-      window.__timer = setInterval(() => {
+      globalThis.__probe = probe;
+      globalThis.__timer = setInterval(() => {
         const now = performance.now();
         probe.max = Math.max(probe.max, now - probe.last);
         probe.last = now;
@@ -196,8 +196,8 @@ async function main() {
     await shown("large.csv", RUN_TIMEOUT);
     timings.largeAttachInspectSeconds = (Date.now() - started) / 1000;
     const probe = await page.evaluate(() => {
-      clearInterval(window.__timer);
-      return window.__probe;
+      clearInterval(globalThis.__timer);
+      return globalThis.__probe;
     });
     timings.largeLongestGapMs = Math.round(probe.max);
     timings.largeEngineSeconds = Number(
