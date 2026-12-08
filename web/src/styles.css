@@ -1292,3 +1292,73 @@ button.small-button {
   display: flex;
   gap: 0.5rem;
 }
+
+/* the decision tree screens */
+.tree-headline {
+  margin: 0.5rem 0;
+}
+
+.tree-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0.75rem 0;
+}
+
+.tree-numbers dt {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.tree-numbers dd {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-stale {
+  border-left: 4px solid var(--error);
+  padding-left: 0.75rem;
+}
+
+.figure-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+/* a large tree scrolls inside its own area; the page keeps its width */
+.tree-scroll {
+  max-height: 32rem;
+  max-width: 100%;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.tree-scroll:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chart-svg.tree-scroll svg {
+  max-width: none;
+  display: block;
+}
+
+.tree-events,
+.tree-downloads {
+  margin-top: 1.5rem;
+}
+
+.tree-downloads .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tree-events select {
+  max-width: 24rem;
+}

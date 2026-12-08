@@ -1,5 +1,6 @@
 // The Model tab: the model in the Form or the Text view, with its examples menu, Open and
-// Download.
+// Download. The tree screen uses it too, with the text only. The examples menu lists the
+// example models and decision trees: opening one of another kind switches the screens.
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { ExampleFile } from "../engine/engine";
@@ -20,7 +21,14 @@ export function ModelTab({
   view = "text",
   onView,
   form,
+  title = "Model file",
+  editorLabel = "Model YAML",
+  startExample = "project_cost",
 }: {
+  title?: string;
+  editorLabel?: string;
+  /** the name of the example the menu shows first */
+  startExample?: string;
   text: string;
   onText: (text: string) => void;
   examples: ExampleFile[];
@@ -45,8 +53,10 @@ export function ModelTab({
 }) {
   const id = useId();
   const models = examples.filter((example) => example.kind === "model");
+  const trees = examples.filter((example) => example.kind === "tree");
+  const listed = [...models, ...trees];
   const [example, setExample] = useState(
-    () => (models.find((m) => m.name === "project_cost") ?? models[0])?.path ?? "",
+    () => (listed.find((m) => shownName(m) === startExample) ?? listed[0])?.path ?? "",
   );
   const picker = useRef<HTMLInputElement>(null);
 
@@ -67,8 +77,8 @@ export function ModelTab({
 
   return (
     <section className="panel" aria-labelledby={`${id}-title`}>
-      <h1 id={`${id}-title`}>Model file</h1>
-      <div className="toolbar" role="group" aria-label="Model file">
+      <h1 id={`${id}-title`}>{title}</h1>
+      <div className="toolbar" role="group" aria-label={title}>
         <div className="field">
           <label htmlFor={`${id}-example`}>Example</label>
           <div className="inline">
@@ -79,18 +89,30 @@ export function ModelTab({
                 setExample(event.target.value);
               }}
             >
-              {models.map((model) => (
-                <option key={model.path} value={model.path}>
-                  {model.name}
-                </option>
-              ))}
+              {(
+                [
+                  ["Models", models],
+                  ["Decision trees", trees],
+                ] as const
+              ).map(
+                ([group, items]) =>
+                  items.length > 0 && (
+                    <optgroup key={group} label={group}>
+                      {items.map((item) => (
+                        <option key={item.path} value={item.path}>
+                          {shownName(item)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ),
+              )}
             </select>
             <button
               type="button"
               className="secondary"
               disabled={example === "" || !canReadExamples}
               onClick={() => {
-                const chosen = models.find((m) => m.path === example);
+                const chosen = listed.find((m) => m.path === example);
                 if (chosen) onExample(chosen);
               }}
             >
@@ -150,7 +172,7 @@ export function ModelTab({
       ) : (
         <>
           <label htmlFor={`${id}-text`} className="editor-label">
-            Model YAML
+            {editorLabel}
           </label>
           <p id={`${id}-keys`} className="hint">
             Tab inserts two spaces. Press Escape, then Tab, to move on from the editor. The text is
@@ -168,4 +190,9 @@ export function ModelTab({
       {children}
     </section>
   );
+}
+
+/** An example's name in the menu: a tree example by its folder, such as drill_or_not. */
+function shownName(example: ExampleFile): string {
+  return example.kind === "tree" ? example.name.replace(/\/tree$/, "") : example.name;
 }
