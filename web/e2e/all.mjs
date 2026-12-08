@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TESTS = ["run.mjs", "results.mjs"];
+const TESTS = ["run.mjs", "results.mjs", "data.mjs"];
 
 function run(file) {
   const started = Date.now();

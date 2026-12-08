@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import type { AttachedFile } from "../engine/engine";
+import {
+  addFile,
+  exampleEntries,
+  inEngine,
+  markAttached,
+  pathOf,
+  rememberedNames,
+  removeEntry,
+  replaceMissing,
+  restored,
+  type Entry,
+} from "./files";
+
+function file(name: string, size = 10): File {
+  return { name, size } as File;
+}
+
+function attached(name: string, path: string): AttachedFile {
+  return { name, size: 10, format: "csv", path, notice: undefined };
+}
+
+const EXAMPLES = [
+  {
+    name: "project_cost/data/history.csv",
+    path: "/home/pyodide/examples/project_cost/data/history.csv",
+    size: 335,
+  },
+  { name: "readme.md", path: "/home/pyodide/examples/readme.md", size: 5 },
+];
+
+describe("the missing file state", () => {
+  it("lists the remembered names as missing after a reload", () => {
+    const entries = restored(["sales.csv", "costs.parquet"]);
+    expect(entries.map((e) => [e.name, e.state])).toEqual([
+      ["sales.csv", "missing"],
+      ["costs.parquet", "missing"],
+    ]);
+    expect(entries.map(pathOf)).toEqual([undefined, undefined]);
+    expect(rememberedNames(entries)).toEqual(["sales.csv", "costs.parquet"]);
+  });
+
+  it("attaching a file of the same name restores the missing entry in its place", () => {
+    const entries = restored(["sales.csv", "costs.parquet"]);
+    const [next, id] = addFile(entries, file("sales.csv"), "file:1");
+    expect(id).toBe(entries[0]?.id);
+    expect(next.map((e) => [e.name, e.state])).toEqual([
+      ["sales.csv", "attaching"],
+      ["costs.parquet", "missing"],
+    ]);
+    const done = markAttached(
+      next,
+      id,
+      attached("sales.csv", "/home/pyodide/data/1/sales.csv"),
+      "engine",
+    );
+    expect(done[0]).toMatchObject({ state: "attached", path: "/home/pyodide/data/1/sales.csv" });
+    expect(pathOf(done[0])).toBe("/home/pyodide/data/1/sales.csv");
+    expect(rememberedNames(done)).toEqual(["sales.csv", "costs.parquet"]);
+  });
+
+  it("attach again takes any file into the missing entry", () => {
+    const entries = restored(["sales.csv"]);
+    const id = entries[0]?.id ?? "";
+    const next = replaceMissing(entries, id, file("sales-2024.csv"));
+    expect(next).toHaveLength(1);
+    expect(next[0]).toMatchObject({ id, state: "attaching", name: "sales-2024.csv" });
+    expect(rememberedNames(next)).toEqual(["sales-2024.csv"]);
+  });
+
+  it("a new name goes at the end; removing forgets a name", () => {
+    const [next, id] = addFile(restored(["a.csv"]), file("b.csv"), "file:7");
+    expect(id).toBe("file:7");
+    expect(next.map((e) => e.name)).toEqual(["a.csv", "b.csv"]);
+    const first = next[0]?.id ?? "";
+    expect(rememberedNames(removeEntry(next, first))).toEqual(["b.csv"]);
+  });
+});
+
+describe("the examples and the engine", () => {
+  it("lists the examples' CSV and Parquet files, not remembered", () => {
+    const examples = exampleEntries(EXAMPLES);
+    expect(examples).toEqual([
+      {
+        id: "example:project_cost/data/history.csv",
+        state: "example",
+        name: "project_cost/data/history.csv",
+        path: "/home/pyodide/examples/project_cost/data/history.csv",
+        size: 335,
+        format: "csv",
+      },
+    ]);
+    expect(rememberedNames(examples)).toEqual([]);
+    expect(removeEntry(examples, examples[0]?.id ?? "")).toEqual(examples);
+  });
+
+  it("a file mounted in a replaced engine is attaching again in the new one", () => {
+    const [next, id] = addFile([], file("a.csv"), "file:1");
+    const done: Entry[] = markAttached(
+      next,
+      id,
+      attached("a.csv", "/home/pyodide/data/1/a.csv"),
+      "old",
+    );
+    expect(inEngine(done, "old")[0]?.state).toBe("attached");
+    expect(inEngine(done, "new")[0]).toMatchObject({ state: "attaching", name: "a.csv" });
+    expect(inEngine(done, undefined)[0]?.state).toBe("attaching");
+  });
+});

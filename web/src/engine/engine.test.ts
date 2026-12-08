@@ -237,3 +237,111 @@ describe("WorkerEngine requests", () => {
     await expect(engine.ready).rejects.toMatchObject({ type: "EngineStopped" });
   });
 });
+
+describe("WorkerEngine data files", () => {
+  // a File with a fake size: the size rule is checked without making a large file
+  function fakeFile(name: string, size: number): File {
+    return { name, size } as File;
+  }
+
+  it("mounts a file in the worker, passing the File itself, and lists it", async () => {
+    const { worker, engine } = start();
+    const file = fakeFile("sales.csv", 1234);
+    const attaching = engine.attachFile(file);
+    const request = worker.last();
+    expect(request).toEqual({ type: "attachFile", file, id: request.id });
+    // nothing transferred or copied: the worker gets the File object
+    expect(worker.transfers[worker.transfers.length - 1]).toBeUndefined();
+    worker.reply({
+      type: "result",
+      id: request.id,
+      ok: true,
+      value: "/home/pyodide/data/1/sales.csv",
+    });
+    await expect(attaching).resolves.toEqual({
+      name: "sales.csv",
+      size: 1234,
+      format: "csv",
+      path: "/home/pyodide/data/1/sales.csv",
+      notice: undefined,
+    });
+    expect(engine.attached().map((f) => f.path)).toEqual(["/home/pyodide/data/1/sales.csv"]);
+  });
+
+  it("applies the size rule before mounting", async () => {
+    const { worker, engine } = start();
+    const sent = worker.sent.length;
+    const refused = await engine
+      .attachFile(fakeFile("huge.parquet", 1_000_000_001))
+      .catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(EngineError);
+    expect((refused as EngineError).type).toBe("FileTooLarge");
+    const wrong = await engine.attachFile(fakeFile("notes.txt", 10)).catch((e: unknown) => e);
+    expect((wrong as EngineError).type).toBe("UnsupportedFile");
+    expect(worker.sent.length).toBe(sent);
+    expect(engine.attached()).toEqual([]);
+
+    const large = engine.attachFile(fakeFile("large.pq", 250_000_001));
+    worker.reply({
+      type: "result",
+      id: worker.last().id,
+      ok: true,
+      value: "/home/pyodide/data/2/large.pq",
+    });
+    const attached = await large;
+    expect(attached.format).toBe("parquet");
+    expect(attached.notice).toMatch(/^large\.pq is large/);
+  });
+
+  it("unmounts a file and forgets it; an unknown path is ignored", async () => {
+    const { worker, engine } = start();
+    const attaching = engine.attachFile(fakeFile("a.csv", 1));
+    worker.reply({
+      type: "result",
+      id: worker.last().id,
+      ok: true,
+      value: "/home/pyodide/data/1/a.csv",
+    });
+    await attaching;
+    const detaching = engine.detachFile("/home/pyodide/data/1/a.csv");
+    const request = worker.last();
+    expect(request).toEqual({
+      type: "detachFile",
+      path: "/home/pyodide/data/1/a.csv",
+      id: request.id,
+    });
+    expect(engine.attached()).toEqual([]);
+    worker.reply({ type: "result", id: request.id, ok: true, value: null });
+    await detaching;
+    const sent = worker.sent.length;
+    await engine.detachFile("/home/pyodide/data/9/other.csv");
+    expect(worker.sent.length).toBe(sent);
+  });
+
+  it("rejects a failed mount and lists nothing; a stopped engine has no files", async () => {
+    const { worker, engine } = start();
+    const failing = engine.attachFile(fakeFile("a.csv", 1));
+    worker.reply({
+      type: "result",
+      id: worker.last().id,
+      ok: false,
+      error: { type: "ErrnoError", message: "mount failed" },
+    });
+    await expect(failing).rejects.toMatchObject({ type: "ErrnoError" });
+    expect(engine.attached()).toEqual([]);
+
+    const ok = engine.attachFile(fakeFile("b.csv", 1));
+    worker.reply({
+      type: "result",
+      id: worker.last().id,
+      ok: true,
+      value: "/home/pyodide/data/2/b.csv",
+    });
+    await ok;
+    engine.dispose();
+    expect(engine.attached()).toEqual([]);
+    await expect(engine.attachFile(fakeFile("c.csv", 1))).rejects.toMatchObject({
+      type: "EngineStopped",
+    });
+  });
+});
