@@ -1,12 +1,26 @@
 // The one interface the page uses to reach the kerteriz engine.
 //
-// The screens call `execute`, `writeFile` and `readFile` and listen to the load progress; they
-// never see a worker or Pyodide. WorkerEngine runs the engine in the browser, in a module web
+// The screens call `execute`, `writeFile`, `readFile`, `attachFile` and `detachFile` and listen
+// to the load progress; they never see a worker or Pyodide. WorkerEngine runs the engine in the browser, in a module web
 // worker; a local server engine can implement the same interface later.
 
+import { admit, type DataFormat } from "../data/rules";
 import type { EngineInfo, ErrorInfo, FromWorker, Progress, Request } from "./protocol";
 
-export type { EngineInfo, ExampleFile, Progress } from "./protocol";
+export type { EngineInfo, ExampleDataFile, ExampleFile, Progress } from "./protocol";
+
+/** A user's file mounted in the engine. */
+export interface AttachedFile {
+  /** the file's own name */
+  name: string;
+  /** bytes */
+  size: number;
+  format: DataFormat;
+  /** where the engine sees it: pass it as `data` to a command */
+  path: string;
+  /** the notice of a large file, from the size rule */
+  notice: string | undefined;
+}
 
 /** A command's JSON document, as `kerteriz.commands.execute` returns it. */
 export interface CommandDocument {
@@ -44,6 +58,16 @@ export interface Engine {
   /** Reads a file from the engine's file system, as bytes or as UTF-8 text. */
   readFile(path: string): Promise<Uint8Array>;
   readFile(path: string, encoding: "utf8"): Promise<string>;
+  /**
+   * Mounts a user's file in the engine without copying it into the engine's memory. Applies
+   * the size rule first: a file that is not CSV or Parquet, or too large, rejects with an
+   * EngineError (UnsupportedFile, FileTooLarge) and is not mounted.
+   */
+  attachFile(file: File): Promise<AttachedFile>;
+  /** Unmounts a file attached before; a path that is not attached is ignored. */
+  detachFile(path: string): Promise<void>;
+  /** The files attached now, in the order they were attached. */
+  attached(): AttachedFile[];
   /** Stops the engine; pending and later calls reject. */
   dispose(): void;
 }
@@ -69,6 +93,7 @@ export class WorkerEngine implements Engine {
   private latest: Progress | undefined;
   private failure: EngineError | undefined;
   private nextId = 1;
+  private readonly files: AttachedFile[] = [];
   private settle!: { resolve: (info: EngineInfo) => void; reject: (error: EngineError) => void };
 
   /** `engineUrl` is the folder that holds Pyodide, its packages and the kerteriz wheel. */
@@ -109,7 +134,34 @@ export class WorkerEngine implements Engine {
     return value as Uint8Array | string;
   }
 
+  async attachFile(file: File): Promise<AttachedFile> {
+    const admission = admit(file.name, file.size);
+    if (!admission.ok) throw new EngineError(admission.type, admission.message);
+    const path = (await this.request({ type: "attachFile", file })) as string;
+    const attached: AttachedFile = {
+      name: file.name,
+      size: file.size,
+      format: admission.format,
+      path,
+      notice: admission.notice,
+    };
+    this.files.push(attached);
+    return attached;
+  }
+
+  async detachFile(path: string): Promise<void> {
+    const at = this.files.findIndex((f) => f.path === path);
+    if (at < 0) return;
+    this.files.splice(at, 1);
+    await this.request({ type: "detachFile", path });
+  }
+
+  attached(): AttachedFile[] {
+    return [...this.files];
+  }
+
   dispose(): void {
+    this.files.length = 0;
     this.fail(new EngineError("EngineStopped", "the engine was stopped"));
     this.worker.terminate();
   }

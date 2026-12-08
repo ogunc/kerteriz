@@ -24,6 +24,22 @@ export interface Progress {
  */
 export const MODEL_FOLDER = "/home/pyodide/models";
 
+/**
+ * The folder the user's data files are mounted under, each in a folder of its own: the
+ * worker file system mounts a list of files on an empty folder, once.
+ */
+export const DATA_FOLDER = "/home/pyodide/data";
+
+/** A data file from the repository's examples (CSV or Parquet), as the engine sees it. */
+export interface ExampleDataFile {
+  /** the path under the examples folder, such as project_cost/data/history.csv */
+  name: string;
+  /** the path in the engine's file system */
+  path: string;
+  /** bytes */
+  size: number;
+}
+
 /** A YAML file from the repository's examples, as the engine sees it. */
 export interface ExampleFile {
   /** a short name: the folder, and the file name when it is not model.yaml */
@@ -40,6 +56,8 @@ export interface EngineInfo {
   python: string;
   kerteriz: string;
   examples: ExampleFile[];
+  /** the examples' data files */
+  dataFiles: ExampleDataFile[];
   /** seconds from the start of loading to ready */
   seconds: number;
 }
@@ -47,7 +65,11 @@ export interface EngineInfo {
 export type Request =
   | { id: number; type: "execute"; command: string; args: Record<string, unknown> }
   | { id: number; type: "writeFile"; path: string; data: string | Uint8Array }
-  | { id: number; type: "readFile"; path: string; encoding: "utf8" | "binary" };
+  | { id: number; type: "readFile"; path: string; encoding: "utf8" | "binary" }
+  /** mounts a File in the worker without copying it; answers with its path */
+  | { id: number; type: "attachFile"; file: File }
+  /** unmounts the file at `path` */
+  | { id: number; type: "detachFile"; path: string };
 
 export type ToWorker = { type: "init"; engineUrl: string } | Request;
 

@@ -5,16 +5,19 @@ import { startBrowserEngine } from "./engine/browser";
 import { EngineError, type Engine, type EngineInfo, type Progress } from "./engine/engine";
 import { MODEL_FOLDER } from "./engine/protocol";
 import { browserDraftStore, type DraftStore } from "./draft";
+import { browserNameStore, type NameStore } from "./data/remembered";
 import { megabytes } from "./format";
 import { fileName } from "./modelText";
 import { fromAnswer } from "./validation";
 import { blockedBecause, DEFAULT_SETTINGS, IDLE, parseSettings, runReducer } from "./run";
 import type { CatalogType } from "./form/document";
+import { DataTab } from "./screen/DataTab";
 import { FormView } from "./screen/FormView";
 import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
 import { Tabs } from "./screen/Tabs";
+import { useDataFiles } from "./screen/useDataFiles";
 import { useValidation, type Known } from "./screen/useValidation";
 import { ValidationStatus } from "./screen/ValidationStatus";
 import { browserViewStore, type View, type ViewStore } from "./view";
@@ -24,7 +27,7 @@ type Load =
   | { state: "failed"; error: EngineError }
   | { state: "ready"; info: EngineInfo; engine: Engine };
 
-type TabKey = "model" | "results";
+type TabKey = "model" | "results" | "data";
 
 const STARTING_EXAMPLE = "project_cost";
 
@@ -35,11 +38,13 @@ export function App({
   start = startBrowserEngine,
   drafts = defaultDrafts,
   views = defaultViews,
+  names = defaultNames,
   confirm = (question: string) => window.confirm(question),
 }: {
   start?: () => Engine;
   drafts?: DraftStore;
   views?: ViewStore;
+  names?: NameStore;
   confirm?: (question: string) => boolean;
 }) {
   const [load, setLoad] = useState<Load>({ state: "loading", progress: undefined });
@@ -80,6 +85,32 @@ export function App({
 
   const engine = load.state === "ready" ? load.engine : undefined;
   const examples = info?.examples;
+  const files = useDataFiles(engine, info?.dataFiles, names);
+  const [chosenFile, setChosenFile] = useState<string>();
+  const addFiles = files.add;
+
+  // files dropped anywhere on the page go to the Data tab
+  useEffect(() => {
+    const carriesFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+    const over = (event: DragEvent) => {
+      if (carriesFiles(event)) event.preventDefault();
+    };
+    const drop = (event: DragEvent) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      const dropped = [...(event.dataTransfer?.files ?? [])];
+      if (!dropped.length) return;
+      const added = addFiles(dropped);
+      setTab("data");
+      if (added !== undefined) setChosenFile(added);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  }, [addFiles]);
 
   useEffect(() => {
     if (text !== undefined || !engine || !examples) return;
@@ -203,7 +234,7 @@ export function App({
         )}
         {workspace && (
           <Tabs<TabKey>
-            label="Model and results"
+            label="Model, results and data"
             selected={tab}
             onSelect={setTab}
             tabs={[
@@ -284,6 +315,18 @@ export function App({
                   />
                 ),
               },
+              {
+                key: "data",
+                label: "Data",
+                panel: (
+                  <DataTab
+                    files={files}
+                    selected={chosenFile}
+                    onSelect={setChosenFile}
+                    counts={{}}
+                  />
+                ),
+              },
             ]}
           />
         )}
@@ -294,6 +337,7 @@ export function App({
 
 const defaultDrafts = browserDraftStore();
 const defaultViews = browserViewStore();
+const defaultNames = browserNameStore();
 
 function asEngineError(error: unknown): EngineError {
   if (error instanceof EngineError) return error;

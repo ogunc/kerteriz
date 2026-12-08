@@ -49,6 +49,13 @@ const INFO: EngineInfo = {
   examples: [
     { name: "project_cost", path: "/home/pyodide/examples/project_cost/model.yaml", kind: "model" },
   ],
+  dataFiles: [
+    {
+      name: "project_cost/data/history.csv",
+      path: "/home/pyodide/examples/project_cost/data/history.csv",
+      size: 335,
+    },
+  ],
   seconds: 12,
 };
 

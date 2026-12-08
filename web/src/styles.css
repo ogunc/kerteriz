@@ -1131,3 +1131,57 @@ button.small-button {
   padding: 0.1rem 0.6rem;
   font-size: 0.8125rem;
 }
+
+/* the Data tab */
+.drop-area {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  margin: 0.75rem 0;
+  border: 2px dashed var(--line);
+  border-radius: 8px;
+}
+
+.drop-area p {
+  margin: 0;
+}
+
+.drop-area[data-over="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.announcement:empty {
+  display: none;
+}
+
+.announcement {
+  margin: 0.5rem 0;
+}
+
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button[aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.files th[scope="row"] {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-actions-cell button {
+  margin-left: 0.4rem;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { general, megabytes, number } from "./format";
+import { fileSize, general, megabytes, number } from "./format";
 
 describe("number", () => {
   it("writes six significant digits as Python's .6g does", () => {
@@ -26,5 +26,13 @@ describe("number", () => {
 describe("megabytes", () => {
   it("writes one decimal", () => {
     expect(megabytes(46_012_345)).toBe("46.0 MB");
+  });
+});
+
+describe("fileSize", () => {
+  it("gives bytes, kilobytes or megabytes", () => {
+    expect(fileSize(335)).toBe("335 bytes");
+    expect(fileSize(3170)).toBe("3.2 kB");
+    expect(fileSize(30_000_000)).toBe("30.0 MB");
   });
 });

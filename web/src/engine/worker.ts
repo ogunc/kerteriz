@@ -5,12 +5,16 @@
 // On "init" it loads Pyodide, loads the core packages, installs the kerteriz wheel with
 // micropip (normal dependency checking: every floor in pyproject.toml must be met by the
 // packages loaded), copies the repository examples into the in-memory file system and imports
-// kerteriz, posting progress events as it goes. Then it answers execute, writeFile and readFile
-// requests, one at a time, in the order they came.
+// kerteriz, posting progress events as it goes. Then it answers execute, writeFile, readFile,
+// attachFile and detachFile requests, one at a time, in the order they came. An attached file
+// is mounted with the worker file system (WORKERFS), which reads the File object in place: it
+// is never copied into the engine's memory.
 
 import {
+  DATA_FOLDER,
   MODEL_FOLDER,
   type EngineInfo,
+  type ExampleDataFile,
   type ErrorInfo,
   type ExampleFile,
   type FromWorker,
@@ -27,6 +31,10 @@ interface PyCallable {
 
 interface PyodideFS {
   mkdirTree(path: string): void;
+  mount(type: unknown, options: { files: File[] }, mountpoint: string): void;
+  unmount(mountpoint: string): void;
+  rmdir(path: string): void;
+  filesystems: { WORKERFS: unknown };
   writeFile(path: string, data: string | Uint8Array): void;
   readFile(path: string, options: { encoding: "utf8" }): string;
   readFile(path: string, options?: { encoding: "binary" }): Uint8Array;
@@ -108,7 +116,13 @@ for path in sorted(target.rglob("*.yaml")):
             dirs_exist_ok=True,
         )
 Path("${MODEL_FOLDER}").mkdir(parents=True, exist_ok=True)
-json.dumps(found)
+Path("${DATA_FOLDER}").mkdir(parents=True, exist_ok=True)
+data = [
+    {"name": p.relative_to(target).as_posix(), "path": p.as_posix(), "size": p.stat().st_size}
+    for p in sorted(target.rglob("*"))
+    if p.suffix.lower() in (".csv", ".parquet", ".pq") and p.is_file()
+]
+json.dumps({"examples": found, "data": data})
 `;
 
 // imports kerteriz and what a simulation, its saved folder and its charts use, so the first
@@ -266,7 +280,10 @@ async function load(engineUrl: string): Promise<{ pyodide: Pyodide; info: Engine
   downloads.complete([manifest.wheel]);
 
   step("Copying examples", 0.95);
-  const examples = JSON.parse(String(await pyodide.runPythonAsync(EXAMPLES))) as ExampleFile[];
+  const copied = JSON.parse(String(await pyodide.runPythonAsync(EXAMPLES))) as {
+    examples: ExampleFile[];
+    data: ExampleDataFile[];
+  };
 
   step("Starting kerteriz", 0.97);
   await pyodide.runPythonAsync(START);
@@ -282,7 +299,8 @@ async function load(engineUrl: string): Promise<{ pyodide: Pyodide; info: Engine
       pyodide: pyodide.version,
       python: versions.python,
       kerteriz: versions.kerteriz,
-      examples,
+      examples: copied.examples,
+      dataFiles: copied.data,
       seconds: (performance.now() - started) / 1000,
     },
   };
@@ -291,6 +309,23 @@ async function load(engineUrl: string): Promise<{ pyodide: Pyodide; info: Engine
 function parentOf(path: string): string {
   const cut = path.lastIndexOf("/");
   return cut > 0 ? path.slice(0, cut) : "/";
+}
+
+let mounts = 0;
+
+/** Mounts `file` on a new folder of its own under DATA_FOLDER; returns its path. */
+function mount(pyodide: Pyodide, file: File): string {
+  const folder = `${DATA_FOLDER}/${++mounts}`;
+  pyodide.FS.mkdirTree(folder);
+  pyodide.FS.mount(pyodide.FS.filesystems.WORKERFS, { files: [file] }, folder);
+  return `${folder}/${file.name}`;
+}
+
+function unmount(pyodide: Pyodide, path: string): void {
+  const folder = parentOf(path);
+  if (!folder.startsWith(`${DATA_FOLDER}/`)) throw new Error(`not an attached file: ${path}`);
+  pyodide.FS.unmount(folder);
+  pyodide.FS.rmdir(folder);
 }
 
 function answer(pyodide: Pyodide, run: PyCallable, request: Request): void {
@@ -320,6 +355,13 @@ function answer(pyodide: Pyodide, run: PyCallable, request: Request): void {
       }
       return;
     }
+    case "attachFile":
+      post({ type: "result", id: request.id, ok: true, value: mount(pyodide, request.file) });
+      return;
+    case "detachFile":
+      unmount(pyodide, request.path);
+      post({ type: "result", id: request.id, ok: true, value: null });
+      return;
   }
 }
 

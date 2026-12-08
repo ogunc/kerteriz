@@ -32,3 +32,10 @@ function trim(text: string): string {
 export function megabytes(bytes: number): string {
   return `${(bytes / 1e6).toFixed(1)} MB`;
 }
+
+/** A file size as a person reads it: bytes, kB or MB (powers of 1000, as megabytes). */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} bytes`;
+  if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} kB`;
+  return megabytes(bytes);
+}
