@@ -1444,9 +1444,12 @@ def fit(
     candidates: Sequence[str] | None = None,
     criterion: str = "aic",
     refit: str | None = None,
+    charts: bool = False,
     report: Report | None = None,
 ) -> dict[str, Any]:
-    """Fit distributions to a column of a data file; the ranking and the best fit."""
+    """Fit distributions to a column of a data file; the ranking and the best fit. With
+    ``charts``, also ``charts``: for each fitted family, the SVG of the histogram of every
+    value with that family's density drawn over it (see :func:`kerteriz.charts.fit_chart`)."""
     import yaml
 
     from kerteriz.datastats import is_numeric
@@ -1507,6 +1510,20 @@ def fit(
     }
     if result.subsample is not None:
         doc["subsample"] = result.subsample
+    if charts:
+        from kerteriz.charts import fit_chart
+
+        x = values.to_numpy(dtype=float)
+        fitted = result.table[result.table["skipped"].isna()].index
+        doc["charts"] = {
+            str(family): fit_chart(
+                x,
+                {str(family): result.distribution(str(family))},
+                name=column,
+                title=f"{family} fitted to {column}",
+            ).svg
+            for family in fitted
+        }
     return doc
 
 
