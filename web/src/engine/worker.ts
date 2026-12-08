@@ -12,6 +12,7 @@
 
 import {
   DATA_FOLDER,
+  LINK_FOLDER,
   MODEL_FOLDER,
   type EngineInfo,
   type ExampleDataFile,
@@ -34,6 +35,9 @@ interface PyodideFS {
   mount(type: unknown, options: { files: File[] }, mountpoint: string): void;
   unmount(mountpoint: string): void;
   rmdir(path: string): void;
+  symlink(target: string, path: string): void;
+  readlink(path: string): string;
+  unlink(path: string): void;
   filesystems: { WORKERFS: unknown };
   writeFile(path: string, data: string | Uint8Array): void;
   readFile(path: string, options: { encoding: "utf8" }): string;
@@ -313,17 +317,40 @@ function parentOf(path: string): string {
 
 let mounts = 0;
 
-/** Mounts `file` on a new folder of its own under DATA_FOLDER; returns its path. */
+function linkOf(name: string): string {
+  return `${MODEL_FOLDER}/${LINK_FOLDER}/${name}`;
+}
+
+/** The target of the link at `link`, or undefined when there is none. */
+function target(pyodide: Pyodide, link: string): string | undefined {
+  try {
+    return pyodide.FS.readlink(link);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Mounts `file` on a new folder of its own under DATA_FOLDER and links it by name in the
+ * model folder (the newest file of a name takes the link); returns its path.
+ */
 function mount(pyodide: Pyodide, file: File): string {
   const folder = `${DATA_FOLDER}/${++mounts}`;
   pyodide.FS.mkdirTree(folder);
   pyodide.FS.mount(pyodide.FS.filesystems.WORKERFS, { files: [file] }, folder);
-  return `${folder}/${file.name}`;
+  const path = `${folder}/${file.name}`;
+  const link = linkOf(file.name);
+  pyodide.FS.mkdirTree(parentOf(link));
+  if (target(pyodide, link) !== undefined) pyodide.FS.unlink(link);
+  pyodide.FS.symlink(path, link);
+  return path;
 }
 
 function unmount(pyodide: Pyodide, path: string): void {
   const folder = parentOf(path);
   if (!folder.startsWith(`${DATA_FOLDER}/`)) throw new Error(`not an attached file: ${path}`);
+  const link = linkOf(path.slice(folder.length + 1));
+  if (target(pyodide, link) === path) pyodide.FS.unlink(link);
   pyodide.FS.unmount(folder);
   pyodide.FS.rmdir(folder);
 }

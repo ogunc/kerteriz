@@ -30,6 +30,14 @@ export const MODEL_FOLDER = "/home/pyodide/models";
  */
 export const DATA_FOLDER = "/home/pyodide/data";
 
+/**
+ * The folder, relative to MODEL_FOLDER, where each attached file is also reachable by its
+ * name: the worker links `files/<file name>` to the mounted file. A model input that stays
+ * tied to a data file names it by this path, which is the same in every visit and every
+ * engine, while the mount folder is not.
+ */
+export const LINK_FOLDER = "files";
+
 /** A data file from the repository's examples (CSV or Parquet), as the engine sees it. */
 export interface ExampleDataFile {
   /** the path under the examples folder, such as project_cost/data/history.csv */
