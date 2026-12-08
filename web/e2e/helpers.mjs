@@ -86,6 +86,23 @@ export function serve() {
   });
 }
 
+// what `inStep` waits on: the element, its count of changes or answers, the attribute that
+// says it is in step, and the status line it returns
+const STEPS = {
+  form: {
+    box: "form-view",
+    counter: "data-changes",
+    settled: '[data-in-step="true"]',
+    line: "validation",
+  },
+  tree: {
+    box: "tree-check",
+    counter: "data-answers",
+    settled: '[data-pending="false"]',
+    line: "tree-status",
+  },
+};
+
 /**
  * A new page in its own context that records its requests and errors and answers dialogs
  * from `dialogs.answers`, with the waits the tests share.
@@ -140,18 +157,21 @@ export async function openPage(browser) {
     return (await status.textContent()).trim();
   }
 
-  // makes a form edit and waits until the form is in step: the engine has answered the
-  // newest form change, so the text and the status line are those of the edit. Returns the
-  // status line. Every read of the text or the status after a form edit goes through this.
-  async function inStep(edit) {
-    const form = page.getByTestId("form-view");
-    const before = Number(await form.getAttribute("data-changes"));
+  // makes an edit and waits until the screen is in step with it, then returns the status
+  // line. On the form (the default): the engine has answered the newest form change, so the
+  // text and the status line are those of the edit. On the tree screen ("tree"): the engine
+  // has answered the text of the edit, valid or not. Every read of the text, the status or
+  // what follows from them after an edit goes through this.
+  async function inStep(edit, on = "form") {
+    const { box, counter, settled, line } = STEPS[on] ?? fail(`no in-step target ${on}`);
+    const target = page.getByTestId(box);
+    const before = Number(await target.getAttribute(counter));
     await edit();
-    // the count only grows: a count other than before means this edit's change is made
+    // the count only grows: a count other than before means this edit's answer is in
     await page
-      .locator(`[data-testid="form-view"][data-in-step="true"]:not([data-changes="${before}"])`)
+      .locator(`[data-testid="${box}"]${settled}:not([${counter}="${before}"])`)
       .waitFor({ timeout: CHECK_TIMEOUT });
-    return (await status.textContent()).trim();
+    return (await page.getByTestId(line).textContent()).trim();
   }
 
   // waits for the editor and a valid model: the engine is ready; returns the seconds waited
