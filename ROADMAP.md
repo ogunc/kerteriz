@@ -41,7 +41,8 @@ one slice and marks it done here when it finishes.
 - [x] S15b-3 Results: sensitivity, charts, report download
   - [ ] Stability: draw the band of the chosen tolerance and the chart of the 90th percentile (now the mean, with the 1 % band)
   - [ ] export_samples and convergence on the command line and the MCP server (now library and web only)
-- [ ] S15b-4 Data files and fitting
+- [ ] S15b-4a Data files: attach, inspect, describe
+- [ ] S15b-4b Fit a column and use it as a model input
 - [ ] S15b-5 Decision trees and schedules
 - [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import
