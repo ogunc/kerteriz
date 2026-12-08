@@ -6,6 +6,7 @@ import { EngineError, type Engine, type EngineInfo, type Progress } from "./engi
 import { MODEL_FOLDER } from "./engine/protocol";
 import { browserDraftStore, type DraftStore } from "./draft";
 import { browserNameStore, type NameStore } from "./data/remembered";
+import { screenFor, type Screen } from "./fileKind";
 import { megabytes } from "./format";
 import { fileName } from "./modelText";
 import { fromAnswer } from "./validation";
@@ -19,6 +20,7 @@ import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
 import { Tabs } from "./screen/Tabs";
+import { TreeScreens } from "./screen/TreeScreens";
 import { useDataFiles } from "./screen/useDataFiles";
 import { useInspections } from "./screen/useInspections";
 import { useValidation, type Known } from "./screen/useValidation";
@@ -65,6 +67,10 @@ export function App({
   const [view, setView] = useState<View>(() => views.load());
   // the distribution types, from the engine once it is ready; kept while it reloads
   const [catalog, setCatalog] = useState<CatalogType[]>();
+  // which screens fit the text: a model's or a decision tree's, kept while the kind is unclear
+  const [screen, setScreen] = useState<Screen>(() => screenFor(text, "model"));
+  const nextScreen = screenFor(text, screen);
+  if (nextScreen !== screen) setScreen(nextScreen);
 
   useEffect(() => {
     const engine = start();
@@ -173,7 +179,7 @@ export function App({
   const [known, setKnown] = useState<Known & { files: string }>();
   const checked = useValidation(
     engine,
-    text,
+    screen === "model" ? text : undefined,
     known?.files === filesKey ? known : undefined,
     filesKey,
   );
@@ -238,6 +244,11 @@ export function App({
   }
 
   const workspace = info !== undefined && text !== undefined;
+  const versions = info && (
+    <p className="muted small">
+      kerteriz {info.kerteriz}, Python {info.python}, Pyodide {info.pyodide}
+    </p>
+  );
 
   return (
     <>
@@ -262,7 +273,25 @@ export function App({
             }}
           />
         )}
-        {workspace && (
+        {workspace && screen === "tree" && (
+          <TreeScreens
+            engine={engine}
+            text={text}
+            onText={edit}
+            examples={info.examples}
+            onExample={(example) => {
+              void engine?.readFile(example.path, "utf8").then(replace, () => undefined);
+            }}
+            onOpen={(file) => {
+              void file.text().then(replace, () => undefined);
+            }}
+            onDownload={() => {
+              setSaved(text);
+            }}
+            footer={versions}
+          />
+        )}
+        {workspace && screen === "model" && (
           <Tabs<TabKey>
             label="Model, results and data"
             selected={tab}
@@ -328,9 +357,7 @@ export function App({
                       blocked={blocked}
                       onRun={simulate}
                     />
-                    <p className="muted small">
-                      kerteriz {info.kerteriz}, Python {info.python}, Pyodide {info.pyodide}
-                    </p>
+                    {versions}
                   </ModelTab>
                 ),
               },
