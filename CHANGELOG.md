@@ -11,6 +11,17 @@
   says so at the input and points to **Attach again**.
 - The `fit` command takes `charts`, which adds for each fitted family the SVG of the data
   with that family's density.
+- Decision trees open in the web app, from the examples menu (`drill_or_not`) or from a file.
+  The page tells a tree from a model by its top level keys and shows the **Tree** and
+  **Solution** tabs in place of Model, Results and Data, and back again for a model, without a
+  reload. The tree is edited as text and checked as typing pauses; an invalid text shows the
+  engine's message and keeps the last solution on screen. The Solution tab gives the expected
+  value of the best strategy, the choice at each decision, the engine's drawing of the solved
+  tree (scrolling in its own area), the risk profile, the value of information and of control
+  of a chosen event, and downloads of the tree, the drawing as SVG and the HTML report.
+- `solve` takes `control` (`--control EVENT` on the command line, `control` on the MCP
+  server): the value of choosing the outcome of a chance node of a tree, with the best
+  outcome.
 
 ## 0.1.0
 

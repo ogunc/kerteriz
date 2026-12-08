@@ -46,7 +46,10 @@ one slice and marks it done here when it finishes.
   - [ ] Close fits of data: the engine has no rule for them (the close rule is for estimates), so no candidate is labelled close
   - [ ] Keep the Form view's undo history when switching to the Text view and back (it starts again now)
   - [ ] Fit speed in the browser: one column of the 30 MB CSV takes about 20 s (above the 15 s aim), mostly the families without a closed form fit
-- [ ] S15b-5a Decision tree screen
+- [x] S15b-5a Decision tree screen
+  - [ ] Form editor for decision trees (text only now)
+  - [ ] Influence diagrams in the web app (a diagram file opens in the model screens, which say they run models only)
+  - [ ] Tree simulation, sensitivity to a parameter, risk tolerance and parameter overrides in the tree screens (command line and library only now)
 - [ ] S15b-5b Schedule screen
 - [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import

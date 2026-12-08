@@ -9,13 +9,15 @@ The screen has a model editor, as a form or as text, and a simulation with its r
 write or open a model, see at once whether it is valid, run it and read the results: which
 inputs drive an output, whether the numbers have settled, and the report, tables, samples and
 charts as files. The Data tab looks at your own CSV and Parquet files and fits a distribution
-to a column, which becomes an input of the model. Later slices add decision trees and
-schedules (see [ROADMAP.md](../ROADMAP.md)).
+to a column, which becomes an input of the model. A decision tree opens in screens of its own:
+the tree as text, checked as you type, and its solution. A later slice adds schedules (see
+[ROADMAP.md](../ROADMAP.md)).
 
 ## Using the app
 
-The page has three tabs, **Model**, **Results** and **Data**. Arrow keys move between them when
-a tab has the focus.
+For a model the page has three tabs, **Model**, **Results** and **Data**; for a decision tree it
+has **Tree** and **Solution** (see [Decision trees](#decision-trees)). Arrow keys move between
+them when a tab has the focus.
 
 **Model** holds the model text, in the YAML format of [model.md](model.md). The **View**
 switch above it shows the model as a **Form** or as **Text**. A first visit opens the Form;
@@ -27,7 +29,8 @@ Both show the same model: the text is the one stored form, and the form is a vie
   visit. Tab inserts two spaces; press Escape, then Tab, to move the focus on from the
   editor.
 - **Example** and **Start from example** replace the text with one of the repository's
-  example models. **Open file…** replaces it with a `.yaml` file from your device.
+  examples: the menu lists the models and, under **Decision trees**, the trees (`drill_or_not`).
+  **Open file…** replaces it with a `.yaml` file from your device.
   **Download** saves the text as a file named after the model. Before replacing text that
   has changed since it was last started, opened or downloaded, the page asks.
 - When typing pauses (400 ms), the engine checks the text. The line under the editor says
@@ -287,10 +290,64 @@ The two numbers are `NOTICE_BYTES` and `LIMIT_BYTES` in
 [src/data/rules.ts](../web/src/data/rules.ts) (1 MB is 1 000 000 bytes). A file is attached
 for the visit only.
 
+### Decision trees
+
+The page reads the kind of the file from its top level keys, as the engine does (`tree` for a
+decision tree, `inputs` or `outputs` for a model; see [cli.md](cli.md)). A tree, opened from the
+examples menu, from **Open file…** or typed, shows the **Tree** and **Solution** tabs in place of
+Model, Results and Data; a model, opened the same way, brings the model screens back. Neither
+needs a reload. While the kind cannot be told, such as while a key is half typed, the screens
+stay as they are. An influence diagram or a schedule opens in the model screens, which say that
+they run models.
+
+**Tree** holds the tree as text, in the format of [decision-trees.md](decision-trees.md), with
+the same **Example**, **Open file…** and **Download** as the Model tab. There is no form for a
+tree; the text is the only view.
+
+- When typing pauses (400 ms), the engine solves the text in the worker (`solve`, then the
+  drawing and the risk profile from `chart`), so the page stays responsive. The line under
+  the editor says that the tree is valid, with its numbers of decision nodes, chance nodes and
+  end points, or gives the engine's message, which names the node path (such as
+  `Test/no_test/Drill/drill/Oil: probabilities sum to 0.5, not 1`); a message that names a line
+  marks it in the editor. Only the answer to the latest text is used.
+- While the text is not valid, the last solution stays on screen, and the Solution tab says it
+  is that of the last valid text.
+- Under the status line, one line gives the expected value of the best strategy and the choice
+  at the root, with a link to the Solution tab.
+
+**Solution** shows the last tree that solved:
+
+- The **expected value** of the best strategy, the **best choice** at the root decision and the
+  objective; then **the choice at each decision**, one row per decision node with its value and
+  the chance of reaching it under the best strategy (0 for a node the strategy never reaches,
+  whose row still says what to choose there). The numbers are the command line's, rounded the
+  same way: `kerteriz solve examples/drill_or_not/tree.yaml` gives 39.2 and `seismic_test`, and
+  so does the page.
+- **The solved tree**, the engine's drawing (`chart` of kind `tree`): decisions as squares,
+  chance events as circles and end points as triangles, the value at each node and each end
+  point, the chosen branches thick and the others dashed. A large tree scrolls inside its own
+  area, which the keyboard can reach; the page does not get wider.
+- The **risk profile** of the best strategy (`chart` of kind `risk_profile`): the chance of
+  ending at or below each value.
+- **Value of information and control**: for the **Event** chosen (each chance node name once,
+  in tree order), what it would be worth to know its outcome before deciding and what it would
+  be worth to choose it, from `solve` with `information` and `control`, with the outcome to
+  choose and a table of the value with the event fixed to each outcome. A tree without a chance
+  node has no event to value, and the section says so; a tree without a decision node notes that
+  information is then worth 0.
+- **Download**: **Tree (YAML)**, the solved text; **Drawing (SVG)**; and **Report (HTML)**, the
+  engine's self contained report of the tree, the same as `kerteriz report` gives
+  ([reports.md](reports.md)). Each chart also has its own **SVG** button. The files are made in
+  the page; nothing is sent anywhere.
+
+The tree is solved with the values in the file: uncertain parameters at their means, no risk
+tolerance. Simulating a tree, the sensitivity to a parameter and parameter overrides are on the
+command line and in the library (see [ROADMAP.md](../ROADMAP.md)).
+
 ### What is stored in the browser
 
-The draft text of the editor, in the browser's local storage under the key `kerteriz.draft`,
-saved as you type, the view chosen (Form or Text) under `kerteriz.view`, and the names of the
+The draft text of the editor (a model or a tree), in the browser's local storage under the
+key `kerteriz.draft`, saved as you type, the view chosen (Form or Text) under `kerteriz.view`, and the names of the
 data files you added under `kerteriz.files`. Nothing about a data file's content is stored:
 not its size, columns or rows. After a reload the Data tab lists those names as **missing**,
 with **Attach again…**, which takes the file you pick in its place; adding a file of the same
@@ -346,7 +403,7 @@ npm run e2e         # end to end tests of dist/ in headless Chromium, in paralle
 npm run format      # rewrite the files in Prettier's style
 ```
 
-`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs four end to end tests at once, each
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs five end to end tests at once, each
 with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
 The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
@@ -403,7 +460,19 @@ back, and used in a formula it runs and the Drivers view lists it. A linked inpu
 `delay_days` writes the fit input and its data source, and runs with the Drivers view listing
 it. A linked input of a file attached from disk, after a reload, makes the model not valid
 with the message at the input and in the status line, and attaching the file again makes it
-valid. Every form edit goes through the in-step helper. The CI job `web` runs all of these.
+valid. Every form edit goes through the in-step helper.
+
+The fifth ([e2e/tree.mjs](../web/e2e/tree.mjs)) opens the `drill_or_not` tree from the examples
+menu after the model example and checks the tree screens against the command line for the same
+file: the expected value (39.2) and the best choice at the root (`seismic_test`), and the value
+of information (56.32) and of control (140.8) of the event `Oil`. The drawing scrolls in its own
+area while the page keeps its width. Probabilities that do not sum to one show the engine's
+message, and the Solution tab keeps the same drawing, marked as that of the last valid text;
+repairing the text makes it valid. **Drawing (SVG)** downloads an SVG that parses as XML, and
+**Report (HTML)** a report with no reference to another origin. Then the model example opens
+after the tree, and the tree file opened from disk after the model, with no reload. Each text
+edit goes through the same in-step helper, here waiting until the engine has answered the
+edited text (the tree screen's `data-answers` count). The CI job `web` runs all of these.
 
 ### Size and speed
 
@@ -512,6 +581,10 @@ interface Engine {
   in `table`). A CSV file is read in chunks of 100 000 rows, so memory stays bounded, and a
   row with more or fewer fields than the header is an error that names its line. `describe`
   with `columns` reads only those columns.
+- The tree screens use the commands of the command line and the MCP server: `solve`
+  (`content`: `value`, `policy`, `nodes`; with `information` and `control`, a chance node's
+  name, the value of information and of control), `chart` (`content`, `kind` `tree` or
+  `risk_profile`) and `report` (`content`).
 - `onProgress` reports the load: a stage name (Loading Python, Loading packages, Installing
   kerteriz, Copying examples, Starting kerteriz), the fraction done, and the bytes downloaded
   of the total. If loading fails, `ready` rejects with an `EngineError`.
