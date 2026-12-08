@@ -10,6 +10,8 @@
 //   one column equal the library's (inspect_table and describe);
 // - a 30 MB CSV attaches and is inspected while a 10 ms timer runs in the page: the longest gap
 //   between its ticks says whether the page stayed responsive;
+// - fitting one column of the 30 MB CSV runs with the same timer: it uses a sample of the
+//   values, the screen says so, and the page stays responsive;
 // - a file with a wrong extension is refused with the message;
 // - after a reload the files are listed as missing; attaching one again restores it, with the
 //   same row count;
@@ -214,6 +216,41 @@ async function main() {
     );
     if (probe.max > MAX_GAP_MS) fail(`the page was blocked for ${Math.round(probe.max)} ms`);
     await page.getByTestId("summary-mean").waitFor({ timeout: RUN_TIMEOUT });
+
+    // fitting one column of it, with the timer running again
+    await page.getByTestId("column-choice").selectOption("x0");
+    await page.getByTestId("fit").waitFor({ timeout: CHECK_TIMEOUT });
+    await page.evaluate(() => {
+      const probe = { max: 0, last: performance.now(), ticks: 0 };
+      globalThis.__probe = probe;
+      globalThis.__timer = setInterval(() => {
+        const now = performance.now();
+        probe.max = Math.max(probe.max, now - probe.last);
+        probe.last = now;
+        probe.ticks++;
+      }, 10);
+    });
+    const fitStarted = Date.now();
+    await page.getByTestId("fit").click();
+    await page
+      .getByTestId("fit-chart")
+      .waitFor({ timeout: RUN_TIMEOUT })
+      .catch(async (error) => fail(`the fit of x0 did not finish: ${await whyNot(error)}`));
+    timings.largeFitSeconds = (Date.now() - fitStarted) / 1000;
+    const fitProbe = await page.evaluate(() => {
+      clearInterval(globalThis.__timer);
+      return globalThis.__probe;
+    });
+    timings.largeFitLongestGapMs = Math.round(fitProbe.max);
+    const sampleNote = await page.getByTestId("fit-sample").textContent({ timeout: 1000 });
+    if (!sampleNote.includes("random sample of 200,000"))
+      fail(`the fit does not say it used a sample: ${sampleNote}`);
+    console.log(
+      `large.csv: x0 fitted in ${timings.largeFitSeconds.toFixed(1)} s, on a sample of 200,000; ` +
+        `longest timer gap ${timings.largeFitLongestGapMs} ms over ${fitProbe.ticks} ticks`,
+    );
+    if (fitProbe.max > MAX_GAP_MS)
+      fail(`the page was blocked for ${Math.round(fitProbe.max)} ms while fitting`);
     mkdirSync(OUTPUT, { recursive: true });
     await page.screenshot({ path: join(OUTPUT, "data.png"), fullPage: true });
 
