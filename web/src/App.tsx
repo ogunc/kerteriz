@@ -11,6 +11,7 @@ import { fileName } from "./modelText";
 import { fromAnswer } from "./validation";
 import { blockedBecause, DEFAULT_SETTINGS, IDLE, parseSettings, runReducer } from "./run";
 import type { CatalogType } from "./form/document";
+import type { FittedInput } from "./form/fitted";
 import { DataFileView } from "./screen/DataFileView";
 import { DataTab, type Counts } from "./screen/DataTab";
 import { FormView } from "./screen/FormView";
@@ -163,9 +164,22 @@ export function App({
     };
   }, [engine, catalog]);
 
-  // the validation that came with the text of the last form change
-  const [known, setKnown] = useState<Known>();
-  const checked = useValidation(engine, text, known);
+  // the files the engine can read now: a model that names one is checked again when they change
+  const filesKey = files.entries
+    .map((e) => (e.state === "attached" ? e.path : ""))
+    .filter(Boolean)
+    .join("|");
+  // the validation that came with the text of the last form change, and the files then
+  const [known, setKnown] = useState<Known & { files: string }>();
+  const checked = useValidation(
+    engine,
+    text,
+    known?.files === filesKey ? known : undefined,
+    filesKey,
+  );
+  // an input fitted in the Data tab, added by the Form view
+  const [pending, setPending] = useState<{ id: number; input: FittedInput }>();
+  const fits = useRef(0);
   const statusId = useId();
   const parsed = parseSettings(settings);
   const blocked = blockedBecause(engine !== undefined, checked, run, parsed);
@@ -285,7 +299,7 @@ export function App({
                         catalog={catalog}
                         validation={checked.validation}
                         onText={(next, answer) => {
-                          setKnown({ text: next, validation: fromAnswer(answer) });
+                          setKnown({ text: next, validation: fromAnswer(answer), files: filesKey });
                           edit(next);
                         }}
                         onShowText={() => {
@@ -293,6 +307,10 @@ export function App({
                           views.save("text");
                         }}
                         confirm={confirm}
+                        pending={pending}
+                        onPendingDone={(done) => {
+                          setPending((p) => (p?.id === done ? undefined : p));
+                        }}
                       />
                     }
                     editorProps={{
@@ -354,6 +372,13 @@ export function App({
                         }}
                         onAgain={() => {
                           setDataHeld(false);
+                        }}
+                        text={text}
+                        onUse={(input) => {
+                          setPending({ id: ++fits.current, input });
+                          setView("form");
+                          views.save("form");
+                          setTab("model");
                         }}
                       />
                     )}

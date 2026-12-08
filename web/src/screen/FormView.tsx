@@ -33,6 +33,7 @@ import {
   type ModelDocument,
   type OutputRow,
 } from "../form/document";
+import { takenNames, withFittedInput, type FittedInput } from "../form/fitted";
 import { canRedo, canUndo, record, redo, startHistory, undo, type History } from "../form/history";
 import { targetsOf, type Section, type Target } from "../form/messages";
 import { changeQueue, type Queue } from "../form/queue";
@@ -79,6 +80,8 @@ export function FormView({
   onText,
   onShowText,
   confirm,
+  pending,
+  onPendingDone,
 }: {
   engine: Engine | undefined;
   text: string;
@@ -90,9 +93,17 @@ export function FormView({
   /** switches to the Text view */
   onShowText: () => void;
   confirm: (question: string) => boolean;
+  /** an input fitted in the Data tab, to add as one change once the form has the model */
+  pending?: { id: number; input: FittedInput } | undefined;
+  /** called once `pending` was added, or was not (refused or cancelled) */
+  onPendingDone?: (id: number) => void;
 }) {
   const id = useId();
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+  // the text the form last read from the engine
+  const readFor = useRef<string | undefined>(undefined);
+  // what happened to the last input fitted in the Data tab
+  const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string }>();
   // for tests and assistive tools: how many changes were made, and whether the text and its
   // validation are those of the newest one (data-changes and data-in-step on the form root)
   const [step, setStep] = useState({ changes: 0, inStep: true });
@@ -134,24 +145,73 @@ export function FormView({
     return writes.current.queue;
   }
 
+  // what the read below needs of the newest render, without reading again when it changes
+  const now = useRef({ loaded, pending, confirm, onPendingDone, queueFor });
   useEffect(() => {
-    if (!engine || text === written.current) return;
+    now.current = { loaded, pending, confirm, onPendingDone, queueFor };
+  });
+  // the input fitted in the Data tab that is still to be added
+  const [appliedId, setAppliedId] = useState<number>();
+  const pendingId = pending && pending.id !== appliedId ? pending.id : undefined;
+
+  useEffect(() => {
+    if (!engine) return;
+    // the text is new to the form: read it; a pending input alone reads it too, and keeps the
+    // form's history when the text is the one the form has
+    const fresh = text !== written.current && text !== readFor.current;
+    if (!fresh && pendingId === undefined) return;
     const isLatest = reads.current.start();
-    writes.current?.queue.cancel();
+    if (fresh) writes.current?.queue.cancel();
     engine.execute("model_to_document", { content: text, base_dir: MODEL_FOLDER }).then(
       (answer) => {
         if (!isLatest()) return;
-        setLoaded({
-          state: "ready",
-          history: startHistory((answer.document ?? {}) as ModelDocument),
-          comments: answer.has_comments === true,
+        readFor.current = text;
+        const before = now.current.loaded;
+        const kept = !fresh && before.state === "ready";
+        const history = kept
+          ? before.history
+          : startHistory((answer.document ?? {}) as ModelDocument);
+        const comments = kept ? before.comments : answer.has_comments === true;
+        const waiting = now.current.pending;
+        if (waiting === undefined || waiting.id !== pendingId) {
+          setLoaded({ state: "ready", history, comments });
+          return;
+        }
+        // the fitted input, added as one change
+        setAppliedId(waiting.id);
+        now.current.onPendingDone?.(waiting.id);
+        const { input } = waiting;
+        const doc = history.present;
+        if (takenNames(doc).includes(input.name)) {
+          setLoaded({ state: "ready", history, comments });
+          setNotice({
+            kind: "alert",
+            text: `The input was not added: the model already has ${input.name}.`,
+          });
+          return;
+        }
+        if (comments && !now.current.confirm(COMMENT_QUESTION)) {
+          setLoaded({ state: "ready", history, comments });
+          setNotice({ kind: "status", text: `The input ${input.name} was not added.` });
+          return;
+        }
+        const next = withFittedInput(doc, input);
+        focusAfter.current = `${id}-in${inputRows(doc).length}-name`;
+        setLoaded({ state: "ready", history: record(history, next), comments: false });
+        now.current.queueFor(engine).submit(next);
+        setNotice({
+          kind: "status",
+          text:
+            `Added the input ${input.name}: ${input.family} fitted to ${input.column} of ` +
+            `${input.file.name}, ` +
+            (input.mode === "fixed" ? "with its parameters fixed." : "linked to the file."),
         });
       },
       (error: unknown) => {
         if (isLatest()) setLoaded({ state: "failed", error: asError(error) });
       },
     );
-  }, [engine, text]);
+  }, [engine, text, pendingId, id]);
 
   useEffect(() => {
     if (focusAfter.current === undefined) return;
@@ -309,6 +369,12 @@ export function FormView({
         }
       }}
     >
+      <div role="status" className="announcement" data-testid="form-status">
+        {notice?.kind === "status" ? notice.text : ""}
+      </div>
+      <div role="alert" className="announcement error-text" data-testid="form-alert">
+        {notice?.kind === "alert" ? notice.text : ""}
+      </div>
       <div className="form-tools" role="group" aria-label="Form history">
         <button
           type="button"

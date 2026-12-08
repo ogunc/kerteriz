@@ -22,11 +22,15 @@ export interface Known {
   validation: Validation;
 }
 
-/** `known` saves the engine a second check of a text whose validation came with it. */
+/**
+ * `known` saves the engine a second check of a text whose validation came with it. A change
+ * of `refresh` (such as the data files attached) checks the same text again.
+ */
 export function useValidation(
   engine: Engine | undefined,
   text: string | undefined,
   known?: Known,
+  refresh = "",
 ): Checked {
   const [checked, setChecked] = useState<Checked>({
     validation: { state: "checking" },
@@ -54,7 +58,7 @@ export function useValidation(
       // the text changed (or the engine): the answer shown is not for the text now
       setChecked((c) => (c.pending ? c : { ...c, pending: true }));
     };
-  }, [engine, text, known]);
+  }, [engine, text, known, refresh]);
 
   return known !== undefined && known.text === text
     ? { validation: known.validation, pending: false }

@@ -3,7 +3,7 @@
 // summary numbers and its chart. Work that takes more than a moment shows that it is running,
 // with the Stop button of the Results tab: Stop ends the engine and loads a new one.
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Entry } from "../data/files";
 import {
   cellText,
@@ -18,13 +18,12 @@ import {
 } from "../data/inspect";
 import { pathOf } from "../data/files";
 import type { Engine } from "../engine/engine";
-import { elapsed } from "../run";
+import type { FitFile, FittedInput } from "../form/fitted";
+import { Busy } from "./Busy";
+import { FitPanel } from "./FitPanel";
 import { ChartFigure } from "./ResultSections";
 import { useEngineCall, type Call } from "./useEngineCall";
 import type { InspectionState } from "./useInspections";
-
-/** How long work runs before the page says it is running. */
-const MOMENT_MS = 300;
 
 export function DataFileView({
   entry,
@@ -33,6 +32,8 @@ export function DataFileView({
   held,
   onStop,
   onAgain,
+  text,
+  onUse,
 }: {
   entry: Entry;
   engine: Engine | undefined;
@@ -41,6 +42,10 @@ export function DataFileView({
   held: boolean;
   onStop: () => void;
   onAgain: () => void;
+  /** the model text now */
+  text: string | undefined;
+  /** adds a fitted column to the model as an input */
+  onUse: (input: FittedInput) => void;
 }) {
   const id = useId();
   const title = (
@@ -79,6 +84,9 @@ export function DataFileView({
         engine={engine}
         inspection={inspection.inspection}
         onStop={onStop}
+        file={{ name: entry.name, example: entry.state === "example" }}
+        text={text}
+        onUse={onUse}
       />
     );
   }
@@ -90,17 +98,24 @@ export function DataFileView({
   );
 }
 
+interface FitProps {
+  file: FitFile;
+  text: string | undefined;
+  onUse: (input: FittedInput) => void;
+}
+
 function Inspected({
   path,
   engine,
   inspection,
   onStop,
+  ...fit
 }: {
   path: string;
   engine: Engine;
   inspection: Inspection;
   onStop: () => void;
-}) {
+} & FitProps) {
   const id = useId();
   const { columns, rows } = inspection;
   const [chosen, setChosen] = useState(columns[0]?.name);
@@ -164,6 +179,7 @@ function Inspected({
             inspection={inspection}
             column={column}
             onStop={onStop}
+            {...fit}
           />
         </>
       )}
@@ -217,13 +233,16 @@ function ColumnDetail({
   inspection,
   column,
   onStop,
+  file,
+  text,
+  onUse,
 }: {
   path: string;
   engine: Engine;
   inspection: Inspection;
   column: ColumnInfo;
   onStop: () => void;
-}) {
+} & FitProps) {
   const empty = whyNoValues(inspection, column);
   const args = empty ? undefined : { data: path, columns: [column.name] };
   const chartArgs = empty ? undefined : { data: path, column: column.name };
@@ -258,6 +277,16 @@ function ColumnDetail({
           <ColumnChart call={chart} column={column.name} />
         </>
       )}
+      <FitPanel
+        engine={engine}
+        path={path}
+        file={file}
+        inspection={inspection}
+        column={column}
+        text={text}
+        onStop={onStop}
+        onUse={onUse}
+      />
     </div>
   );
 }
@@ -310,35 +339,5 @@ function ColumnChart({ call, column }: { call: Call; column: string }) {
       caption={text.caption}
       alternative={text.alternative}
     />
-  );
-}
-
-/** Says that work is running, once it has run for a moment, with the Stop button. */
-function Busy({ what, onStop }: { what: string; onStop: () => void }) {
-  const id = useId();
-  const [started] = useState(() => performance.now());
-  const [now, setNow] = useState(started);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(performance.now());
-    }, 100);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
-  if (now - started < MOMENT_MS) return <p className="muted" aria-busy="true" />;
-  return (
-    <div className="running" data-testid="data-running">
-      <span className="spinner" aria-hidden="true" />
-      <p role="status">
-        {what}… <span className="elapsed">{elapsed(started, now)}</span>
-      </p>
-      <button type="button" className="secondary" onClick={onStop} aria-describedby={`${id}-stop`}>
-        Stop
-      </button>
-      <span id={`${id}-stop`} className="hint">
-        Stopping reloads the engine
-      </span>
-    </div>
   );
 }

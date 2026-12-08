@@ -1,6 +1,7 @@
 // What the page shows of the engine's validation of the model text.
 
 import { EngineError, type CommandDocument } from "./engine/engine";
+import { linkedName } from "./form/fitted";
 
 export interface Counts {
   inputs: number;
@@ -47,14 +48,29 @@ export function fromAnswer(answer: ValidationAnswer): Validation {
   if (answer.valid) {
     return fromDocument({ command: "validate", warnings: [], ...answer });
   }
-  const { type, message } = answer.error;
+  const { type } = answer.error;
+  const message = plainMessage(answer.error.message);
   return { state: "invalid", type, message, line: lineOf(message) };
+}
+
+/**
+ * The engine's message, with a data file of the Data tab that is not attached said plainly:
+ * where to attach it again. Other messages are unchanged.
+ */
+export function plainMessage(message: string): string {
+  const m = /^(input '[^']*': )data file not found: (.*)$/.exec(message);
+  const name = m ? linkedName(m[2] ?? "") : undefined;
+  if (!m || name === undefined) return message;
+  return (
+    `${m[1] ?? ""}its data file ${name} is not attached in this visit. Attach it again in the ` +
+    "Data tab with Attach again…; the model is then checked again."
+  );
 }
 
 /** The validation of an error the engine reported. */
 export function fromError(error: unknown): Validation {
   const type = error instanceof EngineError ? error.type : "Error";
-  const message = error instanceof Error ? error.message : String(error);
+  const message = plainMessage(error instanceof Error ? error.message : String(error));
   return { state: "invalid", type, message, line: lineOf(message) };
 }
 
