@@ -616,6 +616,39 @@ def _register_mcp(sub: Any, common: argparse.ArgumentParser) -> None:
     )
 
 
+def _ui(args: argparse.Namespace) -> dict[str, Any]:
+    """Serve the web app against the local engine until Ctrl+C; not a command of
+    :mod:`kerteriz.commands`, so it returns nothing to print."""
+    from kerteriz.ui_server import serve
+
+    serve(args.root, open_browser=not args.no_browser)
+    return {}
+
+
+@command
+def _register_ui(sub: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        sub,
+        common,
+        "ui",
+        _ui,
+        "Open the web app with the local engine: this computer's Python runs the analyses",
+    )
+    p.set_defaults(serve=True)
+    p.add_argument(
+        "--root",
+        metavar="DIR",
+        default=".",
+        help="the folder the engine may read and write; every path must lie inside it "
+        "(default: the current folder)",
+    )
+    p.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="print the address without opening the default browser",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
