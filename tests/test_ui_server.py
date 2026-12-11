@@ -1,7 +1,9 @@
 """The local engine of ``kerteriz ui``: its safety rules, the commands, files and shutdown.
 
-Each test starts a server on a free port of 127.0.0.1 inside the test, with a small page in
-place of the built web app, and closes it.
+The tests start a server on a free port of 127.0.0.1 themselves, with a small page in place
+of the built web app, and close it: one server and one engine shared by the tests that only
+make requests (an engine process takes seconds to start), and a server of their own for the
+tests of Stop, of closing and of an interrupt.
 """
 
 from __future__ import annotations
@@ -31,38 +33,66 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 PAGE = "<!doctype html><html><head><title>kerteriz</title></head><body></body></html>"
 
 
-@pytest.fixture
-def site(tmp_path: Path) -> Path:
-    folder = tmp_path / "site"
+def make_site(base: Path) -> Path:
+    folder = base / "site"
     (folder / "assets").mkdir(parents=True)
     (folder / "index.html").write_text(PAGE, encoding="utf-8")
     (folder / "assets" / "app.js").write_text("export {};\n", encoding="utf-8")
     return folder
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    folder = tmp_path / "root"
+def make_root(base: Path) -> Path:
+    folder = base / "root"
     (folder / "data").mkdir(parents=True)
     (folder / "data" / "t.csv").write_text("a,b\n1,2\n3,5\n4,9\n", encoding="utf-8")
     (folder / ".hidden").mkdir()
     (folder / ".hidden" / "h.csv").write_text("a\n1\n", encoding="utf-8")
-    (tmp_path / "outside.csv").write_text("a\n1\n", encoding="utf-8")
+    (base / "outside.csv").write_text("a\n1\n", encoding="utf-8")
     return folder
 
 
 @pytest.fixture
-def server(root: Path, site: Path):
-    s = UiServer(root, site)
+def site(tmp_path: Path) -> Path:
+    return make_site(tmp_path)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return make_root(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def shared(tmp_path_factory: pytest.TempPathFactory):
+    base = tmp_path_factory.mktemp("ui")
+    s = UiServer(make_root(base), make_site(base))
     s.start()
     yield s
     s.close()
+
+
+@pytest.fixture(scope="module")
+def started(shared: UiServer) -> Client:
+    """A client of the shared server whose engine is started once."""
+    c = Client(shared)
+    c.info = c.start()
+    return c
+
+
+@pytest.fixture
+def server(shared: UiServer) -> UiServer:
+    return shared
+
+
+@pytest.fixture
+def client(started: Client) -> Client:
+    return started
 
 
 class Client:
     def __init__(self, server: UiServer) -> None:
         self.server = server
         self.generation: int | None = None
+        self.info: dict = {}
 
     def request(
         self,
@@ -101,11 +131,6 @@ class Client:
         return self.json("POST", "/api/execute", body)
 
 
-@pytest.fixture
-def client(server: UiServer) -> Client:
-    return Client(server)
-
-
 # -- the safety rules -------------------------------------------------------------------------
 
 
@@ -136,8 +161,8 @@ def test_a_foreign_origin_or_host_is_refused(client: Client, server: UiServer) -
     assert client.json("GET", "/api/files", headers=own)[0] == 200
 
 
-def test_a_path_outside_the_root_is_refused(client: Client, root: Path) -> None:
-    client.start()
+def test_a_path_outside_the_root_is_refused(client: Client, server: UiServer) -> None:
+    root = server.root.path
     body = {"generation": client.generation, "path": "../outside.csv"}
     status, answer = client.json("POST", "/api/attach", body)
     assert status == 403
@@ -152,7 +177,6 @@ def test_a_path_outside_the_root_is_refused(client: Client, root: Path) -> None:
 
 
 def test_a_model_reading_data_outside_the_root_is_refused(client: Client) -> None:
-    client.start()
     content = (
         "name: m\ndata:\n  d: {path: ../../../../outside.csv}\n"
         "inputs:\n  x: {type: fit, source: d, column: a}\noutputs:\n  y: x\n"
@@ -163,7 +187,6 @@ def test_a_model_reading_data_outside_the_root_is_refused(client: Client) -> Non
 
 
 def test_only_commands_of_the_command_layer_run(client: Client) -> None:
-    client.start()
     status, answer = client.execute("__import__", name="os")
     assert status == 404
     assert "unknown command" in answer["error"]["message"]
@@ -201,7 +224,7 @@ def test_the_address_sets_a_cookie_and_the_page_carries_the_marks(
 
 
 def test_a_command_round_trip_gives_the_command_line_numbers(client: Client) -> None:
-    info = client.start()
+    info = client.info
     assert info["pyodide"] == "" and info["kerteriz"]
     names = {e["name"]: e for e in info["examples"]}
     model = names["project_cost"]["path"]
@@ -221,7 +244,6 @@ def test_a_command_round_trip_gives_the_command_line_numbers(client: Client) -> 
 
 
 def test_a_failing_command_gives_its_error_document(client: Client) -> None:
-    client.start()
     status, answer = client.execute("describe", data=f"{HOME}/none.csv")
     assert status == 422
     assert set(answer["error"]) == {"type", "message"}
@@ -229,7 +251,6 @@ def test_a_failing_command_gives_its_error_document(client: Client) -> None:
 
 
 def test_files_are_written_and_read_inside_the_root(client: Client, server: UiServer) -> None:
-    client.start()
     g = client.generation
     status, _, _ = client.request(
         "POST", f"/api/write?generation={g}&path={HOME}/notes/a.yaml", b"x: 1\n"
@@ -242,8 +263,8 @@ def test_files_are_written_and_read_inside_the_root(client: Client, server: UiSe
     assert status == 404 and answer["error"]["type"] == "FileNotFoundError"
 
 
-def test_a_data_file_is_listed_and_attached_by_path(client: Client, root: Path) -> None:
-    client.start()
+def test_a_data_file_is_listed_and_attached_by_path(client: Client, server: UiServer) -> None:
+    root = server.root.path
     status, listed = client.json("GET", "/api/files")
     assert status == 200
     assert listed["files"] == [
@@ -263,7 +284,6 @@ def test_a_data_file_is_listed_and_attached_by_path(client: Client, root: Path) 
 
 
 def test_a_picked_file_is_sent_and_attached(client: Client, server: UiServer) -> None:
-    client.start()
     data = b"v\n1.5\n2.5\n"
     status, _, body = client.request(
         "POST", f"/api/upload?generation={client.generation}&name=sent.csv", data
@@ -279,7 +299,16 @@ def test_a_picked_file_is_sent_and_attached(client: Client, server: UiServer) ->
     assert status == 400 and json.loads(body)["error"]["type"] == "UnsupportedFile"
 
 
-def test_stop_ends_the_engine_and_a_new_one_starts(client: Client, server: UiServer) -> None:
+def test_stop_ends_the_engine_and_a_new_one_starts(root: Path, site: Path) -> None:
+    server = UiServer(root, site)
+    server.start()
+    try:
+        stop_and_start(Client(server), server)
+    finally:
+        server.close()
+
+
+def stop_and_start(client: Client, server: UiServer) -> None:
     client.start()
     old = client.generation
     process = server.engine.process
