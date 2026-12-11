@@ -38,4 +38,20 @@ describe("the remembered file names", () => {
     }).not.toThrow();
     expect(nameStore(() => null).load()).toEqual([]);
   });
+
+  it("keeps a root file's name and path, nothing else of it", () => {
+    const storage = memory();
+    const store = nameStore(() => storage);
+    store.save(["a.csv", { name: "site.csv", path: "survey/site.csv" }]);
+    expect(storage.data.get(FILES_KEY)).toBe(
+      '["a.csv",{"name":"site.csv","path":"survey/site.csv"}]',
+    );
+    expect(store.load()).toEqual(["a.csv", { name: "site.csv", path: "survey/site.csv" }]);
+    storage.data.set(
+      FILES_KEY,
+      '[{"name":"b.csv","path":"b.csv","size":3,"rows":9},{"name":"c.csv"},{"path":"d.csv"},' +
+        '{"name":"","path":"e.csv"},null,"f.csv"]',
+    );
+    expect(store.load()).toEqual([{ name: "b.csv", path: "b.csv" }, "f.csv"]);
+  });
 });

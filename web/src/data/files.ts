@@ -1,14 +1,16 @@
 // The list of data files in the Data tab: the examples' data files, the files attached in this
 // visit, and the files remembered by name from an earlier visit that are not attached now.
 //
-// Plain functions over a list, so the screen and the tests share them. Only names are
-// remembered between visits (see remembered.ts); a File cannot be kept, so after a reload a
-// remembered file is `missing` until it is attached again.
+// Plain functions over a list, so the screen and the tests share them. Only names, and the
+// paths of root files, are remembered between visits (see remembered.ts). A File cannot be
+// kept, so after a reload a picked file is `missing` until it is attached again; a root file
+// is attached again by its path, and is `missing` only when that fails because it is gone.
 //
 // A file comes from the browser (a File the user picked or dropped) or, with the local
 // engine, from the root folder by its path: the engine reads it there, the browser never does.
 
 import type { AttachedFile, ExampleDataFile } from "../engine/engine";
+import type { Remembered } from "./remembered";
 import { formatOf, type DataFormat } from "./rules";
 
 /** A data file under the local engine's root folder, attached by its path. */
@@ -61,9 +63,24 @@ export function exampleEntries(files: ExampleDataFile[]): Entry[] {
   });
 }
 
-/** The entries of the names remembered from an earlier visit: all missing. */
-export function restored(names: string[]): Entry[] {
-  return names.map((name, i) => ({ id: `missing:${i}:${name}`, state: "missing", name }));
+/**
+ * The entries of the files remembered from an earlier visit: a picked file's name is missing;
+ * a root file is attaching again by its path (its size is known once it is attached).
+ */
+export function restored(files: Remembered[]): Entry[] {
+  return files.map((item, i): Entry => {
+    if (typeof item === "string")
+      return { id: `missing:${i}:${item}`, state: "missing", name: item };
+    const file = rootSource(item.path, 0);
+    return { id: `root:${i}:${item.path}`, state: "attaching", name: file.name, size: 0, file };
+  });
+}
+
+/** A root file that could not be attached because it is gone: missing, under its name. */
+export function markGone(entries: Entry[], id: string): Entry[] {
+  return entries.map((e) =>
+    e.id === id && e.state === "attaching" ? { id, state: "missing", name: e.name } : e,
+  );
 }
 
 /**
@@ -105,7 +122,7 @@ export function markAttached(
           id,
           state: "attached",
           name: e.name,
-          size: e.size,
+          size: attached.size,
           format: attached.format,
           file: e.file,
           path: attached.path,
@@ -132,9 +149,18 @@ export function removeEntry(entries: Entry[], id: string): Entry[] {
   return entries.filter((e) => e.id !== id || e.state === "example");
 }
 
-/** The names to remember: the user's files, attached or missing, not the examples. */
-export function rememberedNames(entries: Entry[]): string[] {
-  return entries.filter((e) => e.state !== "example").map((e) => e.name);
+/**
+ * What to remember: the user's files, attached or missing, not the examples; a root file by its
+ * name and path, any other by its name.
+ */
+export function rememberedFiles(entries: Entry[]): Remembered[] {
+  return entries.flatMap((e): Remembered[] => {
+    if (e.state === "example") return [];
+    if ((e.state === "attaching" || e.state === "attached") && isRootSource(e.file)) {
+      return [{ name: e.name, path: e.file.path }];
+    }
+    return [e.name];
+  });
 }
 
 /** The path a command reads, for entries the engine can read now. */

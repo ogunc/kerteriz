@@ -16,13 +16,15 @@
 // - the Data tab lists the root folder's data file, attaches it by its path, and shows its
 //   rows and the mean of one column that the library gives;
 // - Stop during a long run ends the engine process, and a new run works;
+// - after a reload, the file attached by its path is attached again, and a file attached by
+//   its path and then deleted from the folder is listed as missing;
 // - a quit request stops the server: it prints that it stopped, its port is free and its work
 //   folder is gone.
 //
 // Prints the time from starting `kerteriz ui` to the first result. Writes e2e/output/local.png.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +48,8 @@ const SEED = 1;
 // long enough that Stop surely comes while it runs, in native Python too
 const LONG_RUN = 10_000_000;
 const DATA = "survey/site.csv";
+// attached, then deleted before a reload
+const GONE = "survey/gone.csv";
 const COLUMN = "hours";
 
 /** What the command line gives: the first output's mean and P90, the tree and schedule. */
@@ -141,6 +145,23 @@ async function stopUi(ui) {
   return code;
 }
 
+/**
+ * Deletes a file; on Windows it cannot be deleted while the engine still reads it (the page
+ * summarizes a file after it shows it), so this tries again for a few seconds.
+ */
+async function deleteFile(path) {
+  for (let tries = 0; ; tries++) {
+    try {
+      unlinkSync(path);
+      if (tries) console.log(`deleted ${path} after ${tries} tries`);
+      return;
+    } catch (error) {
+      if (error.code !== "EBUSY" || tries >= 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
 /** Whether something accepts connections on the port of 127.0.0.1. */
 function listening(port) {
   return new Promise((resolve) => {
@@ -200,6 +221,7 @@ async function main() {
   // the column whose mean is checked comes first: the Data tab shows the first column
   const rows = Array.from({ length: 200 }, (_, i) => `${(i * 37) % 101}.5,${i % 7}`);
   writeFileSync(join(root, DATA), `${COLUMN},crew\n${rows.join("\n")}\n`);
+  writeFileSync(join(root, GONE), "a,b\n1,2\n");
   const want = expected(join(root, DATA));
   console.log(
     `command line: mean of ${want.output} ${want.mean}, P90 ${want.p90}; ` +
@@ -310,6 +332,43 @@ async function main() {
     const again = await runModel(session, want.output);
     if (again.mean !== want.mean) fail(`after Stop: mean ${again.mean}, expected ${want.mean}`);
     console.log("Stop ended the long run; a new run gives the same numbers");
+
+    // a reload: the file attached by its path comes back; one deleted meanwhile is missing
+    await page.getByRole("tab", { name: "Data" }).click();
+    const goneListed = page.locator(`[data-testid="root-file"][data-path="${GONE}"]`);
+    await goneListed.waitFor({ timeout: CHECK_TIMEOUT });
+    await goneListed.getByRole("button", { name: `Attach ${GONE}` }).click();
+    const fileRow = (name, state) =>
+      page.locator(`[data-testid="file-row"][data-name="${name}"][data-state="${state}"]`);
+    await fileRow("gone.csv", "attached").waitFor({ timeout: CHECK_TIMEOUT });
+    // the page inspects the file it attached: delete it only once that is done
+    await page
+      .getByTestId("file-line")
+      .filter({ hasText: /^1 row/ })
+      .waitFor({ timeout: CHECK_TIMEOUT })
+      .catch(async (error) => {
+        fail(`gone.csv was not inspected: ${await whyNot(error)}`);
+      });
+    await deleteFile(join(root, GONE));
+    const before = session.problems.length;
+    await page.reload();
+    await page.getByRole("tab", { name: "Data" }).click();
+    await fileRow("site.csv", "attached")
+      .waitFor({ timeout: LOAD_TIMEOUT })
+      .catch(async (error) => {
+        fail(`site.csv is not attached again after a reload: ${await whyNot(error)}`);
+      });
+    await fileRow("gone.csv", "missing")
+      .waitFor({ timeout: CHECK_TIMEOUT })
+      .catch(async (error) => {
+        fail(`the deleted gone.csv is not listed as missing: ${await whyNot(error)}`);
+      });
+    if (await fileRow("site.csv", "missing").count()) fail("site.csv is listed as missing");
+    // attaching the deleted file again was answered 404, which the browser logs; nothing else
+    const logged = session.problems.splice(before);
+    const other = logged.filter((text) => !text.includes("status of 404"));
+    if (logged.length !== 1 || other.length) fail(`errors after the reload: ${logged.join("; ")}`);
+    console.log("after a reload: site.csv attached again by its path, the deleted file missing");
 
     mkdirSync(OUTPUT, { recursive: true });
     await page.screenshot({ path: join(OUTPUT, "local.png"), fullPage: true });

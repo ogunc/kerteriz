@@ -2,7 +2,9 @@
 //
 // The page keeps each chosen File (a reference, not a copy) for the visit, so when Stop
 // replaces the engine every attached file is mounted again in the new one. Answers of an
-// engine that has been replaced are ignored. The names are remembered for the next visit.
+// engine that has been replaced are ignored. The names, and the paths of root files, are
+// remembered for the next visit: a root file is attached again after a reload, and listed as
+// missing only when it is no longer there.
 //
 // With the local engine (an engine that lists its root folder), the files under the root are
 // listed too, and one is attached by its path: the engine reads it where it is.
@@ -16,7 +18,8 @@ import {
   exampleEntries,
   inEngine,
   markAttached,
-  rememberedNames,
+  markGone,
+  rememberedFiles,
   removeEntry,
   replaceMissing,
   restored,
@@ -57,6 +60,14 @@ export interface DataFiles {
   addFromRoot: (path: string, size: number) => string;
 }
 
+/** Whether attaching a root file failed because the file is not there (or no path is read). */
+function isGone(error: unknown): boolean {
+  return (
+    error instanceof EngineError &&
+    (error.type === "FileNotFoundError" || error.type === "UnsupportedFile")
+  );
+}
+
 export function useDataFiles(
   engine: Engine | undefined,
   examples: ExampleDataFile[] | undefined,
@@ -79,7 +90,7 @@ export function useDataFiles(
 
   useEffect(() => {
     latest.current = stored;
-    store.save(rememberedNames(stored));
+    store.save(rememberedFiles(stored));
   }, [store, stored]);
 
   useEffect(() => {
@@ -107,8 +118,14 @@ export function useDataFiles(
         },
         (error: unknown) => {
           if (engineNow.current !== engine) return;
-          setStored((s) => removeEntry(s, entry.id));
           const message = error instanceof Error ? error.message : String(error);
+          if (isRootSource(source) && isGone(error)) {
+            // kept in the list as missing, to attach again from the folder or the picker
+            setStored((s) => markGone(s, entry.id));
+            announce("alert", `${source.path} is no longer in the folder: ${message}`);
+            return;
+          }
+          setStored((s) => removeEntry(s, entry.id));
           announce("alert", `${entry.name} could not be attached: ${message}`);
         },
       );
