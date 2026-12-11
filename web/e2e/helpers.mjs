@@ -101,6 +101,12 @@ const STEPS = {
     settled: '[data-pending="false"]',
     line: "tree-status",
   },
+  schedule: {
+    box: "schedule-check",
+    counter: "data-answers",
+    settled: '[data-pending="false"]',
+    line: "schedule-status",
+  },
 };
 
 /**
@@ -161,7 +167,8 @@ export async function openPage(browser) {
   // line. On the form (the default): the engine has answered the newest form change, so the
   // text and the status line are those of the edit. On the tree screen ("tree"): the engine
   // has answered the text of the edit, valid or not. Every read of the text, the status or
-  // what follows from them after an edit goes through this.
+  // what follows from them after an edit goes through this. On the schedule screen
+  // ("schedule"): likewise, the engine has answered the text of the edit.
   async function inStep(edit, on = "form") {
     const { box, counter, settled, line } = STEPS[on] ?? fail(`no in-step target ${on}`);
     const target = page.getByTestId(box);
