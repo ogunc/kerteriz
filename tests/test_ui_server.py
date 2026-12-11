@@ -398,6 +398,35 @@ def test_kerteriz_ui_stops_cleanly_on_an_interrupt(root: Path, site: Path) -> No
     assert _port_free(port)
 
 
+def test_the_quit_request_is_refused_without_the_secret_or_from_another_origin(
+    client: Client, server: UiServer
+) -> None:
+    status, answer = client.json("POST", "/api/quit", {}, key=False)
+    assert status == 401
+    assert answer["error"]["type"] == "Unauthorized"
+    wrong = {KEY_HEADER: "not-the-secret"}
+    assert client.json("POST", "/api/quit", {}, key=False, headers=wrong)[0] == 401
+    foreign = {"Origin": "http://example.org"}
+    status, answer = client.json("POST", "/api/quit", {}, headers=foreign)
+    assert status == 403
+    assert answer["error"]["type"] == "Forbidden"
+    assert client.json("POST", "/api/quit", {}, headers={"Host": "localhost"})[0] == 403
+    assert not server.quit.is_set()
+    # the server still answers
+    assert client.json("GET", "/api/files")[0] == 200
+
+
+def test_the_quit_request_with_the_secret_stops_the_server(root: Path, site: Path) -> None:
+    server = UiServer(root, site)
+    server.start()
+    try:
+        status, _ = Client(server).json("POST", "/api/quit", {}, headers={"Origin": server.origin})
+        assert status == 200
+        assert server.quit.wait(10)
+    finally:
+        server.close()
+
+
 def test_the_site_shipped_in_the_wheel_is_found(monkeypatch, tmp_path: Path) -> None:
     named = make_site(tmp_path / "named")
     monkeypatch.setenv(ui_server.SITE_VARIABLE, str(named))
