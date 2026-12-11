@@ -518,7 +518,12 @@ class Workspace:
         return {"root": str(self.root.path), "files": found, "complete": complete}
 
     def remove(self) -> None:
-        shutil.rmtree(self.path, ignore_errors=True)
+        # on Windows the engine process's folder can stay in use for a moment after it ends
+        for _ in range(50):
+            shutil.rmtree(self.path, ignore_errors=True)
+            if not self.path.exists():
+                break
+            time.sleep(0.1)
         with contextlib.suppress(OSError):
             self.base.rmdir()  # only when no other session's folder is in it
 
