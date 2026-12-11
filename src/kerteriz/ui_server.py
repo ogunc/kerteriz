@@ -72,6 +72,8 @@ DATA_EXTENSIONS = (".csv", ".parquet", ".pq")
 UPLOAD_LIMIT = 1_000_000_000
 MAX_JSON_BYTES = 64_000_000
 MAX_LISTED_FILES = 1000
+#: an unread body up to this size is read before a refusal is sent
+MAX_DRAIN = 16_000_000
 MAX_SCANNED = 50_000
 #: the keyword arguments of the commands that name a file or a folder
 PATH_ARGUMENTS = ("file", "base_dir", "save", "folder", "data", "source", "output")
@@ -685,6 +687,7 @@ def _handler(server: UiServer) -> type[BaseHTTPRequestHandler]:
             self.handle_request("POST")
 
         def handle_request(self, method: str) -> None:
+            self.consumed = False
             try:
                 self.guard()
                 url = urlsplit(self.path)
@@ -795,6 +798,10 @@ def _handler(server: UiServer) -> type[BaseHTTPRequestHandler]:
                     server.current(generation)
                     size = self.length()
                     name = query.get("name", [""])[0]
+                    _file_name(name)  # a refusal here drains the body first
+                    if size > UPLOAD_LIMIT:
+                        raise Refused(413, "FileTooLarge", "the file is larger than 1 GB")
+                    self.consumed = True  # read as it is written
                     self.send_json(server.workspace.upload(name, size, self.rfile.read))
                 case "POST", "attach":
                     body = self.json_body()
@@ -825,7 +832,19 @@ def _handler(server: UiServer) -> type[BaseHTTPRequestHandler]:
             size = self.length()
             if size > limit:
                 raise Refused(413, "LimitExceeded", f"the request is larger than {limit} bytes")
+            self.consumed = True
             return self.rfile.read(size) if size else b""
+
+        def drain(self) -> None:
+            """Reads a small body the request sent and nobody read, so the client gets the
+            answer rather than a reset connection."""
+            if self.consumed:
+                return
+            self.consumed = True
+            with contextlib.suppress(Exception):
+                size = self.length()
+                if 0 < size <= MAX_DRAIN:
+                    self.rfile.read(size)
 
         def json_body(self) -> dict[str, Any]:
             try:
@@ -854,6 +873,7 @@ def _handler(server: UiServer) -> type[BaseHTTPRequestHandler]:
 
         def send_error_document(self, status: int, type: str, message: str) -> None:
             # a body the request sent and nobody read would be taken for the next request
+            self.drain()
             self.close_connection = True
             with contextlib.suppress(OSError):
                 self.send_json({"error": {"type": type, "message": cmd.one_line(message)}}, status)
