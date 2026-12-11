@@ -2,7 +2,7 @@
 //
 //   node scripts/build-wheel.mjs
 //
-// Runs `uv build --wheel` in the repository root, replaces any older kerteriz wheel in
+// Runs `uv build --wheel` in the repository root (without the web app the wheel can carry), replaces any older kerteriz wheel in
 // public/engine and records the wheel's name and size in public/engine/manifest.json.
 
 import { execFileSync } from "node:child_process";
@@ -18,7 +18,12 @@ const ENGINE = join(WEB, "public", "engine");
 
 const out = mkdtempSync(join(tmpdir(), "kerteriz-wheel-"));
 try {
-  execFileSync("uv", ["build", "--wheel", "--out-dir", out], { cwd: ROOT, stdio: "inherit" });
+  // the browser engine's wheel carries no web app (see hatch_build.py)
+  execFileSync("uv", ["build", "--wheel", "--out-dir", out], {
+    cwd: ROOT,
+    stdio: "inherit",
+    env: { ...process.env, KERTERIZ_WHEEL_SITE: "skip" },
+  });
   const built = readdirSync(out).filter((name) => /^kerteriz-.+-py3-none-any\.whl$/.test(name));
   if (built.length !== 1) throw new Error(`expected one kerteriz wheel, found ${built.length}`);
   const wheel = built[0];

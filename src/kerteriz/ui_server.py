@@ -22,8 +22,9 @@ The safety rules:
   arguments, in the child process; nothing else runs code;
 - the server makes no outbound request.
 
-Start it with ``kerteriz ui --root DIR``. It serves the built web app from the repository's
-``web/dist`` in a source checkout (run ``npm run build`` in ``web`` first).
+Start it with ``kerteriz ui --root DIR``. It serves the built web app the wheel ships in
+``kerteriz/_site``, or the repository's ``web/dist`` in a source checkout (run
+``npm run build`` in ``web`` first).
 """
 
 from __future__ import annotations
@@ -115,13 +116,18 @@ def find_site() -> Path | None:
     """The folder of the built web app: the folder named by the environment variable
     ``KERTERIZ_UI_SITE`` when set, else ``kerteriz/_site`` in a wheel that ships it, else the
     repository's ``web/dist`` in a source checkout; None when none holds an index.html."""
-    here = Path(__file__).resolve().parent
     named = os.environ.get(SITE_VARIABLE)
-    folders = [Path(named)] if named else [here / "_site", here.parent.parent / "web" / "dist"]
+    checkout = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
+    folders = [Path(named)] if named else [_package_site(), checkout]
     for folder in folders:
         if (folder / "index.html").is_file():
             return folder
     return None
+
+
+def _package_site() -> Path:
+    """Where a wheel ships the built web app: ``kerteriz/_site``."""
+    return Path(__file__).resolve().parent / "_site"
 
 
 class Refused(Exception):

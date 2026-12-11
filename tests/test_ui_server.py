@@ -396,3 +396,16 @@ def test_kerteriz_ui_stops_cleanly_on_an_interrupt(root: Path, site: Path) -> No
     assert "kerteriz ui: stopped" in out
     assert not (root / WORK_FOLDER).exists()
     assert _port_free(port)
+
+
+def test_the_site_shipped_in_the_wheel_is_found(monkeypatch, tmp_path: Path) -> None:
+    named = make_site(tmp_path / "named")
+    monkeypatch.setenv(ui_server.SITE_VARIABLE, str(named))
+    assert ui_server.find_site() == named
+    monkeypatch.delenv(ui_server.SITE_VARIABLE)
+    shipped = make_site(tmp_path / "package")
+    monkeypatch.setattr(ui_server, "_package_site", lambda: shipped)
+    assert ui_server.find_site() == shipped
+    # the variable wins over a shipped site
+    monkeypatch.setenv(ui_server.SITE_VARIABLE, str(named))
+    assert ui_server.find_site() == named

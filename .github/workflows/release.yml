@@ -28,8 +28,37 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME" || {
             echo "release tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
 
+      # the web app the wheel ships for `kerteriz ui`, with the Node version pinned in ci.yml;
+      # the browser engine's files are not needed (hatch_build.py leaves them out)
+      - name: Read the Node pin
+        id: pins
+        run: |
+          node=$(sed -n 's/^ *NODE_VERSION: *"\(.*\)"/\1/p' .github/workflows/ci.yml)
+          test -n "$node"
+          echo "node=$node" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.pins.outputs.node }}
+
+      - name: Build the web app
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      # KERTERIZ_WHEEL_SITE=require: the build fails if the web app is not there
       - name: Build
+        env:
+          KERTERIZ_WHEEL_SITE: require
         run: uv build
+
+      - name: Check the web app is in the wheel
+        run: |
+          unzip -l dist/kerteriz-*.whl | grep -q "kerteriz/_site/index.html"
+          if unzip -l dist/kerteriz-*.whl | grep -q "kerteriz/_site/engine/"; then
+            echo "the wheel holds the browser engine's files"; exit 1; fi
 
       - name: Check the metadata
         run: uvx twine check --strict dist/*

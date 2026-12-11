@@ -57,6 +57,10 @@ exclude = ["web/public/engine", "web/.engine-cache", "web/e2e/output", "*.tsbuil
 [tool.hatch.build.targets.wheel]
 packages = ["src/kerteriz"]
 
+# the built web app goes in as kerteriz/_site, without the browser engine's files, for
+# `kerteriz ui` (hatch_build.py; KERTERIZ_WHEEL_SITE=require or skip, see docs/ui.md)
+[tool.hatch.build.targets.wheel.hooks.custom]
+
 # the MCP server serves the docs and examples as resources
 [tool.hatch.build.targets.wheel.force-include]
 "docs" = "kerteriz/_data/docs"

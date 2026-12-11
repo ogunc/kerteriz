@@ -123,8 +123,9 @@ jobs:
       - name: Tests
         run: node scripts/run_pyodide_tests.mjs dist/kerteriz-*.whl
 
-  # the web app in web/: checks, unit tests, the production build with the browser engine, and
-  # an end to end test of that build in headless Chromium
+  # the web app in web/: checks, unit tests, the production build with the browser engine, the
+  # wheel with that build installed outside the checkout, and an end to end test of the build
+  # in headless Chromium
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -174,6 +175,20 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # the wheel with this build in it, installed in a new environment outside the checkout:
+      # kerteriz ui serves the page and answers one command, then stops on the quit request
+      - name: Installed wheel serves kerteriz ui
+        working-directory: .
+        env:
+          KERTERIZ_WHEEL_SITE: require
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheel"
+          uv venv --python 3.13 "$RUNNER_TEMP/ui-env"
+          uv pip install --python "$RUNNER_TEMP/ui-env/bin/python" "$RUNNER_TEMP"/wheel/kerteriz-*.whl
+          cd "$RUNNER_TEMP"
+          timeout 300 "$RUNNER_TEMP/ui-env/bin/python" -I \
+            "$GITHUB_WORKSPACE/scripts/check_installed_ui.py" "$RUNNER_TEMP/ui-env/bin/kerteriz"
 
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
