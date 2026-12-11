@@ -18,6 +18,17 @@ outputs:
   total: labour
 `;
 
+const SCHEDULE = `# a schedule
+name: small_build
+start: 2027-03-01
+tasks:
+  design:
+    duration: {type: pert, low: 8, mode: 10, high: 15}
+  permits:
+    duration: 20
+    after: [design]
+`;
+
 describe("file kind", () => {
   it("reads the top level keys only", () => {
     expect(topKeys(TREE)).toEqual(["name", "objective", "parameters", "tree"]);
@@ -30,6 +41,7 @@ describe("file kind", () => {
     expect(fileKind("name: x\noutputs:\n  a: 1\n")).toBe("model");
     expect(fileKind("name: x\nnodes:\n  - a\n")).toBe("diagram");
     expect(fileKind("name: x\ntasks:\n  - a\n")).toBe("schedule");
+    expect(fileKind(SCHEDULE)).toBe("schedule");
   });
 
   it("does not take a nested key for a top level one", () => {
@@ -48,16 +60,31 @@ describe("screens for the text", () => {
   it("shows the tree screens for a tree and the model screens otherwise", () => {
     expect(screenFor(TREE, "model")).toBe("tree");
     expect(screenFor(MODEL, "tree")).toBe("model");
-    expect(screenFor("name: x\ntasks:\n  - a\n", "tree")).toBe("model");
+    expect(screenFor("name: x\nnodes:\n  - a\n", "tree")).toBe("model");
+  });
+
+  it("shows the schedule screens for a schedule, from any screens", () => {
+    expect(screenFor(SCHEDULE, "model")).toBe("schedule");
+    expect(screenFor(SCHEDULE, "tree")).toBe("schedule");
+    expect(screenFor(SCHEDULE, "schedule")).toBe("schedule");
+    expect(screenFor(TREE, "schedule")).toBe("tree");
+    expect(screenFor(MODEL, "schedule")).toBe("model");
+  });
+
+  it("does not take a nested tasks key for a schedule", () => {
+    expect(fileKind("name: m\ninputs:\n  tasks: {type: normal}\n")).toBe("model");
+    expect(screenFor("name: s\ntree:\n  tasks: 1\n", "schedule")).toBe("tree");
   });
 
   it("keeps the screens while the kind cannot be told", () => {
     expect(screenFor("name: drill\ntre", "tree")).toBe("tree");
     expect(screenFor("name: drill\ntre", "model")).toBe("model");
     expect(screenFor(undefined, "tree")).toBe("tree");
+    expect(screenFor("name: small_build\ntas", "schedule")).toBe("schedule");
   });
 
   it("goes back to the model screens for an empty text", () => {
     expect(screenFor("  \n", "tree")).toBe("model");
+    expect(screenFor("", "schedule")).toBe("model");
   });
 });

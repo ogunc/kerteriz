@@ -19,6 +19,7 @@ import { FormView } from "./screen/FormView";
 import { ModelTab } from "./screen/ModelTab";
 import { RUN_FOLDER, ResultsTab } from "./screen/ResultsTab";
 import { RunControls } from "./screen/RunControls";
+import { ScheduleScreens } from "./screen/ScheduleScreens";
 import { Tabs } from "./screen/Tabs";
 import { TreeScreens } from "./screen/TreeScreens";
 import { useDataFiles } from "./screen/useDataFiles";
@@ -67,7 +68,8 @@ export function App({
   const [view, setView] = useState<View>(() => views.load());
   // the distribution types, from the engine once it is ready; kept while it reloads
   const [catalog, setCatalog] = useState<CatalogType[]>();
-  // which screens fit the text: a model's or a decision tree's, kept while the kind is unclear
+  // which screens fit the text: a model's, a decision tree's or a schedule's, kept while the
+  // kind is unclear
   const [screen, setScreen] = useState<Screen>(() => screenFor(text, "model"));
   const nextScreen = screenFor(text, screen);
   if (nextScreen !== screen) setScreen(nextScreen);
@@ -236,11 +238,16 @@ export function App({
       );
   }
 
+  /** Ends the engine and loads a new one: the only way to stop work in progress. */
+  function restartEngine() {
+    setLoad({ state: "loading", progress: undefined });
+    setAttempt((n) => n + 1);
+  }
+
   /** Ends a run by ending the engine, then loads a new one. */
   function stop() {
     dispatch({ type: "stop" });
-    setLoad({ state: "loading", progress: undefined });
-    setAttempt((n) => n + 1);
+    restartEngine();
   }
 
   const workspace = info !== undefined && text !== undefined;
@@ -288,6 +295,25 @@ export function App({
             onDownload={() => {
               setSaved(text);
             }}
+            footer={versions}
+          />
+        )}
+        {workspace && screen === "schedule" && (
+          <ScheduleScreens
+            engine={engine}
+            text={text}
+            onText={edit}
+            examples={info.examples}
+            onExample={(example) => {
+              void engine?.readFile(example.path, "utf8").then(replace, () => undefined);
+            }}
+            onOpen={(file) => {
+              void file.text().then(replace, () => undefined);
+            }}
+            onDownload={() => {
+              setSaved(text);
+            }}
+            onStop={restartEngine}
             footer={versions}
           />
         )}

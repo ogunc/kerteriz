@@ -1,6 +1,7 @@
 // The Model tab: the model in the Form or the Text view, with its examples menu, Open and
-// Download. The tree screen uses it too, with the text only. The examples menu lists the
-// example models and decision trees: opening one of another kind switches the screens.
+// Download. The tree and schedule screens use it too, with the text only. The examples menu
+// lists the example models, decision trees and schedules: opening one of another kind switches
+// the screens.
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { ExampleFile } from "../engine/engine";
@@ -54,7 +55,8 @@ export function ModelTab({
   const id = useId();
   const models = examples.filter((example) => example.kind === "model");
   const trees = examples.filter((example) => example.kind === "tree");
-  const listed = [...models, ...trees];
+  const schedules = examples.filter((example) => example.kind === "schedule");
+  const listed = [...models, ...trees, ...schedules];
   const [example, setExample] = useState(
     () => (listed.find((m) => shownName(m) === startExample) ?? listed[0])?.path ?? "",
   );
@@ -93,6 +95,7 @@ export function ModelTab({
                 [
                   ["Models", models],
                   ["Decision trees", trees],
+                  ["Schedules", schedules],
                 ] as const
               ).map(
                 ([group, items]) =>
@@ -192,7 +195,12 @@ export function ModelTab({
   );
 }
 
-/** An example's name in the menu: a tree example by its folder, such as drill_or_not. */
+/**
+ * An example's name in the menu: a tree or schedule example by its folder, such as
+ * drill_or_not or small_build.
+ */
 function shownName(example: ExampleFile): string {
-  return example.kind === "tree" ? example.name.replace(/\/tree$/, "") : example.name;
+  if (example.kind === "tree") return example.name.replace(/\/tree$/, "");
+  if (example.kind === "schedule") return example.name.replace(/\/schedule$/, "");
+  return example.name;
 }

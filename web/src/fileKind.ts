@@ -3,8 +3,8 @@
 
 export type FileKind = "model" | "tree" | "diagram" | "schedule";
 
-/** The screens the page shows: those of a model (Model, Results, Data) or of a tree. */
-export type Screen = "model" | "tree";
+/** The screens the page shows: those of a model (Model, Results, Data), a tree or a schedule. */
+export type Screen = "model" | "tree" | "schedule";
 
 // the top level key that marks each kind, as in the engine
 const KIND_KEYS: Record<FileKind, readonly string[]> = {
@@ -37,13 +37,14 @@ export function fileKind(text: string): FileKind | undefined {
 }
 
 /**
- * The screens for the text: a tree's for a decision tree, a model's for every other kind
- * (whose own screen says it runs models only). Text whose kind cannot be told, such as while
- * a key is half typed, keeps the screens shown before.
+ * The screens for the text: a tree's for a decision tree, a schedule's for a schedule, a
+ * model's for every other kind (whose own screen says it runs models only). Text whose kind
+ * cannot be told, such as while a key is half typed, keeps the screens shown before.
  */
 export function screenFor(text: string | undefined, before: Screen): Screen {
   if (text === undefined) return before;
   const kind = fileKind(text);
   if (kind === undefined) return text.trim() === "" ? "model" : before;
-  return kind === "tree" ? "tree" : "model";
+  if (kind === "tree" || kind === "schedule") return kind;
+  return "model";
 }
