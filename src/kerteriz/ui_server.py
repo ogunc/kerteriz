@@ -11,6 +11,10 @@ it creates at start and removes at a clean stop. Every path a request names then
 the root rule of the MCP server (:class:`kerteriz.mcp_server.Root`): it is resolved, ``..``
 and symbolic links included, and must lie inside the root.
 
+The session holds a lock on a file in its folder while it runs, so a later start can tell a
+folder left by a crashed session (its lock is free) from one of a session still running, and
+removes only the first kind.
+
 The safety rules:
 
 - the server binds to the loopback address 127.0.0.1 only, on a free port;
@@ -45,7 +49,7 @@ import webbrowser
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from urllib.parse import parse_qs, urlsplit
 
 from kerteriz import __version__
@@ -60,6 +64,7 @@ __all__ = [
     "WORK_FOLDER",
     "UiServer",
     "find_site",
+    "remove_stale_sessions",
     "serve",
 ]
 
@@ -68,6 +73,10 @@ HOST = "127.0.0.1"
 HOME = "/home/pyodide"
 #: the folder inside the root that holds each session's work folder
 WORK_FOLDER = ".kerteriz-ui"
+#: a session's folder name in the work folder: 12 hex digits
+SESSION_NAME = re.compile(r"[0-9a-f]{12}")
+#: the file in a session's folder that the running session holds a lock on
+LOCK_FILE = ".session.lock"
 DATA_EXTENSIONS = (".csv", ".parquet", ".pq")
 #: the files a picker sends are held to the browser engine's size rule
 UPLOAD_LIMIT = 1_000_000_000
@@ -263,6 +272,69 @@ class EngineProcess:
 # ---------------------------------------------------------------------------
 
 
+def _lock(path: Path) -> IO[bytes] | None:
+    """Opens ``path`` and takes an exclusive lock on it without waiting: the open file, which
+    holds the lock until :func:`_unlock`, or None when another holder has it."""
+    try:
+        handle = path.open("a+b")
+    except OSError:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _unlock(handle: IO[bytes]) -> None:
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    handle.close()
+
+
+def remove_stale_sessions(base: Path) -> list[str]:
+    """Removes the folders in the work folder ``base`` that a session left when it did not stop
+    cleanly: a folder named as a session's, holding the lock file, whose lock nobody holds. A
+    folder of a running session (its lock is held), a folder without the lock file and anything
+    else are left. Returns the names removed."""
+    removed: list[str] = []
+    try:
+        folders = sorted(base.iterdir())
+    except OSError:
+        return removed
+    for folder in folders:
+        if not SESSION_NAME.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        lock = folder / LOCK_FILE
+        if not lock.is_file():
+            continue
+        handle = _lock(lock)
+        if handle is None:
+            continue  # the session is running
+        _unlock(handle)
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            removed.append(folder.name)
+    return removed
+
+
 def _link(target: Path, link: Path) -> None:
     """Makes ``link`` reach the file ``target``: a hard link, else a symbolic link, else a
     copy (on a file system that has neither)."""
@@ -285,8 +357,11 @@ class Workspace:
     def __init__(self, root: Root) -> None:
         self.root = root
         self.base = root.path / WORK_FOLDER
+        #: the folders of crashed sessions removed at start
+        self.removed = remove_stale_sessions(self.base)
         self.path = self.base / secrets.token_hex(6)
         self.path.mkdir(parents=True)
+        self.lock_handle = _lock(self.path / LOCK_FILE)
         self.mounts: dict[str, Path] = {}  # engine path -> real file
         self.links: dict[str, str] = {}  # file name -> the engine path that holds the link
         self.count = 0
@@ -524,6 +599,9 @@ class Workspace:
         return {"root": str(self.root.path), "files": found, "complete": complete}
 
     def remove(self) -> None:
+        if self.lock_handle is not None:
+            _unlock(self.lock_handle)
+            self.lock_handle = None
         # on Windows the engine process's folder can stay in use for a moment after it ends
         for _ in range(50):
             shutil.rmtree(self.path, ignore_errors=True)
@@ -936,6 +1014,13 @@ def serve(root: str | Path, open_browser: bool = True, out: Any = None) -> None:
     server = UiServer(root, site)
     try:
         print(f"kerteriz ui: the local engine for {server.root.path}", file=out)
+        if server.workspace.removed:
+            count = len(server.workspace.removed)
+            print(
+                f"Removed {count} work folder{'s' if count > 1 else ''} left by a session "
+                "that did not stop cleanly.",
+                file=out,
+            )
         print(f"Open {server.address}", file=out)
         print("Press Ctrl+C to stop.", file=out, flush=True)
         if open_browser:

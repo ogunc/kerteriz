@@ -427,6 +427,46 @@ def test_the_quit_request_with_the_secret_stops_the_server(root: Path, site: Pat
         server.close()
 
 
+def _session_folder(base: Path, name: str, *, lock: bool = True) -> Path:
+    folder = base / name
+    (folder / "models").mkdir(parents=True)
+    (folder / "models" / "run.txt").write_text("left", encoding="utf-8")
+    if lock:
+        (folder / ui_server.LOCK_FILE).write_bytes(b"")
+    return folder
+
+
+def test_a_start_removes_the_folders_of_crashed_sessions_only(root: Path, site: Path) -> None:
+    base = root / WORK_FOLDER
+    crashed = _session_folder(base, "0123456789ab")
+    running = _session_folder(base, "ba9876543210")
+    held = ui_server._lock(running / ui_server.LOCK_FILE)
+    assert held is not None
+    no_lock = _session_folder(base, "aaaaaaaaaaaa", lock=False)
+    other = _session_folder(base, "notes")
+    (base / "readme.txt").write_text("mine", encoding="utf-8")
+    try:
+        server = UiServer(root, site)
+        try:
+            assert server.workspace.removed == ["0123456789ab"]
+            assert not crashed.exists()
+            for kept in (running, no_lock, other):
+                assert (kept / "models" / "run.txt").is_file()
+            assert (base / "readme.txt").is_file()
+            assert (root / "data" / "t.csv").is_file()
+            # this session's own folder is locked while it runs
+            assert ui_server.remove_stale_sessions(base) == []
+            assert server.workspace.path.is_dir()
+        finally:
+            server.close()
+        assert not server.workspace.path.exists()
+    finally:
+        ui_server._unlock(held)
+    # once its lock is free, the other session's folder goes too
+    assert ui_server.remove_stale_sessions(base) == ["ba9876543210"]
+    assert no_lock.is_dir() and other.is_dir()
+
+
 def test_the_site_shipped_in_the_wheel_is_found(monkeypatch, tmp_path: Path) -> None:
     named = make_site(tmp_path / "named")
     monkeypatch.setenv(ui_server.SITE_VARIABLE, str(named))
