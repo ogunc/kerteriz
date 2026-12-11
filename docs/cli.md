@@ -633,9 +633,10 @@ version recorded in the report.
 chart as SVG. The kinds are those of the source: `histogram`, `cumulative`, `overlay`,
 `convergence`, `tornado`, `contribution`, `spider` and `scatter` for a model or saved
 simulation; `tree` and `risk_profile` for a tree; `diagram`, `tree` and `risk_profile` for a
-diagram; `bars`, `criticality` and `finish` for a schedule, which also takes the simulation
-kinds; `history` for a saved optimization and `comparison` for a saved predictor. `--name`
-picks the variable (default: the first output); `scatter` takes `X,Y` and `overlay` takes
+diagram; `plan`, `bars`, `criticality` and `finish` for a schedule, which also takes the
+simulation kinds (`plan` is the baseline without simulating, so it takes no `-n` or `--seed`);
+`history` for a saved optimization and `comparison` for a saved predictor. `--name` picks the
+variable (default: the first output); `scatter` takes `X,Y` and `overlay` takes
 `A,B,...`. Without `-o` the SVG goes to stdout. JSON fields: `source`, `kind`, `title`,
 `bytes`, `data` (the numbers drawn, as records), `output` and, without `-o`, `svg`.
 

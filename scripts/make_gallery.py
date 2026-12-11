@@ -97,6 +97,7 @@ def gallery(names: Collection[str] | None = None) -> dict[str, Chart]:
         "diagram": lambda: kz.InfluenceDiagram.from_yaml(
             EXAMPLES / "drill_or_not" / "diagram.yaml"
         ).chart(),
+        "schedule_plan": lambda: plan().schedule.chart(),
         "schedule_bars": lambda: plan().chart("bars"),
         "schedule_criticality": lambda: plan().chart("criticality"),
         "schedule_finish": lambda: plan().chart("finish"),

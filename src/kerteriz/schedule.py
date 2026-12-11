@@ -1006,6 +1006,14 @@ class Schedule:
         )
         return [d.item() for d in dates]
 
+    def chart(self, title: str | None = None) -> Chart:
+        """The baseline plan as a :class:`kerteriz.Chart`, without simulating: a bar per task
+        from its early start to its early finish, critical tasks marked, the total float of
+        the others and the milestones; see :func:`kerteriz.charts.plan_chart`."""
+        from kerteriz.charts import plan_chart
+
+        return plan_chart(self, title=title)
+
     def __repr__(self) -> str:
         return (
             f"Schedule(name={self.name!r}, tasks={len(self.spec.tasks)}, "

@@ -56,6 +56,7 @@ __all__ = [
     "importance_chart",
     "nice_ticks",
     "overlay_chart",
+    "plan_chart",
     "predictor_chart",
     "quantile_chart",
     "result_chart",
@@ -1820,6 +1821,81 @@ def schedule_chart(simulation: Any, *, percentile: float = 80, title: str | None
     data["critical"] = [t in critical for t in tasks]
     data["milestone"] = milestone
     return _chart(frame, data, "schedule", f"schedule bars of {simulation.schedule.name}")
+
+
+def plan_chart(schedule: Any, *, title: str | None = None) -> Chart:
+    """The baseline plan without uncertainty: one bar per task in file order from its early
+    start to its early finish, critical tasks hatched and marked, the total float of the
+    others as a dashed line to their late finish, milestones as diamonds and the project
+    finish as a reference line. Dates on the axis when the schedule has a start date, else
+    working days."""
+    cp = schedule.critical_path()
+    table = cp.table
+    tasks = list(table.index)
+    labels = schedule.labels() or {}
+    names = [
+        f"{labels.get(t) or t} (critical)" if bool(c) else str(labels.get(t) or t)
+        for t, c in zip(tasks, table["critical"], strict=True)
+    ]
+    es = table["early_start"].to_numpy(float)
+    ef = table["early_finish"].to_numpy(float)
+    lf = table["late_finish"].to_numpy(float)
+    milestone = ef <= es
+    dated = schedule.start is not None
+    if dated:
+        start_dates = schedule.dates_at(es)
+        finish_dates = schedule.dates_at(ef, finish=True)
+        late_dates = schedule.dates_at(lf, finish=True)
+        s = np.array([float(d.toordinal()) for d in start_dates])
+        f = np.array([float(d.toordinal()) + 1 for d in finish_dates])
+        late = np.array([float(d.toordinal()) + 1 for d in late_dates])
+        s = np.where(milestone, f, s)
+        late = np.maximum(late, f)
+        xs: _Linear = _Dates([*s, *f, *late], "Date")
+    else:
+        s, f, late = es, ef, np.maximum(lf, ef)
+        xs = _Linear([0, *f, *late], "Working days from the start", zero=True)
+    floats = table["total_float"].to_numpy(float)
+    legend = _Legend()
+    legend.add("task", "box", 0)
+    legend.add("critical", "hatch", 0)
+    legend.add("total float", "ref", 0, "2 2")
+    legend.add("milestone", "diamond", 1)
+    legend.add("project finish", "ref", 0, "4 3")
+    finish_text = (
+        cp.finish_date.isoformat()
+        if cp.finish_date is not None
+        else f"working day {format_number(cp.duration)}"
+    )
+    frame = _Frame(
+        title or f"Plan of {schedule.name}", xs, None, legend=legend, categories=names, row=26,
+        subtitle=f"Baseline durations, no uncertainty: {format_number(cp.duration)} working "
+                 f"days, finish {finish_text}",
+    )  # fmt: skip
+    svg = frame.svg
+    for i in range(len(tasks)):
+        top, h = frame.band(i)
+        mid = top + h / 2
+        if not milestone[i] and floats[i] > 0 and late[i] > f[i]:
+            svg.line(xs(f[i]), mid, xs(late[i]), mid, "rf", "2 2")
+            svg.line(xs(late[i]), mid - 4, xs(late[i]), mid + 4, "rf")
+        if milestone[i]:
+            px = xs(f[i])
+            svg.polygon([(px, mid - 7), (px + 7, mid), (px, mid + 7), (px - 7, mid)], "f1")
+            continue
+        if bool(table["critical"].iloc[i]):
+            svg.rect(xs(s[i]), top + 5, xs(f[i]) - xs(s[i]), h - 10, None, hatch=0)
+        else:
+            svg.rect(xs(s[i]), top + 5, xs(f[i]) - xs(s[i]), h - 10, "f0")
+    end = xs(max(f))
+    svg.line(end, frame.top, end, frame.bottom, "rf", "4 3")
+    data = table.reset_index()
+    data["milestone"] = milestone
+    if dated:
+        data["start_date"] = start_dates
+        data["finish_date"] = finish_dates
+    data.attrs.update(duration=cp.duration, critical_tasks=list(cp.critical_tasks))
+    return _chart(frame, data, "plan", f"plan of {schedule.name}")
 
 
 def criticality_chart(simulation: Any, *, title: str | None = None) -> Chart:

@@ -364,8 +364,10 @@ March, because 29 March is a holiday. `dates_at(offsets, finish=False)` maps sev
 gives, per task, the baseline start and finish and that percentile of the simulated start and
 finish, as offsets and, with a start date, as dates (a milestone's dates are the day it
 completes). Each percentile is taken per task, so the percentile columns are not one
-consistent schedule; they show how far each task's dates can move. The tables are data only;
-plotting is left to the caller. Without a start date the date functions raise an error that
+consistent schedule; they show how far each task's dates can move. `schedule.chart()` draws
+the baseline plan without simulating (a bar per task from its early start to its early finish,
+the critical tasks marked, the float of the others and the milestones), and `sim.chart()` the
+baseline against a percentile; see [reports.md](reports.md#single-charts). Without a start date the date functions raise an error that
 says to add one.
 
 ## Importing a plan
@@ -498,6 +500,7 @@ risks, costs and correlations by hand and load it again with `Schedule.from_yaml
 - `Schedule.with_uncertainty(low=0.9, mode=1.0, high=1.3, type="pert", tasks=None) -> Schedule`
 - `Schedule.critical_path(durations=None) -> CriticalPath` with `table`, `duration`,
   `critical_tasks`, `cost` and `finish_date`
+- `Schedule.chart(title=None) -> Chart`, the baseline plan
 - `Schedule.date_at(offset, finish=False)`, `Schedule.dates_at(offsets, finish=False)`
 - `Schedule.simulate(n=10000, method="lhs", seed=None) -> ScheduleSimulation` with `result`,
   `tasks`, `baseline`, `baseline_probability`, `finish_date(percentile=80)`,

@@ -630,7 +630,8 @@ class Tools:
             Field(
                 description="simulation: histogram, cumulative, overlay, convergence, tornado, "
                 "contribution, spider, scatter; tree: tree, risk_profile; diagram: diagram, "
-                "tree, risk_profile; schedule: bars, criticality, finish; saved optimization: "
+                "tree, risk_profile; schedule: plan (not simulated), bars, criticality, finish; "
+                "saved optimization: "
                 "history; saved predictor: comparison"
             ),
         ],

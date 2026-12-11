@@ -38,7 +38,7 @@ The chart kinds of a source:
 | model file or saved simulation | `histogram`, `cumulative`, `overlay`, `convergence`, `tornado`, `contribution`, `spider`, `scatter` |
 | tree file | `tree`, `risk_profile` |
 | diagram file | `diagram`, `tree`, `risk_profile` |
-| schedule file | `bars`, `criticality`, `finish`, and the simulation kinds on the finish dates |
+| schedule file | `plan` (the baseline, not simulated), `bars`, `criticality`, `finish`, and the simulation kinds on the finish dates |
 | saved optimization | `history` |
 | saved predictor | `comparison` |
 
@@ -91,6 +91,7 @@ chart.data  # the numbers drawn, as a pandas DataFrame
 | `DecisionTree` | `chart(kind="tree", solution=None, title=None)`; kinds `tree`, `risk_profile` |
 | `Solution` | `chart(title=None)`: risk profile of the policy |
 | `InfluenceDiagram` | `chart(kind="diagram", parameters=None, title=None)`; kinds `diagram`, `tree`, `risk_profile` |
+| `Schedule` | `chart(title=None)`: the baseline plan, a bar per task with the critical tasks, the float and the milestones marked, without simulating |
 | `ScheduleSimulation` | `chart(kind="bars", percentile=80, title=None)`; kinds `bars`, `criticality`, `finish` |
 | `Forecast` | `chart(kind="forecast", title=None)`; kinds `forecast`, `holdout` |
 | `Regression` | `chart(intercept=False, title=None)`: coefficients with confidence intervals |
@@ -191,6 +192,7 @@ These charts are made from the [examples](../examples) with fixed seeds by
 
 ### Schedule risk
 
+![Plan of small_build without uncertainty](images/schedule_plan.svg)
 ![Baseline and P80 bars of small_build](images/schedule_bars.svg)
 ![Criticality of the tasks of small_build](images/schedule_criticality.svg)
 ![Distribution of the finish date of small_build](images/schedule_finish.svg)

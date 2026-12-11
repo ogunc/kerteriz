@@ -555,7 +555,8 @@ def _register_chart(sub: Any, common: argparse.ArgumentParser) -> None:
         metavar="K",
         help="simulation: histogram, cumulative, overlay, convergence, tornado, contribution, "
         "spider, scatter; tree: tree, risk_profile; diagram: diagram, tree, risk_profile; "
-        "schedule: bars, criticality, finish (and the simulation kinds); saved optimization: "
+        "schedule: plan (not simulated), bars, criticality, finish (and the simulation kinds); "
+        "saved optimization: "
         "history; saved predictor: comparison",
     )
     p.add_argument(

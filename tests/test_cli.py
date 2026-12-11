@@ -779,6 +779,19 @@ def test_chart_writes_svg(capsys, tmp_path):
     assert doc["svg"].startswith("<svg") and doc["data"]
 
 
+def test_plan_chart_of_a_schedule_is_not_simulated(capsys):
+    doc = run_json(capsys, "chart", SCHEDULE, "--kind", "plan")
+    assert doc["kind"] == "plan" and doc["svg"].startswith("<svg")
+    assert [row["task"] for row in doc["data"]][0] == "design"
+    plan = Schedule.from_yaml(SCHEDULE).critical_path()
+    critical = [row["task"] for row in doc["data"] if row["critical"]]
+    assert set(critical) == set(plan.critical_tasks)
+    error = run_json(capsys, "chart", SCHEDULE, "--kind", "plan", "--seed", 1, code=2)["error"]
+    assert "not simulated" in error["message"]
+    error = run_json(capsys, "chart", MODEL, "--kind", "plan", code=2)["error"]
+    assert "histogram" in error["message"]
+
+
 def test_report_and_chart_errors(capsys, tmp_path):
     error = run_json(capsys, "chart", TREE, "--kind", "histogram", code=2)["error"]
     assert "tree, risk_profile" in error["message"]

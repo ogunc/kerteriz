@@ -1735,7 +1735,7 @@ CHART_KINDS: dict[str, tuple[str, ...]] = {
     "predictor": ("comparison",),
     "tree": ("tree", "risk_profile"),
     "diagram": ("diagram", "tree", "risk_profile"),
-    "schedule": ("bars", "criticality", "finish"),
+    "schedule": ("plan", "bars", "criticality", "finish"),
 }
 
 
@@ -1746,10 +1746,12 @@ def _analysis(
     n: int | None,
     seed: int | None,
     method: str,
+    plan: bool = False,
 ) -> tuple[str, Any, str | None, str | None]:
     """What a report or chart is made of: ``(kind, object, file, text)``. A folder gives
     its saved result (a path for :func:`kerteriz.report.build_report`); a model or schedule
-    file is simulated, a tree or diagram file is solved by the report itself."""
+    file is simulated, a tree or diagram file is solved by the report itself. With
+    ``plan``, a schedule file is not simulated: the object is the :class:`Schedule`."""
     check_optional_int(n, "n", 1)
     check_optional_int(seed, "seed", 0)
     check_choice(method, SIMULATION_METHODS, "method")
@@ -1774,6 +1776,10 @@ def _analysis(
             raise invalid("-n and --seed apply to model and schedule files; a tree is solved")
         return kind, obj, source, text
     if kind == "schedule":
+        if plan:
+            if n is not None or seed is not None:
+                raise invalid("-n and --seed do not apply to a plan chart; it is not simulated")
+            return kind, obj, source, text
         return kind, obj.simulate(n or DEFAULT_SAMPLES, method, seed), source, text
     from kerteriz.simulation import simulate as run
 
@@ -1883,7 +1889,7 @@ def chart(
         if kind != "tornado":
             raise invalid("one_at_a_time applies to tornado charts")
         options["method"] = "one_at_a_time"
-    what, obj, _, _ = _analysis(source, content, base_dir, n, seed, method)
+    what, obj, _, _ = _analysis(source, content, base_dir, n, seed, method, plan=kind == "plan")
     kinds = CHART_KINDS[what]
     if what == "schedule":
         kinds = kinds + CHART_KINDS["simulation"]
@@ -1959,6 +1965,8 @@ def _make_chart(
         return obj.chart(kind, title=title)
     if what == "diagram":
         return obj.chart(kind, title=title)
+    if what == "schedule" and kind == "plan":
+        return obj.chart(title=title)
     if what == "schedule" and kind in CHART_KINDS["schedule"]:
         return obj.chart(kind, title=title)
     result = obj.result if what == "schedule" else obj

@@ -370,6 +370,58 @@ def test_schedule_charts(schedule_run):
     assert finish.data.attrs["baseline_probability"] == schedule_run.baseline_probability
 
 
+def test_plan_chart_draws_the_baseline_without_simulating():
+    plan = kz.Schedule.from_yaml(EXAMPLES / "small_build" / "schedule.yaml")
+    cp = plan.critical_path()
+    chart = plan.chart()
+    check_basics(chart, "Date")
+    assert chart.kind == "plan"
+    assert chart.data["task"].tolist() == list(cp.table.index)
+    assert chart.data["early_finish"].tolist() == pytest.approx(cp.table["early_finish"].tolist())
+    assert chart.data.attrs["duration"] == pytest.approx(cp.duration)
+    assert chart.data.attrs["critical_tasks"] == cp.critical_tasks
+    critical = set(cp.critical_tasks)
+    marked = [t.removesuffix(" (critical)") for t in texts(chart) if t.endswith("(critical)")]
+    assert set(marked) == critical
+    rows = chart.data.set_index("task")
+    milestones = int(rows["milestone"].sum())
+    bars = rows[~rows["milestone"]]
+    assert len(hatched_bars(chart)) == int(bars["critical"].sum())
+    assert len(plain_bars(chart)) == int((~bars["critical"]).sum())
+    diamonds = [
+        p
+        for p in elements(chart, "polygon")
+        if float(p.get("points").split()[0].split(",")[1]) > 70
+    ]
+    assert len(diamonds) == milestones
+    # a float line for each task with float, a tick at its end
+    with_float = int((cp.table["total_float"] > 0).sum())
+    dotted = [e for e in elements(chart, "line") if e.get("stroke-dasharray") == "2 2"]
+    assert len(dotted) == with_float + 1  # and the legend sample
+    assert "104.5 working days, finish 2027-07-26" in " ".join(texts(chart))
+
+
+def test_plan_chart_in_working_days_and_escaped():
+    plan = kz.Schedule.from_dict(
+        {
+            "name": "undated",
+            "tasks": {
+                "a": {"duration": 4, "label": HOSTILE},
+                "b": {"duration": 2},
+                "c": {"duration": 3, "after": ["a", "b"]},
+                "done": {"duration": 0, "after": ["c"]},
+            },
+        }
+    )
+    chart = plan.chart(title="Undated plan")
+    check_basics(chart, "Working days from the start", "Undated plan")
+    assert "<script>" not in chart.svg
+    assert "start_date" not in chart.data.columns
+    assert chart.data.set_index("task").loc["b", "total_float"] == pytest.approx(2)
+    assert "working day 7" in " ".join(texts(chart))
+    assert plan.chart().svg == plan.chart().svg
+
+
 def test_forecast_and_holdout(forecast):
     chart = forecast.chart()
     check_basics(chart, "Time", "demand")
