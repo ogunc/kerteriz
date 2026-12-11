@@ -31,16 +31,22 @@ export interface DownloadContext {
   summary: Record<string, unknown>[];
   /** the model text that was run */
   text: string | undefined;
+  /** the folder of the run; the Results tab's by default */
+  folder?: string;
+  /** what the text is, for its menu item and file name: a model by default, or a schedule */
+  file?: "model" | "schedule";
 }
 
 type Item = "report" | "summary" | "samples" | "model";
 
-const ITEMS: { key: Item; label: string }[] = [
-  { key: "report", label: "Report (HTML)" },
-  { key: "summary", label: "Summary (CSV)" },
-  { key: "samples", label: "Samples (CSV)" },
-  { key: "model", label: "Model (YAML)" },
-];
+function itemsOf(file: "model" | "schedule"): { key: Item; label: string }[] {
+  return [
+    { key: "report", label: "Report (HTML)" },
+    { key: "summary", label: "Summary (CSV)" },
+    { key: "samples", label: "Samples (CSV)" },
+    { key: "model", label: file === "schedule" ? "Schedule (YAML)" : "Model (YAML)" },
+  ];
+}
 
 type Saved =
   | { state: "idle" }
@@ -50,6 +56,8 @@ type Saved =
 
 export function DownloadMenu({ context }: { context: DownloadContext }) {
   const id = useId();
+  const ITEMS = itemsOf(context.file ?? "model");
+  const folder = context.folder ?? RUN_FOLDER;
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
   const [saved, setSaved] = useState<Saved>({ state: "idle" });
@@ -128,14 +136,18 @@ export function DownloadMenu({ context }: { context: DownloadContext }) {
       if (item === "summary") {
         file = { name: name("summary", "csv"), text: summaryCsv(context.summary), type: TYPES.csv };
       } else if (item === "model") {
-        file = { name: name("model", "yaml"), text: context.text ?? "", type: TYPES.yaml };
+        file = {
+          name: name(context.file ?? "model", "yaml"),
+          text: context.text ?? "",
+          type: TYPES.yaml,
+        };
       } else {
         if (!engine) throw new Error("the engine is not ready");
         if (item === "report") {
-          const answer = await engine.execute("report", { source: RUN_FOLDER });
+          const answer = await engine.execute("report", { source: folder });
           file = { name: name("report", "html"), text: String(answer.html), type: TYPES.html };
         } else {
-          const args: Record<string, unknown> = { folder: RUN_FOLDER };
+          const args: Record<string, unknown> = { folder };
           if (limit !== undefined) args.limit = limit;
           const answer = await engine.execute("export_samples", args);
           const what =

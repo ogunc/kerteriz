@@ -238,18 +238,24 @@ export function DistributionSection({
   variables,
   rows,
   tools,
+  folder = RUN_FOLDER,
+  targetHint = "Draws a line at the value and gives the probability on each side.",
 }: {
   engine: Engine | undefined;
   variables: string[];
   rows: SummaryRow[];
   tools: ChartTools;
+  /** the folder of the run the chart reads */
+  folder?: string;
+  /** the hint under the target field */
+  targetHint?: string;
 }) {
   const id = useId();
   const [variable, setVariable] = useState(variables[0] ?? "");
   const [kind, setKind] = useState<DistributionKind>("histogram");
   const [targetText_, setTargetText] = useState("");
   const target = parseTarget(targetText_);
-  const args: Record<string, unknown> = { source: RUN_FOLDER, kind, name: variable };
+  const args: Record<string, unknown> = { source: folder, kind, name: variable };
   if (target.state === "ready") args.target = target.value;
   const call = useEngineCall(engine, "chart", variable === "" ? undefined : args);
   const answer =
@@ -324,9 +330,7 @@ export function DistributionSection({
             id={`${id}-target-note`}
             className={target.state === "invalid" ? "error-text" : "hint"}
           >
-            {target.state === "invalid"
-              ? target.problem
-              : "Draws a line at the value and gives the probability on each side."}
+            {target.state === "invalid" ? target.problem : targetHint}
           </span>
         </div>
       </div>
