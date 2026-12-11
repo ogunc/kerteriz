@@ -40,25 +40,36 @@ keeps it to release tags.
    (`__version__`), and in `tests/test_version.py`, `web/package.json` and the `kerteriz` entry of
    `uv.lock`. Run `uv lock --check`.
 2. Add the version's entry at the top of [CHANGELOG.md](../CHANGELOG.md).
-3. Check locally:
+3. Check locally. The wheel carries the built web app for `kerteriz ui`, so build it first
+   (`npm run build` needs no engine files; see [ui.md](ui.md#where-the-web-app-comes-from)):
 
    ```sh
    uv run pytest
    uv run ruff check .
    uv run ruff format --check .
-   uv build
+   (cd web && npm ci && npm run build)
+   KERTERIZ_WHEEL_SITE=require uv build     # fails if web/dist holds no build
    uvx twine check --strict dist/*
    ```
+
+   In PowerShell, set the variable with `$env:KERTERIZ_WHEEL_SITE = "require"` before
+   `uv build`.
 
 4. Commit, push to `main` and wait until CI is green.
 5. On GitHub, open **Releases**, **Draft a new release**, create the tag `v` followed by the
    version (`v0.1.0`) on `main`, use the changelog entry as the notes and click **Publish
    release**.
-6. The **Release** workflow builds the wheel and the source distribution, fails if the tag is not
-   `v` and the version in `pyproject.toml`, checks the metadata and, after the `pypi`
-   environment's approval if one is required, uploads both to PyPI.
+6. The **Release** workflow fails if the tag is not `v` and the version in `pyproject.toml`,
+   builds the web app (`npm ci`, `npm run build` in `web`, with the Node version pinned in
+   `ci.yml`), builds the wheel with `KERTERIZ_WHEEL_SITE=require` and the source distribution,
+   checks that the wheel holds the web app and not the browser engine's files, checks the
+   metadata and, after the `pypi` environment's approval if one is required, uploads both to
+   PyPI.
 7. Check <https://pypi.org/p/kerteriz>, and install it in a fresh environment:
-   `pip install kerteriz==0.1.0` and `kerteriz --version`.
+   `pip install kerteriz==0.1.0`, `kerteriz --version`, and `kerteriz ui --no-browser` in an
+   empty folder: it prints an address, which opens the web app with the local engine. CI runs
+   the same check on every push (the step **Installed wheel serves kerteriz ui** of the `web`
+   job, with [scripts/check_installed_ui.py](../scripts/check_installed_ui.py)).
 
 A version can be uploaded to PyPI only once. If the upload fails after PyPI accepted a file,
 fix the cause and release the next version.

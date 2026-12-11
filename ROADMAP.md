@@ -56,10 +56,11 @@ one slice and marks it done here when it finishes.
   - [ ] Sensitivity of the finish to the tasks and risks (rank regression) in the schedule screens (command line and library only now)
   - [ ] Import of plans from other tools (MSPDI, XER) in the web app (command line and library only now)
 - [x] S15b-6a Local engine: `kerteriz ui` serves the same web app against the installed Python
-  - [ ] A file attached by path after a reload: the Data tab lists it as missing and offers the picker; attaching it again from the folder list restores it (the path is not remembered)
   - [ ] The `stats`, `predict` and `sobol` extras in the screens with the local engine (the commands run, no screen uses them)
-  - [ ] Remove the work folders a crashed session leaves in `ROOT/.kerteriz-ui` (removed only at a clean stop now)
-- [ ] S15b-6b Local engine follow-ups: large files, the site packaged in the wheel, release steps
+- [x] S15b-6b Local engine follow-ups: the site in the wheel, release steps, crashed work folders, a path remembered across a reload, a 1.5 GB file measured
+  - [ ] Keep a table read by the local engine between commands: each Data tab step on the 1.5 GB CSV reads the file again (25 to 34 s a step, docs/ui.md)
+  - [ ] A wheel built from the source distribution has no web app (documented; the wheel is the supported install). Building it from the source distribution would need Node in the build
+  - [ ] Work folders left by a crashed session of the S15b-6a version have no lock file and are left; delete them by hand
 - [ ] S16 Spreadsheet import
 - [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)
 - [x] Housekeeping: removed merged branches, made the web app publish on every change to main, updated the workflow actions, prepared the 0.1.0 release and added developer notes

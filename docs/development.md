@@ -108,6 +108,28 @@ npm run preview     # serves web/dist at http://localhost:4173
 `npm run dev` serves the app with reload at http://localhost:5173. Neither `public/engine`
 nor `dist` is committed.
 
+## Building the wheel
+
+`uv build` puts the web app built in `web/dist` in the wheel, as `kerteriz/_site`, for
+`kerteriz ui`, without the browser engine's files (the build hook `hatch_build.py`; see
+[ui.md](ui.md#where-the-web-app-comes-from)). With no build there the wheel has no web app. The
+environment variable `KERTERIZ_WHEEL_SITE` changes that: `require` fails the build without a
+built web app, `skip` leaves it out (`npm run engine` builds the browser engine's wheel so).
+An editable install (`uv sync`) never copies it: a checkout serves `web/dist` itself.
+
+To check the wheel as a user gets it, install it outside the checkout and run the check CI
+runs:
+
+```sh
+(cd web && npm run build)
+KERTERIZ_WHEEL_SITE=require uv build --wheel --out-dir /tmp/wheel
+uv venv /tmp/ui-env
+uv pip install --python /tmp/ui-env/bin/python /tmp/wheel/kerteriz-*.whl
+cd /tmp && /tmp/ui-env/bin/python -I path/to/kerteriz/scripts/check_installed_ui.py /tmp/ui-env/bin/kerteriz
+```
+
+On Windows the environment's programs are in `Scripts\` (`python.exe`, `kerteriz.exe`).
+
 ## Where caches go
 
 | What | Default | Move it with |

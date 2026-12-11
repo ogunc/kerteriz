@@ -45,6 +45,10 @@ pip install kerteriz[predict] # adds scikit-learn for tabular prediction
 pip install kerteriz[mcp]     # adds the MCP SDK for the server for AI agents
 ```
 
+The wheel also carries the built web app, so `kerteriz ui` works after `pip install kerteriz`
+with no checkout and nothing more to install. Install from the wheel for it: a build from the
+source distribution has no web app (see [docs/ui.md](docs/ui.md#where-the-web-app-comes-from)).
+
 The engine also runs in a web browser through Pyodide; see [docs/browser.md](docs/browser.md).
 The web app in `web/` runs it in a static page with no server; see [docs/web.md](docs/web.md).
 
@@ -134,8 +138,7 @@ Configure the client to start the server as a command:
 
 See [docs/mcp.md](docs/mcp.md) for the tools, resources, prompts and limits.
 
-From a source checkout with the web app built, `kerteriz ui --root /path/to/project` opens the
-same web app with the local engine: the analyses run in your installed Python, and the Data tab
+`kerteriz ui --root /path/to/project` opens the same web app with the local engine: the analyses run in your installed Python, and the Data tab
 reads the files of that folder where they are. See [docs/ui.md](docs/ui.md).
 
 ## Quick example

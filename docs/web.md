@@ -280,7 +280,7 @@ worker, so the page stays responsive. Work that takes more than 0.3 s shows the 
   text has comments, the form asks first, as for any form change. The input is not used by a
   formula yet: add it to one in Outputs.
 - A linked input reads its file in this visit only. After a reload, until the file is
-  attached again, the model is not valid and the input and the status line say: its data file
+  attached again (with the local engine a file of the root folder is attached again by itself), the model is not valid and the input and the status line say: its data file
   is not attached in this visit, attach it again in the Data tab with **Attach again…**. The
   model is checked again whenever a file is attached or removed.
 
@@ -421,10 +421,13 @@ tools are on the command line and in the library (see [ROADMAP.md](../ROADMAP.md
 
 The draft text of the editor (a model, a tree or a schedule), in the browser's local storage under the
 key `kerteriz.draft`, saved as you type, the view chosen (Form or Text) under `kerteriz.view`, and the names of the
-data files you added under `kerteriz.files`. Nothing about a data file's content is stored:
-not its size, columns or rows. After a reload the Data tab lists those names as **missing**,
-with **Attach again…**, which takes the file you pick in its place; adding a file of the same
-name restores it too, and **Remove** forgets the name. Nothing is uploaded anywhere: models,
+data files you added under `kerteriz.files` (with the local engine, a file attached from the
+root folder also by its path relative to the root). Nothing about a data file's content is
+stored: not its size, columns or rows. After a reload the Data tab lists the names of picked
+and dropped files as **missing**, with **Attach again…**, which takes the file you pick in its
+place; adding a file of the same name restores it too, and **Remove** forgets the name. A file
+attached from the root folder is attached again by its path, and is listed as missing only
+when it is no longer there (see [ui.md](ui.md#what-it-does)). Nothing is uploaded anywhere: models,
 results, data files and downloads stay on your device. Run settings and results are not kept
 between visits.
 

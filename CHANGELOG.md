@@ -9,8 +9,19 @@
   command line's. It prints the address and opens the default browser (`--no-browser` to
   skip); Ctrl+C stops it and removes its work folder. Every request carries a secret made at
   start, requests from another origin or host are refused, every path obeys the MCP server's
-  root rule, and only the commands of the shared command layer run. In this version it serves
-  the site built in a source checkout (`web/dist`).
+  root rule, and only the commands of the shared command layer run.
+- The wheel carries the built web app (the page and its assets, without the browser engine's
+  files; about 120 KB more), so `kerteriz ui` works after `pip install kerteriz` with no
+  checkout. `KERTERIZ_UI_SITE` still names another build, and a checkout serves `web/dist`.
+  The release workflow builds the web app before the wheel, and CI installs the wheel outside
+  the checkout and checks that `kerteriz ui` serves the page and answers a command.
+- `kerteriz ui` removes, when it starts, the work folders that a crashed session left under
+  `ROOT/.kerteriz-ui`; a running session's folder is left (each session holds a lock on a file
+  in its folder).
+- A file attached by path is remembered across a reload of the page and attached again; it is
+  listed as missing only when it is no longer there.
+- A 1.5 GB CSV, which the browser engine refuses, was inspected, summarized, fitted and used by
+  a linked input with the local engine; the times and memory are in docs/ui.md.
 - The web app chooses its engine: the local one when `kerteriz ui` serves it, the browser one
   otherwise, through the same engine interface. The header shows which engine is in use.
 - With the local engine the Data tab lists the CSV and Parquet files under the root and

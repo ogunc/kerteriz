@@ -26,11 +26,29 @@ Press Ctrl+C to stop.
 Ctrl+C stops it: the server closes, the engine process ends and the work folder is removed
 (on Windows, Ctrl+Break does the same). Closing the browser tab does not stop it.
 
-In this version the server serves the site built in a source checkout, `web/dist` (run
-`npm ci`, `npm run engine` and `npm run build` in `web` first; see
-[web.md](web.md#build-and-run-locally)). Without a built site the command says so in one
-sentence and exits with code 2. The environment variable `KERTERIZ_UI_SITE` names another
-folder holding a built site. Shipping the site inside the wheel is on the roadmap.
+## Where the web app comes from
+
+The command serves the first built web app it finds:
+
+1. the folder the environment variable `KERTERIZ_UI_SITE` names, when it is set;
+2. the web app the wheel ships, `kerteriz/_site` in the installed package: after
+   `pip install kerteriz` the command works with no checkout;
+3. in a source checkout, the build in `web/dist` (run `npm ci` and `npm run build` in `web`
+   first; see [web.md](web.md#build-and-run-locally)).
+
+Without any of them the command says so in one sentence and exits with code 2.
+
+The wheel carries only what the local engine serves: the page and its assets, about 0.4 MB
+(the wheel grows by about 120 KB compressed). The files of the engine that runs in the browser
+(`web/dist/engine`: Pyodide, its packages and a kerteriz wheel, about 46 MB) are left out. The
+build hook [hatch_build.py](../hatch_build.py) puts the site in when `web/dist` holds a build;
+the environment variable `KERTERIZ_WHEEL_SITE` set to `require` makes the build fail without
+one (the release workflow and CI set it), and `skip` leaves it out (the wheel the browser engine
+loads, built by `npm run engine`).
+
+The wheel is the supported way to install the web app. The source distribution holds the web
+app's sources but no build, so a wheel built from it (`pip install --no-binary kerteriz`) has
+no web app: `kerteriz ui` then says it is not built, and `KERTERIZ_UI_SITE` can name a build.
 
 ## What it does
 
@@ -46,7 +64,11 @@ folder holding a built site. Shipping the site inside the wheel is on the roadma
   engine. The page names files by the same engine paths (`/home/pyodide/...`); the server maps
   them to its work folder, `ROOT/.kerteriz-ui/<session>`, which holds the copies of the
   examples, the saved runs and the files sent from the page. The work folder is removed at a
-  clean stop; after a crash, delete the leftover folder by hand.
+  clean stop. While a session runs it holds a lock on a file in its folder,
+  `.session.lock`; when `kerteriz ui` starts, it removes the folders of `ROOT/.kerteriz-ui`
+  whose lock is free (left by a session that crashed or was killed) and says how many. It
+  leaves the folder of a session still running, a folder without the lock file and anything
+  else in the root.
 - The Data tab also lists the CSV and Parquet files under the root (hidden files and folders
   skipped, at most 1000) and attaches one by its path: the engine reads it where it is, the
   browser never reads it, and the browser engine's size rule (a notice above 250 MB, a refusal
@@ -55,6 +77,12 @@ folder holding a built site. Shipping the site inside the wheel is on the roadma
   attached from either source is linked as `models/files/<file name>` in the work folder, the
   path a linked input names (a hard link where the file system allows one, else a symbolic
   link, else a copy).
+- The page remembers a file attached by path, by its path relative to the root, and after a
+  reload attaches it again by itself. It lists the file as missing, with **Attach again…**,
+  only when the engine answers that it is no longer there. A picked or dropped file is listed as
+  missing after a reload, as with the browser engine. The page's storage belongs to its
+  address, whose port changes with each start of `kerteriz ui`, so nothing is remembered from
+  one session to the next.
 
 ## The safety rules
 
@@ -90,10 +118,33 @@ tool; the secret keeps other web pages and other users of a shared address out.
 | where the analyses run | Pyodide in a web worker of the page | the Python kerteriz is installed in |
 | first visit | downloads about 40 MB, then 12 to 21 s to ready | nothing to download; a few seconds to start the engine process |
 | results | the same numbers as the command line; a sum can differ in its last digit | exactly the command line's numbers |
-| data files | picked or dropped, read in place in the browser; 1 GB at most, a notice above 250 MB | files under the root attached by path with no size rule; picked or dropped files sent to the engine, within the same rule |
+| data files | picked or dropped, read in place in the browser; 1 GB at most, a notice above 250 MB | files under the root attached by path with no size rule (a 1.5 GB CSV measured below); picked or dropped files sent to the engine, within the same rule |
 | memory | WebAssembly's 4 GiB | the computer's |
 | extras (`stats`, `predict`, `sobol`) | not loaded | the ones installed, though no screen uses them yet |
-| files written | kept in the page until it closes | in the work folder, removed at a clean stop |
+| files written | kept in the page until it closes | in the work folder, removed at a clean stop or at the next start |
+
+## A large file
+
+A file the browser engine refuses (above 1 GB) works with the local engine. One measurement: a
+1.5 GB CSV of 20.5 million rows and 11 columns (8 numeric, two categorical, one date stored as
+text, like the file of the [browser limits](browser.md#limits-on-large-data)), attached by its
+path. Each step ran in a new engine process; the time is that of the step's requests, and the
+memory is the engine process's peak working set (its peak commit in brackets).
+
+Machine: a laptop with a 10 core, 12 thread mobile processor, 16 GiB of memory and an NVMe
+SSD, Windows, Python 3.13.
+
+| step | wall time | peak memory |
+| --- | --- | --- |
+| inspect (row count, column types, first 20 rows) | 33 s | 0.33 GiB (1.0 GiB) |
+| summary numbers and chart of one column (`cost`) | 25 s | 0.61 GiB (1.3 GiB) |
+| fit of `cost` with charts (best: lognormal) | 34 s | 1.28 GiB (2.1 GiB) |
+| a model run, 10,000 samples, with an input fitted to `cost` (a linked input) | 29 s | 1.28 GiB (2.1 GiB) |
+
+Each step reads the file again: the engine keeps no table between commands. An earlier run on
+the same machine took 14 to 21 s a step, so expect the times to vary with the disk cache and
+the machine's load. The engine was not tuned for this; the steps read whole columns of the
+file.
 
 ## Requests
 
