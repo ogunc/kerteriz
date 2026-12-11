@@ -98,9 +98,7 @@ async function main() {
 
     // the schedule example, listed under Schedules
     const example = page.getByLabel("Example", { exact: true });
-    const listed = await example
-      .locator('optgroup[label="Schedules"] option')
-      .allTextContents();
+    const listed = await example.locator('optgroup[label="Schedules"] option').allTextContents();
     if (!listed.includes("small_build")) fail(`Schedules lists ${JSON.stringify(listed)}`);
     await example.selectOption({ label: "small_build" });
     await page.getByRole("button", { name: "Start from example" }).click();
