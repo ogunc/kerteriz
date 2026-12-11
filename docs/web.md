@@ -10,14 +10,15 @@ write or open a model, see at once whether it is valid, run it and read the resu
 inputs drive an output, whether the numbers have settled, and the report, tables, samples and
 charts as files. The Data tab looks at your own CSV and Parquet files and fits a distribution
 to a column, which becomes an input of the model. A decision tree opens in screens of its own:
-the tree as text, checked as you type, and its solution. A later slice adds schedules (see
-[ROADMAP.md](../ROADMAP.md)).
+the tree as text, checked as you type, and its solution. So does a schedule: its text, its
+plan and its risk.
 
 ## Using the app
 
 For a model the page has three tabs, **Model**, **Results** and **Data**; for a decision tree it
-has **Tree** and **Solution** (see [Decision trees](#decision-trees)). Arrow keys move between
-them when a tab has the focus.
+has **Tree** and **Solution** (see [Decision trees](#decision-trees)); for a schedule it has
+**Schedule**, **Plan** and **Risk** (see [Schedules](#schedules)). Arrow keys move between them
+when a tab has the focus.
 
 **Model** holds the model text, in the YAML format of [model.md](model.md). The **View**
 switch above it shows the model as a **Form** or as **Text**. A first visit opens the Form;
@@ -29,7 +30,8 @@ Both show the same model: the text is the one stored form, and the form is a vie
   visit. Tab inserts two spaces; press Escape, then Tab, to move the focus on from the
   editor.
 - **Example** and **Start from example** replace the text with one of the repository's
-  examples: the menu lists the models and, under **Decision trees**, the trees (`drill_or_not`).
+  examples: the menu lists the models and, under **Decision trees**, the trees (`drill_or_not`)
+  and, under **Schedules**, the schedules (`small_build`).
   **Open file…** replaces it with a `.yaml` file from your device.
   **Download** saves the text as a file named after the model. Before replacing text that
   has changed since it was last started, opened or downloaded, the page asks.
@@ -293,11 +295,12 @@ for the visit only.
 ### Decision trees
 
 The page reads the kind of the file from its top level keys, as the engine does (`tree` for a
-decision tree, `inputs` or `outputs` for a model; see [cli.md](cli.md)). A tree, opened from the
-examples menu, from **Open file…** or typed, shows the **Tree** and **Solution** tabs in place of
-Model, Results and Data; a model, opened the same way, brings the model screens back. Neither
-needs a reload. While the kind cannot be told, such as while a key is half typed, the screens
-stay as they are. An influence diagram or a schedule opens in the model screens, which say that
+decision tree, `tasks` for a schedule, `inputs` or `outputs` for a model; see [cli.md](cli.md)).
+A tree, opened from the examples menu, from **Open file…** or typed, shows the **Tree** and
+**Solution** tabs in place of Model, Results and Data; a schedule shows its own (see
+[Schedules](#schedules)); a model, opened the same way, brings the model screens back. None
+needs a reload, in any order. While the kind cannot be told, such as while a key is half typed,
+the screens stay as they are. An influence diagram opens in the model screens, which say that
 they run models.
 
 **Tree** holds the tree as text, in the format of [decision-trees.md](decision-trees.md), with
@@ -344,9 +347,73 @@ The tree is solved with the values in the file: uncertain parameters at their me
 tolerance. Simulating a tree, the sensitivity to a parameter and parameter overrides are on the
 command line and in the library (see [ROADMAP.md](../ROADMAP.md)).
 
+### Schedules
+
+A schedule (the format of [schedule.md](schedule.md)), opened from the examples menu under
+**Schedules**, from **Open file…** or typed, shows three tabs.
+
+**Schedule** holds the schedule as text, with the same **Example**, **Open file…** and
+**Download** as the Model tab. There is no form for a schedule; the text is the only view.
+
+- When typing pauses (400 ms), the engine checks the text in the worker (`schedule`, the
+  critical path without simulating, then the plan chart from `chart` of kind `plan`). The line
+  under the editor says that the schedule is valid, with its numbers of tasks and critical
+  tasks, or gives the engine's message, such as `task 'permits': unknown predecessor 'desing'`;
+  a message that names a line marks it in the editor. Only the answer to the latest text is
+  used.
+- While the text is not valid, the last plan stays on screen, and the Plan tab says it is that
+  of the last valid text.
+- Under the status line, one line gives the duration, the finish date and the critical path,
+  with links to the Plan and Risk tabs.
+
+**Plan** shows the plan without uncertainty, every duration at its planned value (the mean of
+its distribution when no `planned` is given) and the risks left out:
+
+- the **project duration** in working days, the **finish date** (when the schedule has a
+  `start`) and the planned cost; the numbers are the command line's: `kerteriz schedule
+  examples/small_build/schedule.yaml` gives 104.5 working days and the critical path design,
+  permits, site_prep, foundation, framing, roofing, drywall, finishes, handover, and so does the
+  page;
+- the **critical path**, in order;
+- the **tasks** table: duration, earliest start and finish in working days, their dates, the
+  total float and whether the task is critical;
+- the **bar chart of the plan**, drawn by the engine (`Schedule.chart`, see
+  [reports.md](reports.md#single-charts)): a bar per task, the critical tasks hatched and
+  marked, the float of the others as a dotted line, milestones as diamonds and the finish as a
+  dashed line. A long schedule scrolls inside its own area, which the keyboard can reach;
+- **Download**: **Schedule (YAML)**, the planned text, and **Bar chart (SVG)**.
+
+**Risk** simulates the schedule: **Samples** and **Seed** (empty for a new seed each run), then
+**Run**, which is disabled while the schedule is not valid or is being checked. The simulation
+is the command line's `kerteriz schedule --simulate` (`schedule` with `simulate`, Latin
+hypercube), run in the worker and saved in `/home/pyodide/runs/schedule`, apart from a model's
+run. While it runs, the tab shows the time so far and **Stop**, which ends the engine and loads
+a new one, as in the Results tab. Then it shows:
+
+- the run line and the **Download** menu of the Results tab: **Report (HTML)**, the engine's
+  schedule report (the same as `kerteriz report` gives), **Summary (CSV)**, **Samples (CSV)**
+  and **Schedule (YAML)**, the text that ran;
+- **Finish**: the chance of finishing within the plan's duration and the P10, P50, P80 and P90
+  of the duration with their finish dates. With the same samples and seed they are the command
+  line's: 10 000 samples with seed 1 give a P50 of 108.322 and a P80 of 114.287 working days
+  in both;
+- **Distribution of the duration and a target**: the Distribution section of the Results tab
+  on the duration; a target, in working days, gives the chance of finishing within it and
+  later;
+- **How often each task is critical**: per task its criticality (the share of samples in which
+  it is critical), its cruciality, its mean duration and the P80 of its finish, most often
+  critical first, with the engine's criticality chart (`chart` of kind `criticality` on the same
+  text, samples and seed, which give the same samples);
+- **Cost**: the Distribution section on the cost, with a target as a budget. A schedule without
+  costs says so instead, and so does one whose cost is the same in every sample.
+
+A note says when the text has changed since the simulation. A target finish date (in place of
+a duration), the sensitivity of the finish to tasks and risks and the import of plans from other
+tools are on the command line and in the library (see [ROADMAP.md](../ROADMAP.md)).
+
 ### What is stored in the browser
 
-The draft text of the editor (a model or a tree), in the browser's local storage under the
+The draft text of the editor (a model, a tree or a schedule), in the browser's local storage under the
 key `kerteriz.draft`, saved as you type, the view chosen (Form or Text) under `kerteriz.view`, and the names of the
 data files you added under `kerteriz.files`. Nothing about a data file's content is stored:
 not its size, columns or rows. After a reload the Data tab lists those names as **missing**,
@@ -403,7 +470,7 @@ npm run e2e         # end to end tests of dist/ in headless Chromium, in paralle
 npm run format      # rewrite the files in Prettier's style
 ```
 
-`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs five end to end tests at once, each
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs six end to end tests at once, each
 with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
 The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
@@ -472,7 +539,20 @@ repairing the text makes it valid. **Drawing (SVG)** downloads an SVG that parse
 **Report (HTML)** a report with no reference to another origin. Then the model example opens
 after the tree, and the tree file opened from disk after the model, with no reload. Each text
 edit goes through the same in-step helper, here waiting until the engine has answered the
-edited text (the tree screen's `data-answers` count). The CI job `web` runs all of these.
+edited text (the tree screen's `data-answers` count).
+
+The sixth ([e2e/schedule.mjs](../web/e2e/schedule.mjs)) opens the `small_build` schedule from the
+examples menu, under Schedules, after the model example and checks the schedule screens against
+the command line for the same file: the duration (104.5 working days) and the critical path in
+the Plan tab; then a simulation of 10 000 samples with seed 1, run while a 10 ms timer runs in
+the page (it fails above a gap of 250 ms), whose P50 and P80 equal those of `kerteriz schedule
+--simulate -n 10000 --seed 1`, and the chance of finishing within 110 working days. A dependency
+on a task that does not exist shows the engine's message and the Plan tab keeps the same chart,
+marked as that of the last valid text; repairing the text makes it valid. **Bar chart (SVG)**
+downloads the engine's plan chart, which parses as XML. Then a tree opens after the schedule, the
+schedule file from disk after the tree and the model example after the schedule, with no
+reload. Each text edit goes through the in-step helper (the schedule screen's `data-answers`
+count). The CI job `web` runs all of these.
 
 ### Size and speed
 
@@ -581,6 +661,12 @@ interface Engine {
   in `table`). A CSV file is read in chunks of 100 000 rows, so memory stays bounded, and a
   row with more or fewer fields than the header is an error that names its line. `describe`
   with `columns` reads only those columns.
+- The schedule screens use the commands of the command line and the MCP server: `schedule`
+  (`content`; with `simulate`, `n`, `seed` and `save`, the simulation), `show` (the summary of
+  the saved run), `chart` (`content`, `kind` `plan` without simulating, or `criticality` with
+  `n` and `seed`; on the saved folder, `histogram` or `cumulative` of `duration` or `cost`) and
+  `report` (the saved folder). The chart kind `plan` was added for this screen; no other
+  command changed.
 - The tree screens use the commands of the command line and the MCP server: `solve`
   (`content`: `value`, `policy`, `nodes`; with `information` and `control`, a chance node's
   name, the value of information and of control), `chart` (`content`, `kind` `tree` or

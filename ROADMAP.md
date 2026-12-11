@@ -50,7 +50,11 @@ one slice and marks it done here when it finishes.
   - [ ] Form editor for decision trees (text only now)
   - [ ] Influence diagrams in the web app (a diagram file opens in the model screens, which say they run models only)
   - [ ] Tree simulation, sensitivity to a parameter, risk tolerance and parameter overrides in the tree screens (command line and library only now)
-- [ ] S15b-5b Schedule screen
+- [x] S15b-5b Schedule screen
+  - [ ] Form editor for schedules (text only now)
+  - [ ] A target finish date in the Risk tab (the target is a duration in working days now)
+  - [ ] Sensitivity of the finish to the tasks and risks (rank regression) in the schedule screens (command line and library only now)
+  - [ ] Import of plans from other tools (MSPDI, XER) in the web app (command line and library only now)
 - [ ] S15b-6 Local engine (kerteriz ui)
 - [ ] S16 Spreadsheet import
 - [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)

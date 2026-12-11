@@ -22,6 +22,19 @@
 - `solve` takes `control` (`--control EVENT` on the command line, `control` on the MCP
   server): the value of choosing the outcome of a chance node of a tree, with the best
   outcome.
+- Schedules open in the web app, from the examples menu (`small_build`, under **Schedules**)
+  or from a file, in **Schedule**, **Plan** and **Risk** tabs, switching to and from models
+  and trees without a reload. The schedule is edited as text and checked as typing pauses; an
+  invalid text shows the engine's message and keeps the last plan on screen. The Plan tab
+  gives the duration, the finish date, the critical path, the task table with start, finish
+  and float, and the engine's bar chart of the plan. The Risk tab simulates in the worker,
+  with Stop, and gives the finish percentiles with their dates, the chance of finishing within
+  a target duration, how often each task is critical and the cost distribution, or why there
+  is none. Downloads: the schedule, the bar chart as SVG and, after a simulation, the HTML
+  report, the summary and the samples.
+- `Schedule.chart()` and the chart kind `plan` (`kerteriz chart schedule.yaml --kind plan`, and
+  on the MCP server) draw the baseline plan without simulating: a bar per task, the critical
+  tasks marked, the float of the others and the milestones.
 
 ## 0.1.0
 
