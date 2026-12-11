@@ -1,12 +1,14 @@
 // The Data tab: the data files of this visit and the examples' data files, a drop area with an
 // "Add file" button, and the file chosen in the list. Files are read where they are, in this
-// browser: they are mounted in the engine, never uploaded and never stored.
+// browser: they are mounted in the engine, never uploaded and never stored. With the local
+// engine, the files under its root folder are listed too and attached by their path; a file
+// picked or dropped is sent to the local engine on this computer.
 
 import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
-import type { Entry } from "../data/files";
+import { isRootSource, type Entry } from "../data/files";
 import { ACCEPT, LIMIT_BYTES, limitText, NOTICE_BYTES } from "../data/rules";
 import { fileSize } from "../format";
-import type { DataFiles } from "./useDataFiles";
+import type { DataFiles, RootList } from "./useDataFiles";
 
 /** The counts an inspection found, shown in the list once a file is inspected. */
 export interface Counts {
@@ -34,7 +36,7 @@ export function DataTab({
   // the missing entry the picker attaches a file to, if any
   const into = useRef<string | undefined>(undefined);
   const [over, setOver] = useState(false);
-  const { entries, announcement } = files;
+  const { entries, announcement, root } = files;
 
   function pick(target?: string) {
     into.current = target;
@@ -49,11 +51,28 @@ export function DataTab({
   return (
     <section className="panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>Data files</h1>
-      <p className="muted">
-        Files are read in this browser, on your computer: they are not uploaded anywhere. CSV and
-        Parquet files up to {limitText(LIMIT_BYTES)}; above {limitText(NOTICE_BYTES)} some analyses
-        may run out of memory.
-      </p>
+      {root ? (
+        <p className="muted">
+          Files are read by the local engine, on this computer: nothing leaves it. Attach a file of
+          the folder below by its path, with no size limit, or pick or drop CSV and Parquet files up
+          to {limitText(LIMIT_BYTES)}, which the page sends to the local engine.
+        </p>
+      ) : (
+        <p className="muted">
+          Files are read in this browser, on your computer: they are not uploaded anywhere. CSV and
+          Parquet files up to {limitText(LIMIT_BYTES)}; above {limitText(NOTICE_BYTES)} some
+          analyses may run out of memory.
+        </p>
+      )}
+      {root && (
+        <RootFolder
+          list={root}
+          onList={files.listRoot}
+          onAttach={(path, size) => {
+            onSelect(files.addFromRoot(path, size));
+          }}
+        />
+      )}
       <div
         className="drop-area"
         data-over={over}
@@ -140,6 +159,77 @@ export function DataTab({
   );
 }
 
+function RootFolder({
+  list,
+  onList,
+  onAttach,
+}: {
+  list: RootList;
+  onList: () => void;
+  onAttach: (path: string, size: number) => void;
+}) {
+  const id = useId();
+  return (
+    <section className="root-folder" aria-labelledby={`${id}-title`} data-testid="root-folder">
+      <h2 id={`${id}-title`}>In the folder</h2>
+      {list.state === "listed" && (
+        <p className="muted small" data-testid="root-name">
+          {list.root}
+        </p>
+      )}
+      {list.state === "listing" && <p className="muted">Listing the folder…</p>}
+      {list.state === "failed" && (
+        <p className="error-text">The folder could not be listed: {list.message}</p>
+      )}
+      {list.state === "listed" && list.files.length === 0 && (
+        <p className="muted">No CSV or Parquet files in this folder or below it.</p>
+      )}
+      {list.state === "listed" && list.files.length > 0 && (
+        <div className="table-wrap" role="region" aria-label="Files in the folder" tabIndex={0}>
+          <table className="summary files" data-testid="root-files">
+            <caption>CSV and Parquet files in the folder and below it</caption>
+            <thead>
+              <tr>
+                <th scope="col">path</th>
+                <th scope="col">size</th>
+                <th scope="col">
+                  <span className="visually-hidden">actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.files.map((file) => (
+                <tr key={file.path} data-testid="root-file" data-path={file.path}>
+                  <th scope="row">{file.path}</th>
+                  <td>{fileSize(file.size)}</td>
+                  <td className="row-actions-cell">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        onAttach(file.path, file.size);
+                      }}
+                      aria-label={`Attach ${file.path}`}
+                    >
+                      Attach
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {list.state === "listed" && !list.complete && (
+        <p className="muted">The list stops at its limit; files further down are not shown.</p>
+      )}
+      <button type="button" className="secondary" onClick={onList}>
+        List again
+      </button>
+    </section>
+  );
+}
+
 function FileRow({
   entry,
   chosen,
@@ -203,7 +293,10 @@ function kindText(entry: Entry): string {
     case "example":
       return `${entry.format === "csv" ? "CSV" : "Parquet"}, example`;
     case "attached":
-      return entry.format === "csv" ? "CSV" : "Parquet";
+      return (
+        (entry.format === "csv" ? "CSV" : "Parquet") +
+        (isRootSource(entry.file) ? `, in the folder: ${entry.file.path}` : "")
+      );
     case "attaching":
       return "attaching…";
     case "missing":

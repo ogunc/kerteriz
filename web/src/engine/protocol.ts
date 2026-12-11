@@ -60,6 +60,7 @@ export interface ExampleFile {
 
 /** What the engine reports once it is ready. */
 export interface EngineInfo {
+  /** the Pyodide version; empty in the local engine, which runs this computer's Python */
   pyodide: string;
   python: string;
   kerteriz: string;
@@ -68,6 +69,8 @@ export interface EngineInfo {
   dataFiles: ExampleDataFile[];
   /** seconds from the start of loading to ready */
   seconds: number;
+  /** the local engine's root folder; the browser engine has none */
+  root?: string;
 }
 
 export type Request =

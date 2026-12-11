@@ -4,21 +4,47 @@
 // Plain functions over a list, so the screen and the tests share them. Only names are
 // remembered between visits (see remembered.ts); a File cannot be kept, so after a reload a
 // remembered file is `missing` until it is attached again.
+//
+// A file comes from the browser (a File the user picked or dropped) or, with the local
+// engine, from the root folder by its path: the engine reads it there, the browser never does.
 
 import type { AttachedFile, ExampleDataFile } from "../engine/engine";
 import { formatOf, type DataFormat } from "./rules";
 
+/** A data file under the local engine's root folder, attached by its path. */
+export interface RootSource {
+  kind: "root";
+  /** relative to the root */
+  path: string;
+  /** the file's own name */
+  name: string;
+  /** bytes */
+  size: number;
+}
+
+/** Where a user's data file comes from: the browser (a File) or the root folder. */
+export type Source = File | RootSource;
+
+export function isRootSource(source: Source): source is RootSource {
+  return (source as Partial<RootSource>).kind === "root";
+}
+
+/** A root file as a source: its name is the last part of its path. */
+export function rootSource(path: string, size: number): RootSource {
+  return { kind: "root", path, name: path.split("/").pop() ?? path, size };
+}
+
 export type Entry =
   | { id: string; state: "example"; name: string; size: number; format: DataFormat; path: string }
   /** chosen, not yet mounted in the engine (or to mount again in a new engine) */
-  | { id: string; state: "attaching"; name: string; size: number; file: File }
+  | { id: string; state: "attaching"; name: string; size: number; file: Source }
   | {
       id: string;
       state: "attached";
       name: string;
       size: number;
       format: DataFormat;
-      file: File;
+      file: Source;
       path: string;
       notice: string | undefined;
       /** the engine it is mounted in: a new engine has none of the mounts of the last one */
@@ -44,7 +70,7 @@ export function restored(names: string[]): Entry[] {
  * Adds a chosen file as attaching. A missing entry of the same name takes it (the file is
  * attached again, in its place); otherwise it goes at the end. Returns the list and the id.
  */
-export function addFile(entries: Entry[], file: File, id: string): [Entry[], string] {
+export function addFile(entries: Entry[], file: Source, id: string): [Entry[], string] {
   const missing = entries.find((e) => e.state === "missing" && e.name === file.name);
   const entry: Entry = {
     id: missing?.id ?? id,

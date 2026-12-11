@@ -1,8 +1,9 @@
 // The one interface the page uses to reach the kerteriz engine.
 //
 // The screens call `execute`, `writeFile`, `readFile`, `attachFile` and `detachFile` and listen
-// to the load progress; they never see a worker or Pyodide. WorkerEngine runs the engine in the browser, in a module web
-// worker; a local server engine can implement the same interface later.
+// to the load progress; they never see a worker, Pyodide or a server. WorkerEngine runs the
+// engine in the browser, in a module web worker; LocalEngine (local.ts) reaches the local
+// engine that `kerteriz ui` serves on this computer.
 
 import { admit, type DataFormat } from "../data/rules";
 import type { EngineInfo, ErrorInfo, FromWorker, Progress, Request } from "./protocol";
@@ -46,7 +47,28 @@ export class EngineError extends Error {
 
 export type Unsubscribe = () => void;
 
+/** Where the engine runs: in this browser, or in this computer's Python (`kerteriz ui`). */
+export type EngineKind = "browser" | "local";
+
+/** A data file under the local engine's root folder, by its path relative to the root. */
+export interface RootFile {
+  path: string;
+  /** bytes */
+  size: number;
+}
+
+/** The data files under the root folder, as the local engine lists them. */
+export interface RootFiles {
+  /** the root folder */
+  root: string;
+  files: RootFile[];
+  /** false when the list stopped at its limit */
+  complete: boolean;
+}
+
 export interface Engine {
+  /** Where the engine runs; the screens show it and use nothing else of it. */
+  readonly kind: EngineKind;
   /** Resolves when the engine can run commands; rejects with an EngineError if loading fails. */
   readonly ready: Promise<EngineInfo>;
   /** Calls `listener` with each load progress event, and at once with the latest one. */
@@ -68,6 +90,16 @@ export interface Engine {
   detachFile(path: string): Promise<void>;
   /** The files attached now, in the order they were attached. */
   attached(): AttachedFile[];
+  /**
+   * Only an engine that reads files where they are (the local engine): lists the data files
+   * under its root folder.
+   */
+  listRootFiles?(): Promise<RootFiles>;
+  /**
+   * Only an engine that reads files where they are: attaches a data file under the root by its
+   * path relative to the root, without the browser reading it. No size rule applies.
+   */
+  attachPath?(path: string): Promise<AttachedFile>;
   /** Stops the engine; pending and later calls reject. */
   dispose(): void;
 }
@@ -86,6 +118,7 @@ interface Pending {
 }
 
 export class WorkerEngine implements Engine {
+  readonly kind = "browser";
   readonly ready: Promise<EngineInfo>;
   private readonly worker: WorkerLike;
   private readonly pending = new Map<number, Pending>();

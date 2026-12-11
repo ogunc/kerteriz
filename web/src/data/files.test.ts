@@ -4,12 +4,14 @@ import {
   addFile,
   exampleEntries,
   inEngine,
+  isRootSource,
   markAttached,
   pathOf,
   rememberedNames,
   removeEntry,
   replaceMissing,
   restored,
+  rootSource,
   type Entry,
 } from "./files";
 
@@ -106,5 +108,37 @@ describe("the examples and the engine", () => {
     expect(inEngine(done, "old")[0]?.state).toBe("attached");
     expect(inEngine(done, "new")[0]).toMatchObject({ state: "attaching", name: "a.csv" });
     expect(inEngine(done, undefined)[0]?.state).toBe("attaching");
+  });
+});
+
+describe("files of the local engine's root folder", () => {
+  it("a root file is a source named by the last part of its path", () => {
+    const source = rootSource("survey/2026/site.csv", 1234);
+    expect(source).toEqual({
+      kind: "root",
+      path: "survey/2026/site.csv",
+      name: "site.csv",
+      size: 1234,
+    });
+    expect(isRootSource(source)).toBe(true);
+    expect(isRootSource(file("a.csv"))).toBe(false);
+  });
+
+  it("is added, remembered by name and restores a missing entry like a picked file", () => {
+    const [entries, id] = addFile(restored(["site.csv"]), rootSource("survey/site.csv", 5), "f:1");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ id, state: "attaching", name: "site.csv", size: 5 });
+    const done = markAttached(
+      entries,
+      id,
+      attached("site.csv", "/home/pyodide/data/1/site.csv"),
+      "e",
+    );
+    expect(done[0]).toMatchObject({
+      state: "attached",
+      file: { kind: "root", path: "survey/site.csv" },
+    });
+    expect(rememberedNames(done)).toEqual(["site.csv"]);
+    expect(inEngine(done, "new")[0]).toMatchObject({ state: "attaching", file: { kind: "root" } });
   });
 });

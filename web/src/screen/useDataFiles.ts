@@ -3,11 +3,16 @@
 // The page keeps each chosen File (a reference, not a copy) for the visit, so when Stop
 // replaces the engine every attached file is mounted again in the new one. Answers of an
 // engine that has been replaced are ignored. The names are remembered for the next visit.
+//
+// With the local engine (an engine that lists its root folder), the files under the root are
+// listed too, and one is attached by its path: the engine reads it where it is.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Engine, ExampleDataFile } from "../engine/engine";
+import { EngineError, type Engine, type ExampleDataFile, type RootFiles } from "../engine/engine";
 import {
   addFile,
+  isRootSource,
+  rootSource,
   exampleEntries,
   inEngine,
   markAttached,
@@ -27,6 +32,10 @@ export interface Announcement {
   text: string;
 }
 
+/** The data files under the local engine's root folder, as last listed. */
+export type RootList =
+  { state: "listing" } | ({ state: "listed" } & RootFiles) | { state: "failed"; message: string };
+
 export interface DataFiles {
   /** the examples' data files first, then the user's files, as the engine now sees them */
   entries: Entry[];
@@ -37,6 +46,15 @@ export interface DataFiles {
    */
   add: (files: File[], into?: string) => string | undefined;
   remove: (id: string) => void;
+  /**
+   * The files under the root folder, when the engine reads files where they are (the local
+   * engine); undefined otherwise.
+   */
+  root: RootList | undefined;
+  /** Lists the root folder again. */
+  listRoot: () => void;
+  /** Attaches a file under the root by its path; returns its entry's id. */
+  addFromRoot: (path: string, size: number) => string;
 }
 
 export function useDataFiles(
@@ -72,7 +90,13 @@ export function useDataFiles(
     for (const entry of user) {
       if (entry.state !== "attaching" || started.has(entry.id)) continue;
       started.add(entry.id);
-      engine.attachFile(entry.file).then(
+      const source = entry.file;
+      const attaching = isRootSource(source)
+        ? engine.attachPath
+          ? engine.attachPath(source.path)
+          : Promise.reject(new EngineError("UnsupportedFile", "this engine reads no paths"))
+        : engine.attachFile(source);
+      attaching.then(
         (attached) => {
           if (engineNow.current !== engine) return;
           setStored((s) => markAttached(s, entry.id, attached, engine));
@@ -132,6 +156,53 @@ export function useDataFiles(
     [engine, announce],
   );
 
+  const addFromRoot = useCallback((path: string, size: number) => {
+    const known = latest.current.find(
+      (e) =>
+        (e.state === "attaching" || e.state === "attached") &&
+        isRootSource(e.file) &&
+        e.file.path === path,
+    );
+    if (known) return known.id;
+    const [next, id] = addFile(latest.current, rootSource(path, size), `file:${++ids.current}`);
+    latest.current = next;
+    setStored(next);
+    return id;
+  }, []);
+
+  // the root folder's files, listed once the engine is ready and again when asked
+  const lister = engine?.listRootFiles ? engine : undefined;
+  const [root, setRoot] = useState<{ engine: Engine; listing: number; list: RootList }>();
+  const [listing, setListing] = useState(0);
+  useEffect(() => {
+    if (!lister?.listRootFiles) return;
+    let current = true;
+    lister.listRootFiles().then(
+      (found) => {
+        if (current) setRoot({ engine: lister, listing, list: { state: "listed", ...found } });
+      },
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (current) setRoot({ engine: lister, listing, list: { state: "failed", message } });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [lister, listing]);
+  const listRoot = useCallback(() => {
+    setListing((n) => n + 1);
+  }, []);
+  // listing until this engine answers the latest request; while a new engine loads, the last
+  // list stays
+  const rootList: RootList | undefined = lister
+    ? root?.engine === lister && root.listing === listing
+      ? root.list
+      : { state: "listing" }
+    : engine
+      ? undefined
+      : root?.list;
+
   const entries = useMemo(() => [...exampleEntries(examples ?? []), ...user], [examples, user]);
-  return { entries, announcement, add, remove };
+  return { entries, announcement, add, remove, root: rootList, listRoot, addFromRoot };
 }

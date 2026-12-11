@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import markDark from "../../assets/brand/kerteriz-mark-dark.svg";
 import markLight from "../../assets/brand/kerteriz-mark.svg";
-import { startBrowserEngine } from "./engine/browser";
-import { EngineError, type Engine, type EngineInfo, type Progress } from "./engine/engine";
+import {
+  EngineError,
+  type Engine,
+  type EngineInfo,
+  type EngineKind,
+  type Progress,
+} from "./engine/engine";
 import { MODEL_FOLDER } from "./engine/protocol";
+import { startEngine } from "./engine/select";
 import { browserDraftStore, type DraftStore } from "./draft";
 import { browserNameStore, type NameStore } from "./data/remembered";
 import { screenFor, type Screen } from "./fileKind";
@@ -41,7 +47,7 @@ const REPLACE_QUESTION =
   "Replace the text in the editor? The changes you have not downloaded will be lost.";
 
 export function App({
-  start = startBrowserEngine,
+  start = startEngine,
   drafts = defaultDrafts,
   views = defaultViews,
   names = defaultNames,
@@ -55,6 +61,8 @@ export function App({
 }) {
   const [load, setLoad] = useState<Load>({ state: "loading", progress: undefined });
   const [attempt, setAttempt] = useState(0);
+  // where the engine runs, known as soon as it starts
+  const [kind, setKind] = useState<EngineKind>();
   // what the engine said when it was last ready: kept while it reloads after a Stop
   const [info, setInfo] = useState<EngineInfo>();
   // the model text; undefined until the starting example is read, when there is no draft
@@ -77,6 +85,7 @@ export function App({
   useEffect(() => {
     const engine = start();
     const stop = engine.onProgress((progress) => {
+      setKind(engine.kind);
       setLoad((load) => (load.state === "loading" ? { state: "loading", progress } : load));
     });
     engine.ready.then(
@@ -253,7 +262,9 @@ export function App({
   const workspace = info !== undefined && text !== undefined;
   const versions = info && (
     <p className="muted small">
-      kerteriz {info.kerteriz}, Python {info.python}, Pyodide {info.pyodide}
+      kerteriz {info.kerteriz}, Python {info.python}
+      {info.pyodide ? `, Pyodide ${info.pyodide}` : ""}
+      {info.root ? `. Folder: ${info.root}` : ""}
     </p>
   );
 
@@ -265,11 +276,16 @@ export function App({
           <img src={markLight} alt="" width={40} height={40} />
         </picture>
         <span className="name">kerteriz</span>
-        <span className="tagline">risk and decision analysis, in your browser</span>
+        <span className="tagline">risk and decision analysis</span>
+        {kind && (
+          <span className="engine-label" data-testid="engine-label" data-engine={kind}>
+            {kind === "local" ? "Engine: local, on this computer" : "Engine: in this browser"}
+          </span>
+        )}
       </header>
       <main className="main">
         {load.state === "loading" && (
-          <Loading progress={load.progress} again={info !== undefined} />
+          <Loading progress={load.progress} again={info !== undefined} kind={kind} />
         )}
         {load.state === "failed" && (
           <Failed
@@ -455,17 +471,28 @@ function asEngineError(error: unknown): EngineError {
   return new EngineError("Error", error instanceof Error ? error.message : String(error));
 }
 
-function Loading({ progress, again }: { progress: Progress | undefined; again: boolean }) {
+function Loading({
+  progress,
+  again,
+  kind,
+}: {
+  progress: Progress | undefined;
+  again: boolean;
+  kind: EngineKind | undefined;
+}) {
   const id = useId();
   const stage = progress?.stage ?? "Starting the engine";
+  const local = kind === "local";
   return (
     <section className="panel" aria-labelledby={`${id}-title`}>
       <h1 id={`${id}-title`}>{again ? "Loading the engine again" : "Loading the engine"}</h1>
       <p>
         {again
           ? "Stopping a run ends the engine; a new one is loading. You can edit the model meanwhile."
-          : "The kerteriz engine runs in this page. The first visit downloads it; your browser " +
-            "keeps it for the next one."}
+          : local
+            ? "The local engine is starting: this computer's Python runs the analyses."
+            : "The kerteriz engine runs in this page. The first visit downloads it; your " +
+              "browser keeps it for the next one."}
       </p>
       <label htmlFor={`${id}-bar`} className="stage">
         {stage}
@@ -474,7 +501,9 @@ function Loading({ progress, again }: { progress: Progress | undefined; again: b
       <p className="muted" aria-live="polite">
         {progress && progress.total > 0
           ? `${megabytes(progress.loaded)} of ${megabytes(progress.total)} downloaded`
-          : "Preparing the download"}
+          : local
+            ? "Nothing to download"
+            : "Preparing the download"}
       </p>
     </section>
   );
