@@ -5,6 +5,10 @@ There is no server: the page, Python ([Pyodide](https://pyodide.org)), the packa
 needs and the kerteriz wheel are plain files served from one place, and the page requests
 nothing from any other origin. Models, results and data files never leave the browser.
 
+The same page also runs against the local engine: `kerteriz ui` serves it on this computer,
+and the analyses run in the installed Python (see [ui.md](ui.md)). The header says which
+engine is in use.
+
 The screen has a model editor, as a form or as text, and a simulation with its results: build,
 write or open a model, see at once whether it is valid, run it and read the results: which
 inputs drive an output, whether the numbers have settled, and the report, tables, samples and
@@ -201,7 +205,9 @@ the engine files.
 ### The Data tab
 
 **Data files are read on your computer, by the engine in the browser: they are not uploaded
-anywhere.**
+anywhere.** With the local engine the tab also lists the files under the root folder and
+attaches one by its path, and a picked or dropped file goes to the local engine on this
+computer (see [ui.md](ui.md#what-it-does)).
 
 - **Add file…** opens the browser's file picker (several files at once); files can also be
   dropped anywhere on the page, which opens the Data tab. The button is the keyboard way to do
@@ -470,7 +476,7 @@ npm run e2e         # end to end tests of dist/ in headless Chromium, in paralle
 npm run format      # rewrite the files in Prettier's style
 ```
 
-`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs six end to end tests at once, each
+`npm run e2e` ([e2e/all.mjs](../web/e2e/all.mjs)) runs seven end to end tests at once, each
 with its own server and browser; they share [e2e/helpers.mjs](../web/e2e/helpers.mjs).
 The first ([e2e/run.mjs](../web/e2e/run.mjs)) serves `dist/` under `/kerteriz/`
 from a server it starts and stops itself and checks the screen in headless Chromium: a first
@@ -552,7 +558,20 @@ marked as that of the last valid text; repairing the text makes it valid. **Bar 
 downloads the engine's plan chart, which parses as XML. Then a tree opens after the schedule, the
 schedule file from disk after the tree and the model example after the schedule, with no
 reload. Each text edit goes through the in-step helper (the schedule screen's `data-answers`
-count). The CI job `web` runs all of these.
+count).
+
+The seventh ([e2e/local.mjs](../web/e2e/local.mjs)) starts `kerteriz ui --no-browser` itself on
+a new root folder with one data file, opens the address it prints and checks the local
+engine: the header says the engine is local; a run of `project_cost` with seed 1 gives exactly
+the mean and P90 of `total` that `kerteriz simulate --json` gives; `drill_or_not` solves to
+39.2 and `small_build` plans to 104.5 working days, both opened from the examples menu; the
+Data tab lists the root folder's file, attaches it by its path and shows the library's row
+count and mean; Stop during a long run ends the engine and a new run works. Then it runs the
+same model in the browser engine, on the build served as a static site, whose header says the
+engine is in this browser: the same P90 and a mean within 1e-12 relative (Pyodide's NumPy may
+sum in another order). Last, a quit request stops the server, whose port is then free and work
+folder gone. It prints the time from starting `kerteriz ui` to the first result. The CI job
+`web` runs all of these.
 
 ### Size and speed
 
@@ -683,8 +702,16 @@ wheel with micropip and its normal dependency checks, copies the examples and im
 kerteriz and the modules a simulation uses. The messages between page and worker are typed in
 [src/engine/protocol.ts](../web/src/engine/protocol.ts). Requests run one at a time, in order.
 
-A local server engine (`kerteriz ui`, on the roadmap) can implement the same interface over
-HTTP, so the screens do not change.
+`LocalEngine` ([src/engine/local.ts](../web/src/engine/local.ts)) implements the same interface
+over HTTP against the server of `kerteriz ui`, so the screens do not change; see
+[ui.md](ui.md). `startEngine` ([src/engine/select.ts](../web/src/engine/select.ts)) chooses:
+the local engine when the page carries the marks that server adds (the meta elements
+`kerteriz-engine` with `local` and `kerteriz-key` with the secret), the browser engine
+otherwise. Each engine has a `kind` (`browser` or `local`), which the header shows. The local
+engine has two more methods, which the Data tab uses when they are there:
+`listRootFiles()` (the CSV and Parquet files under the root, by their path relative to it)
+and `attachPath(path)` (attaches one by that path, with no size rule). `ready` also gives
+`root`, the root folder, and `pyodide` is empty.
 
 ## Publish to GitHub Pages
 

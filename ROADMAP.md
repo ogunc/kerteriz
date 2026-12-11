@@ -55,7 +55,10 @@ one slice and marks it done here when it finishes.
   - [ ] A target finish date in the Risk tab (the target is a duration in working days now)
   - [ ] Sensitivity of the finish to the tasks and risks (rank regression) in the schedule screens (command line and library only now)
   - [ ] Import of plans from other tools (MSPDI, XER) in the web app (command line and library only now)
-- [ ] S15b-6a Local engine: `kerteriz ui` serves the same web app against the installed Python
+- [x] S15b-6a Local engine: `kerteriz ui` serves the same web app against the installed Python
+  - [ ] A file attached by path after a reload: the Data tab lists it as missing and offers the picker; attaching it again from the folder list restores it (the path is not remembered)
+  - [ ] The `stats`, `predict` and `sobol` extras in the screens with the local engine (the commands run, no screen uses them)
+  - [ ] Remove the work folders a crashed session leaves in `ROOT/.kerteriz-ui` (removed only at a clean stop now)
 - [ ] S15b-6b Local engine follow-ups: large files, the site packaged in the wheel, release steps
 - [ ] S16 Spreadsheet import
 - [ ] Chunked simulation with streaming statistics (beyond about 1e7 samples)

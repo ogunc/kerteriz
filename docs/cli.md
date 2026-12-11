@@ -46,6 +46,8 @@ commands:
     chart            Draw one chart of a result as SVG
     mcp              Serve kerteriz to AI agents over the Model Context
                      Protocol (stdio; needs kerteriz[mcp])
+    ui               Open the web app with the local engine: this computer's
+                     Python runs the analyses
 
 Exit codes: 0 success, 1 failure while running, 2 invalid input. Run 'kerteriz
 COMMAND --help' for the options of a command.
@@ -654,3 +656,12 @@ exit 2
 `kerteriz mcp --root DIR [--max-samples N] [--max-evaluations N]` serves every command above
 to AI agents over the Model Context Protocol (stdio), with the same JSON documents, and reads
 and writes only inside `DIR`. It needs `pip install kerteriz[mcp]`; see [mcp.md](mcp.md).
+
+## ui
+
+`kerteriz ui [--root DIR] [--no-browser]` opens the [web app](web.md) with the local engine:
+it serves the page on 127.0.0.1, on a free port, prints the address (with a secret the page
+needs) and opens it in the default browser unless `--no-browser` is given. The analyses run in
+this Python and read and write only inside `DIR` (default: the current folder). Ctrl+C stops it.
+In this version it serves the site built in a source checkout (`web/dist`); without one it
+says so and exits with code 2. See [ui.md](ui.md).

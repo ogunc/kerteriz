@@ -134,6 +134,10 @@ Configure the client to start the server as a command:
 
 See [docs/mcp.md](docs/mcp.md) for the tools, resources, prompts and limits.
 
+From a source checkout with the web app built, `kerteriz ui --root /path/to/project` opens the
+same web app with the local engine: the analyses run in your installed Python, and the Data tab
+reads the files of that folder where they are. See [docs/ui.md](docs/ui.md).
+
 ## Quick example
 
 ```python

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Local engine
+
+- `kerteriz ui --root DIR` opens the web app with the local engine: a server on 127.0.0.1, on a
+  free port, runs the commands in this computer's Python, so the results are exactly the
+  command line's. It prints the address and opens the default browser (`--no-browser` to
+  skip); Ctrl+C stops it and removes its work folder. Every request carries a secret made at
+  start, requests from another origin or host are refused, every path obeys the MCP server's
+  root rule, and only the commands of the shared command layer run. In this version it serves
+  the site built in a source checkout (`web/dist`).
+- The web app chooses its engine: the local one when `kerteriz ui` serves it, the browser one
+  otherwise, through the same engine interface. The header shows which engine is in use.
+- With the local engine the Data tab lists the CSV and Parquet files under the root and
+  attaches one by its path, read where it is, with no size limit; picked and dropped files are
+  sent to the local engine. Stop ends the engine process.
+
 ### Web app
 
 - The Data tab fits distributions to a numeric column, lists the ranked candidates with their
