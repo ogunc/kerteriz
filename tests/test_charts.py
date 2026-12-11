@@ -399,6 +399,9 @@ def test_plan_chart_draws_the_baseline_without_simulating():
     dotted = [e for e in elements(chart, "line") if e.get("stroke-dasharray") == "2 2"]
     assert len(dotted) == with_float + 1  # and the legend sample
     assert "104.5 working days, finish 2027-07-26" in " ".join(texts(chart))
+    handover = rows.loc["handover"]
+    assert handover["milestone"] and handover["start_date"] == handover["finish_date"]
+    assert rows.loc["design", "start_date"].isoformat() == "2027-03-01"
 
 
 def test_plan_chart_in_working_days_and_escaped():

@@ -1843,8 +1843,14 @@ def plan_chart(schedule: Any, *, title: str | None = None) -> Chart:
     milestone = ef <= es
     dated = schedule.start is not None
     if dated:
-        start_dates = schedule.dates_at(es)
         finish_dates = schedule.dates_at(ef, finish=True)
+        # a milestone's dates are the day it completes, as in ScheduleSimulation.gantt
+        start_dates = [
+            f_date if m else s_date
+            for s_date, f_date, m in zip(
+                schedule.dates_at(es), finish_dates, milestone, strict=True
+            )
+        ]
         late_dates = schedule.dates_at(lf, finish=True)
         s = np.array([float(d.toordinal()) for d in start_dates])
         f = np.array([float(d.toordinal()) + 1 for d in finish_dates])
